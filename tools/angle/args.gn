@@ -1,0 +1,24 @@
+# ANGLE for YurbaBrowser: the D3D11 backend only (libEGL.dll, libGLESv2.dll)
+is_debug = false
+is_component_build = false
+target_cpu = "x64"
+symbol_level = 0
+angle_enable_vulkan = false
+angle_enable_gl = false
+angle_enable_d3d9 = false
+angle_enable_d3d11 = true
+angle_enable_null = false
+angle_enable_swiftshader = false
+angle_enable_metal = false
+angle_enable_wgpu = false
+angle_build_all = false
+angle_has_frame_capture = false
+angle_enable_trace = false
+angle_has_histograms = false
+build_angle_deqp_tests = false
+angle_build_tests = false
+angle_use_custom_libvulkan = false
+enable_rust = false
+use_siso = false
+angle_enable_perfetto = false
+angle_has_astc_encoder = false

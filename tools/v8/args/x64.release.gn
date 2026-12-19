@@ -1,0 +1,29 @@
+# V8 for YurbaBrowser / yurbahtml: one static library (v8_monolith.lib) linked into MSVC-built code (/MD, MSVC STL)
+target_cpu = "x64"
+is_debug = false
+is_component_build = false
+is_official_build = false
+v8_monolithic = true
+v8_use_external_startup_data = false
+v8_enable_i18n_support = false
+# Temporal as Chrome ships it: Rust crates (temporal_rs, its time zone data), put into the library by finish-lib.ps1
+v8_enable_temporal_support = true
+v8_generate_external_defines_header = true
+use_custom_libcxx = false
+is_clang = true
+treat_warnings_as_errors = false
+symbol_level = 1
+dcheck_always_on = false
+v8_enable_test_features = false
+v8_enable_google_benchmark = false
+use_remoteexec = false
+use_siso = false
+# size: no Windows ETW/system instrumentation hooks (profiling only)
+v8_enable_system_instrumentation = false
+v8_enable_etw_stack_walking = false
+v8_enable_runtime_call_stats = false
+# the sandbox needs Chromium's hardened libc++; we link with the MSVC STL
+v8_enable_sandbox = false
+# PartitionAlloc doesn't replace malloc: the DLL CRT's can't be replaced statically, and the embedder has its own
+use_allocator_shim = false
+use_partition_alloc_as_malloc = false

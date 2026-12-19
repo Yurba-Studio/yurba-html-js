@@ -1,0 +1,4 @@
+BoringSSL from https://github.com/google/boringssl
+commit a003590712db258f80de823b660ee788589c98cf (2026-11-26)
+Removed: .git, fuzz, third_party/wycheproof_testvectors, third_party/googletest, third_party/benchmark
+Patched: crypto/rand/windows.cc falls back to RtlGenRandom where ProcessPrng is missing (Windows 7/8.1)
