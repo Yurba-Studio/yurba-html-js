@@ -10,6 +10,7 @@
 #include <deque>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <system_error>
@@ -65,6 +66,13 @@ namespace yurba::html::js
 						m_queue.push_back(std::move(op));
 						if(!m_thread.joinable()) m_thread = std::thread([this] { run(); });
 						m_cv.notify_one();
+					}
+
+					void flush()
+					{
+						std::promise<void> done;
+						post([&done] { done.set_value(); });
+						done.get_future().wait();
 					}
 
 					void flush_and_stop()
@@ -438,6 +446,11 @@ namespace yurba::html::js
 			if(current != expected) return 0;
 
 			return write_locked(origin, db, parts, removed);
+		}
+
+		void flush()
+		{
+			if(!remote()) st().writer.flush();
 		}
 
 		// The memory copy of a database is only a cache of its files once they are written: one not read or written

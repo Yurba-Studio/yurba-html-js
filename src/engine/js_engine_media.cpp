@@ -1082,9 +1082,7 @@ namespace yurba::html::js
 			broadcast_ids.clear();
 		}
 
-		for(uint64_t ticket : locks)
-			lock_store::release(ticket);
-		locks.clear();
+		release_locks();
 
 		if(!tracks.empty())
 		{

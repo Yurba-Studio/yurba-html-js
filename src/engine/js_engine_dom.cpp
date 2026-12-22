@@ -321,7 +321,10 @@ namespace yurba::html::js
 
 	bool engine::impl::fast_node_type(const fast_call& c, node_data* nd)
 	{
-		c.info.GetReturnValue().Set(static_cast<int32_t>(node_type(nd->el.get())));
+		const int type = node_type(nd->el.get());
+		if(c.m()->data_kinds && (type == 3 || type == 8)) return false;
+
+		c.info.GetReturnValue().Set(static_cast<int32_t>(type));
 		return true;
 	}
 
@@ -336,6 +339,9 @@ namespace yurba::html::js
 		element* el = nd->el.get();
 		element* p = shown_parent(el);
 		if(!light_plain(el, p)) return false;
+
+		// an XML document keeps its nodes in a fragment
+		if(p && node_type(p) == 11) return false;
 
 		// the root element's parent is the document, a script object
 		if(!p && el == c.m()->doc->root().get())
@@ -522,6 +528,12 @@ namespace yurba::html::js
 			return value(fn);
 		}
 
+		return value();
+	}
+
+	value engine::impl::n_data_kinds(const args& in)
+	{
+		self(in.cx)->data_kinds = true;
 		return value();
 	}
 
@@ -911,14 +923,6 @@ namespace yurba::html::js
 		}
 
 		return value::boolean(false);
-	}
-
-	// (root, source): an XML document's attributes, which the HTML parser made
-	value engine::impl::n_name_xml_attrs(const args& in)
-	{
-		NODE_ARG(el, 0);
-		name_xml_attributes(el, in.argc > 1 ? in.cx.to_string(in[1]) : "");
-		return value();
 	}
 
 	// (el, key, new key): an Attr with another prefix takes the place of the one that was there

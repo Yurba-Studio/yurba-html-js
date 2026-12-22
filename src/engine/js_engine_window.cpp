@@ -486,6 +486,7 @@ namespace yurba::html::js
 														 });
 
 		if(a.what != lock_store::outcome::unavailable) m->locks.insert(ticket);
+		if(a.what == lock_store::outcome::waiting) m->waiting_locks.insert(ticket);
 
 		value ret = in.cx.array();
 		in.cx.set_index(ret, 0, in.cx.num((double) ticket));
@@ -498,6 +499,7 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		const uint64_t ticket = int_of<uint64_t>(num_arg(in, 0));
+		m->waiting_locks.erase(ticket);
 		if(m->locks.erase(ticket)) lock_store::release(ticket);
 		return value();
 	}

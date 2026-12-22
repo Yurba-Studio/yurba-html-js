@@ -492,6 +492,8 @@ namespace yurba::html::js
 			static void prepare_runtime();
 			// drops one no page took within 30 s (a navigation that became a download)
 			static void trim_prepared_runtime();
+			// waits for the thread that makes one: V8 must not go away under it when the program ends
+			static void finish_prepared_runtime();
 			engine(const engine&) = delete;
 			engine& operator=(const engine&) = delete;
 

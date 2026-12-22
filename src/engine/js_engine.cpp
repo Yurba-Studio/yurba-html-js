@@ -305,7 +305,6 @@ namespace yurba::html::js
 			NATIVE("qualifiedAttr", 2, n_qualified_attr),
 			NATIVE("attrNS", 3, n_attr_ns),
 			NATIVE("hasNamespacedAttrs", 1, n_has_namespaced_attrs),
-			NATIVE("nameXmlAttrs", 2, n_name_xml_attrs),
 			NATIVE("renameAttr", 3, n_rename_attr),
 			NATIVE("removeAttr", 2, n_remove_attr),
 			NATIVE("createElement", 1, n_create_element),
@@ -556,6 +555,7 @@ namespace yurba::html::js
 			NATIVE("innerSize", 1, n_inner_size),
 			NATIVE("innerHTML", 2, n_inner_html),
 			NATIVE("nodeTypeOf", 1, n_node_type_of),
+			NATIVE("dataKinds", 0, n_data_kinds),
 			NATIVE("scrollTo", 2, n_scroll_to),
 			NATIVE("viewTransition", 2, n_view_transition),
 			NATIVE("permission", 2, n_permission),
@@ -854,6 +854,13 @@ namespace yurba::html::js
 
 		// not on the caller's thread (the network's housekeeping)
 		if(old) std::thread([rt = std::move(old)]() mutable { rt.reset(); }).detach();
+	}
+
+	void engine::impl::finish_prepared()
+	{
+		auto& p = the_prepared();
+		std::unique_lock<std::mutex> guard(p.lock);
+		p.cv.wait_for(guard, std::chrono::seconds(5), [&] { return !p.making; });
 	}
 
 	// one being made is waited for: making another at the same time would only be slower
@@ -1500,7 +1507,7 @@ namespace yurba::html::js
 				std::unique_lock<std::mutex> lock(link->mutex);
 				if(!link->messages.empty() || link->woken) continue;
 
-				link->busy = m->pending_fetches > 0 || m->codecs_busy() || (next >= 0 && next < 1000);
+				link->busy = m->pending_fetches > 0 || m->codecs_busy() || !m->waiting_locks.empty() || (next >= 0 && next < 1000);
 
 				auto ready = [&]
 				{
@@ -1514,6 +1521,9 @@ namespace yurba::html::js
 
 				link->busy = true;
 			}
+
+			// others may wait for them, and the end of the context takes a while
+			m->release_locks();
 		}
 		link->busy = false;
 	}
@@ -1551,6 +1561,11 @@ namespace yurba::html::js
 	void engine::trim_prepared_runtime()
 	{
 		impl::trim_prepared();
+	}
+
+	void engine::finish_prepared_runtime()
+	{
+		impl::finish_prepared();
 	}
 
 	engine::~engine()
@@ -2070,7 +2085,7 @@ namespace yurba::html::js
 		while(tasks < max_tasks)
 		{
 			// before the inbox check: a worker posts its events before going idle
-			bool workers = m->workers_busy() || m->media_busy();
+			bool workers = m->workers_busy() || m->media_busy() || !m->waiting_locks.empty();
 			bool has_events;
 			{
 				std::lock_guard<std::mutex> guard(m->inbox->mutex);

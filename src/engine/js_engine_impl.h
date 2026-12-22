@@ -1355,6 +1355,7 @@ namespace yurba::html::js
 			int tasks = 0; // root only: running tasks of its document and frames
 			bool changed_layout = false;
 			uint32_t dom_generation = 0;
+			bool data_kinds = false; // some texts are CDATA sections, some comments instructions: the script knows which
 			// child list changes only, so style writes don't invalidate childNodes
 			uint32_t child_generation = 0;
 			uint32_t img_generation = 0;
@@ -1940,7 +1941,18 @@ namespace yurba::html::js
 			html::speech_synth* speech_of();
 			std::set<uint_ptr> detached_canvases;
 			std::set<int> broadcast_ids;
-			std::set<uint64_t> locks; // lock_store tickets, held or waiting
+			mutable std::vector<std::shared_ptr<worker_link>> ending_workers; // terminated, their threads still at work
+
+			std::set<uint64_t> locks;         // lock_store tickets, held or waiting
+			std::set<uint64_t> waiting_locks; // those not answered yet: a page that waits for one is not idle
+
+			void release_locks()
+			{
+				for(uint64_t ticket : locks)
+					lock_store::release(ticket);
+				locks.clear();
+				waiting_locks.clear();
+			}
 
 			struct z_codec
 			{
@@ -2174,6 +2186,7 @@ namespace yurba::html::js
 			static value n_node_type(const args& in);
 
 			static value n_node_type_of(const args& in);
+			static value n_data_kinds(const args& in);
 
 			static value n_tag_name(const args& in);
 
@@ -2376,8 +2389,6 @@ namespace yurba::html::js
 			static value n_attr_ns(const args& in);
 
 			static value n_has_namespaced_attrs(const args& in);
-
-			static value n_name_xml_attrs(const args& in);
 
 			static value n_rename_attr(const args& in);
 
@@ -3465,6 +3476,7 @@ namespace yurba::html::js
 			static prepared_runtime& the_prepared();
 			static void prepare_runtime_ahead();
 			static void trim_prepared();
+			static void finish_prepared();
 			static std::unique_ptr<jsb::runtime> take_prepared_runtime();
 
 			void init();

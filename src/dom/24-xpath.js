@@ -539,6 +539,8 @@
         let name = test.name;
 
         const i = name.indexOf(':');
+        // a name without a prefix is of no namespace, or HTML's
+        if (i < 0 && n.namespaceURI !== null && n.namespaceURI !== 'http://www.w3.org/1999/xhtml') return false;
         if (i >= 0) {
           if (n.namespaceURI !== namespaces.get(name.slice(0, i))) return false;
           if (name.endsWith(':*')) return true;

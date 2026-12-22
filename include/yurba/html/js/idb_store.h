@@ -27,6 +27,9 @@ namespace yurba::html::js
 		void drop(const std::string& origin, const std::string& db);
 		// drops the memory copies of databases whose files are written and that nobody used for idle_ms
 		void trim(unsigned idle_ms);
+
+		// waits until every write is on the disk; at exit, before the process ends without its destructors
+		void flush();
 		std::vector<std::string> names(const std::string& origin);
 		uint64_t generation(const std::string& origin, const std::string& db);
 

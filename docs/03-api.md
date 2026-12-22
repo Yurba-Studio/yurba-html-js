@@ -54,7 +54,7 @@ flowchart LR
 | `set_background(bool)` | A hidden page: V8 favours memory and shrinks its heap. |
 | `history_traverse(delta)` | The host's own Back or Forward to an entry the page added. |
 | `save_page(...)` | The document as static HTML without scripts, and the list of files it uses. |
-| `prepare_runtime()` | When a navigation starts: makes the next page's script runtime on another thread while its document downloads; `trim_prepared_runtime()` drops one no page took within 30 s. |
+| `prepare_runtime()` | When a navigation starts: makes the next page's script runtime on another thread while its document downloads; `trim_prepared_runtime()` drops one no page took within 30 s, `finish_prepared_runtime()` waits for the thread before the program ends. |
 
 Input and lifecycle events come in through `click`, `mouse_event`, `key_event`, `wheel_event`, `text_input`,
 `focus_changed`, `scroll_event`, `resize_event`, `visibility_event`, `animation_events`, `image_loaded`,

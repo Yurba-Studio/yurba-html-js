@@ -358,6 +358,7 @@ namespace yurba::html::js
 
 			if(e.kind == net_event::k_lock)
 			{
+				waiting_locks.erase(e.lock);
 				// given back meanwhile
 				if(!locks.contains(e.lock)) continue;
 				if(e.code != (int) lock_store::outcome::granted) locks.erase(e.lock);
@@ -831,7 +832,9 @@ namespace yurba::html::js
 		{
 			if(op.second.worker && op.second.worker->busy) return true;
 		}
-		return false;
+
+		std::erase_if(ending_workers, [](const std::shared_ptr<worker_link>& link) { return !link->busy; });
+		return !ending_workers.empty();
 	}
 
 	// workerStart(url, source or null to download url, name, module)
@@ -902,7 +905,9 @@ namespace yurba::html::js
 		auto it = m->net_ops.find(op);
 		if(it == m->net_ops.end() || !it->second.worker) return value();
 
+		it->second.worker->busy = true; // until it gave back what it held
 		terminate_worker(*it->second.worker);
+		m->ending_workers.push_back(it->second.worker);
 		m->net_ops.erase(it);
 		return value();
 	}

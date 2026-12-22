@@ -34,6 +34,13 @@
   if (global.document) {
     iface('CDATASection', global.Text, null);
     iface('ProcessingInstruction', global.CharacterData, null);
+    Object.defineProperty(global.ProcessingInstruction.prototype, 'target', {
+      get() { return this.nodeName; },
+      enumerable: true,
+      configurable: true
+    });
+    global.__yh.dataClasses = { 4: global.CDATASection, 7: global.ProcessingInstruction };
+
     iface('AbstractRange');
 
     iface('StaticRange', global.AbstractRange, function (init) {
