@@ -1014,6 +1014,8 @@ namespace yurba::html::js
 		// broke V8's shared string table (crashes in Isolate::New).
 		bool build_snapshot(const std::vector<intptr_t>& refs, bool (*setup)(const context& c), std::string_view setup_source,
 		                    const char* setup_id, bool (*worker_setup)(const context& c) = nullptr);
+		// once it is made: as the file next to the program that build_snapshot takes (code_cache::write_shipped)
+		bool write_snapshot(const std::wstring& file);
 		// Network thread: chunks of a preloaded script body for stream_script, then its end. run_script uses the
 		// worker's compile only if its code is exactly these bytes.
 		void script_data(const std::string& url, const char* data, size_t len);

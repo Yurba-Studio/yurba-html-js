@@ -85,4 +85,22 @@ target_link_libraries(my_app PRIVATE yurba-html-js)
 The V8 include folders, `V8_GN_HEADER` and `/Zc:__cplusplus` are `PUBLIC` on `yurba-html-js`, because `jsb.h` is a
 public header: link the target and the flags come with it.
 
+## The snapshot file
+
+`<program>.snapshot.bin` (about 5 MB) next to an exe or DLL with the library is the engine's
+[startup snapshot](04-architecture.md#startup-snapshot). With it the first start of a new build skips about 600 ms of
+work and the memory that work leaves. The file belongs to one build of the program: ship the two together. The engine
+checks it and works without it.
+
+`yurba_add_snapshot(<target>)` (`cmake/YurbaSnapshot.cmake`, defined by `find_package` and `yurba_require`) makes it
+after each link:
+
+| Target | What it needs |
+| --- | --- |
+| an exe | `yurba::html::js::answer_snapshot_switch()` first in `main`: the build runs the exe with `--write-snapshot=<file>`, and the call writes the file and ends the process |
+| a DLL | an exported `extern "C" int yurba_write_snapshot(const wchar_t* file)` that returns `yurba::html::js::write_snapshot(file)`; `yurba-snapshot.exe` (`tools/snapshot`) loads the DLL and calls it |
+
+A program that sets its own V8 flags (`YURBA_HTML_JS_V8_FLAGS`) or turns the JIT off makes a snapshot of its own. The
+`x64-memcheck` and `x64-fuzzer` presets make no file.
+
 Next: [API](03-api.md).

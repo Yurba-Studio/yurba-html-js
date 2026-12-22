@@ -293,10 +293,14 @@ initialisers. Workers start from a second context in the same blob, made with `_
 branches in a worker): a worker starts in about 15 to 40 ms instead of 150 to 550 ms. The two contexts share one blob
 because isolates made from two blobs broke V8's shared string table.
 
-The blob is kept in the code cache, keyed by the DOM sources, the V8 flags and the module that links the library:
-building it takes about 600 ms, and a blob made in each process would have its own read-only space checksum, which
-makes V8 reject every cached script. A process that finds the blob in the cache maps the file
-(`code_cache::map`), so all processes share its pages; the process that builds it keeps its own copy until it ends.
+The blob is keyed by the DOM sources, the V8 flags and the link id of the module that links the library. Building it
+takes about 600 ms and leaves 50 to 100 MB more in the process until it ends, so it is made with the program:
+`<program>.snapshot.bin` next to the exe or DLL ([the snapshot file](02-building.md#the-snapshot-file)). `code_cache::map` maps
+that file, and all processes share its pages. When it is missing, damaged or of another build, the first engine
+builds the blob and the code cache keeps it. A blob made in each process would have its own read-only space checksum,
+which makes V8 reject every cached script.
+
+`dom.js` reads nothing of the machine or the user while the blob is made: such values are read in `lh.docInit`.
 
 Each window's context costs about 2.3 MB of V8 heap, so `dom.js` keeps its functions small:
 

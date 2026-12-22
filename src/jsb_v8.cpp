@@ -30,6 +30,9 @@
 #pragma comment(lib, "bcrypt.lib")
 #pragma comment(lib, "synchronization.lib")
 
+// the exe or dll this code is linked into
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+
 // V8 has no ICU: regex \p{...} comes from YurbaHTML via a patch to regexp-parser.cc
 #include <yurba/html/unicode.h>
 extern "C" void v8_yb_set_unicode_property(int (*fn)(const char* name, const char* value,
@@ -1470,6 +1473,15 @@ namespace yurba::html::js
 			std::shared_ptr<const code_cache::mapping> g_snap_file; // what g_snap_blob is in, if it came from the code cache
 			std::vector<intptr_t> g_snap_refs;                      // null-terminated
 			std::atomic<bool> g_snap_worker{false};                 // the blob has the workers' context
+			std::string g_snap_key;                                 // of the blob in the code cache
+
+			// the blob and how many contexts it has
+			std::string snapshot_entry()
+			{
+				std::string bytes(g_snap_blob.data, (size_t) g_snap_blob.raw_size);
+				bytes += (char) (g_snap_worker ? 2 : 1);
+				return bytes;
+			}
 		} // namespace
 
 		bool has_snapshot(int which)
@@ -1489,21 +1501,30 @@ namespace yurba::html::js
 			return script->Run(c.raw()).ToLocal(&ret);
 		}
 
-		// the exe or dll this code is linked into; its size and write time identify the build
+		// The build of the exe or dll this code is linked into, from its image: the same in every copy of the file,
+		// whatever its date, and after resources are added to it (yurba-pack --exe).
 		static std::string module_identity()
 		{
-			HMODULE mod = nullptr;
-			GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-			                   reinterpret_cast<LPCWSTR>(&module_identity), &mod);
+			const char* base = reinterpret_cast<const char*>(&__ImageBase);
+			const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + __ImageBase.e_lfanew);
 
-			wchar_t path[MAX_PATH] = {};
-			WIN32_FILE_ATTRIBUTE_DATA a = {};
-			if(!mod || !GetModuleFileNameW(mod, path, MAX_PATH) || !GetFileAttributesExW(path, GetFileExInfoStandard, &a)) return {};
+			char buf[16];
+			snprintf(buf, sizeof(buf), "%08lx", nt->FileHeader.TimeDateStamp);
+			std::string ret = buf;
 
-			char buf[96];
-			snprintf(buf, sizeof buf, "%lu.%lu.%lu.%lu", a.nFileSizeHigh, a.nFileSizeLow, a.ftLastWriteTime.dwHighDateTime,
-			         a.ftLastWriteTime.dwLowDateTime);
-			return buf;
+			// the link's id: a GUID and its age, followed by the .pdb's path
+			const IMAGE_DATA_DIRECTORY& debug = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+			const auto* entry = reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(base + debug.VirtualAddress);
+
+			for(size_t i = 0; debug.VirtualAddress && i < debug.Size / sizeof(*entry); i++)
+			{
+				if(entry[i].Type != IMAGE_DEBUG_TYPE_CODEVIEW || !entry[i].AddressOfRawData || entry[i].SizeOfData < 24) continue;
+
+				ret.append(base + entry[i].AddressOfRawData, 24);
+				break;
+			}
+
+			return ret;
 		}
 
 		bool build_snapshot(const std::vector<intptr_t>& refs, bool (*setup)(const context& c), std::string_view setup_source,
@@ -1525,20 +1546,17 @@ namespace yurba::html::js
 
 			// The blob goes in the code cache: building it takes ~250 ms, and a per-process blob has its own read-only
 			// space checksum, which made V8 reject every cached script.
-			std::string key;
-			const std::string build = module_identity();
-
-			if(code_cache::enabled() && !build.empty())
+			// tools/snapshot makes it with the program, and then it is there from the first start.
 			{
 				char flags[256] = {};
 				GetEnvironmentVariableA("YURBA_HTML_JS_V8_FLAGS", flags, sizeof(flags));
 
-				const std::string identity = build + "|jit" + std::to_string((int) g_jit_wanted.load()) + "|refs" +
+				const std::string identity = module_identity() + "|jit" + std::to_string((int) g_jit_wanted.load()) + "|refs" +
 				                             std::to_string(refs.size()) + "|" + flags + (worker_setup ? "|worker" : "");
-				key = code_cache::key("v8snapshot", identity, setup_id);
+				g_snap_key = code_cache::key("v8snapshot", identity, setup_id);
 
 				// mapped: V8 reads the blob for every new context, and all processes share its pages
-				auto file = code_cache::map(key);
+				auto file = code_cache::map(g_snap_key);
 
 				// the last byte: how many contexts the blob has
 				if(file && file->bytes().size() > 1 && file->bytes().size() < (1u << 30))
@@ -1613,12 +1631,7 @@ namespace yurba::html::js
 				if(ok && blob.data && blob.raw_size > 0)
 				{
 					g_snap_blob = blob;
-					if(!key.empty())
-					{
-						std::string bytes(blob.data, (size_t) blob.raw_size);
-						bytes += (char) (g_snap_worker ? 2 : 1);
-						code_cache::store(key, std::move(bytes));
-					}
+					if(code_cache::enabled()) code_cache::store(g_snap_key, snapshot_entry());
 				}
 				else
 				{
@@ -1629,6 +1642,12 @@ namespace yurba::html::js
 
 			g_snap_state = ok ? 1 : -1;
 			return ok;
+		}
+
+		bool write_snapshot(const std::wstring& file)
+		{
+			std::lock_guard<std::mutex> g(g_snap_lock);
+			return g_snap_state.load() > 0 && code_cache::write_shipped(file, g_snap_key, snapshot_entry());
 		}
 
 		bool runtime::from_snapshot() const

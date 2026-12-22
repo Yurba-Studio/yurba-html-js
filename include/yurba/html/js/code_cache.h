@@ -43,6 +43,10 @@ namespace yurba::html::js
 		// The entry's file as a read-only section (a HANDLE the caller closes) and its size, for map() in another
 		// process; null if there is none. set_in_memory's cache has a section with a copy.
 		void* section(const std::string& key, uint64_t& size);
+
+		// The entry made with the build: <program>.snapshot.bin next to the exe or dll this code is linked into. map()
+		// and section() look there first, also when the cache is off.
+		bool write_shipped(const std::wstring& file, const std::string& key, std::string_view bytes);
 		// Any thread: a cache was stored or used for the URL (a marker file; the content may have changed since).
 		bool url_cached(const char* kind, const std::string& url);
 		void mark_url(const char* kind, const std::string& url);

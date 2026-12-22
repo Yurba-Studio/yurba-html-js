@@ -1185,6 +1185,11 @@ namespace yurba::html::js
 		std::thread([] { engine::impl::ensure_snapshot(); }).detach();
 	}
 
+	bool write_snapshot(const std::wstring& file)
+	{
+		return engine::impl::ensure_snapshot() && jsb::write_snapshot(file);
+	}
+
 	void script_data(const std::string& url, const char* data, size_t len)
 	{
 		jsb::script_data(url, data, len);

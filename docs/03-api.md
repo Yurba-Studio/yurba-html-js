@@ -93,6 +93,7 @@ yurba::html::js::prepare_snapshot();                            // optional: bui
 ```
 
 `set_jit_enabled` fixes V8's flags, so it comes before the first engine and before the snapshot is prepared.
+`write_snapshot(file)` and `answer_snapshot_switch()` make [the snapshot file](02-building.md#the-snapshot-file).
 `set_rtc_engine` takes a function that returns a `yurba::html::rtc_engine` (`yurba/html/rtc.h`); YurbaHTML-WebRTC's
 `yurba::html::rtc::engine` is one. Without it every WebRTC interface exists, but `new RTCPeerConnection()` throws
 `NotSupportedError`. Without `set_video_codecs`, `VideoEncoder` and `VideoDecoder` are not defined;

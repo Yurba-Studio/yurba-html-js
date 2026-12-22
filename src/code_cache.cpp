@@ -21,6 +21,9 @@
 
 namespace fs = std::filesystem;
 
+// the exe or dll this code is linked into
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+
 namespace yurba::html::js
 {
 	namespace code_cache
@@ -30,6 +33,7 @@ namespace yurba::html::js
 			// bump format_version when the file layout changes
 			const char magic[4] = {'L', 'H', 'B', 'C'};
 			const uint32_t format_version = 2;
+			const size_t key_size = 32; // key()'s hex digits
 
 			struct header
 			{
@@ -632,11 +636,88 @@ namespace yurba::html::js
 
 				return section;
 			}
+
+			// <program>.snapshot.bin: an entry's file followed by its key
+			struct shipped_file
+			{
+					HANDLE section = nullptr;
+					uint64_t size = 0; // without the key
+					std::string key;
+
+					shipped_file()
+					{
+						wchar_t module[MAX_PATH] = {};
+						const DWORD length = GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), module, MAX_PATH);
+						if(!length || length == MAX_PATH) return;
+
+						const fs::path path = fs::path(module).replace_extension(L".snapshot.bin");
+						HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+						                          FILE_ATTRIBUTE_NORMAL, nullptr);
+						if(file == INVALID_HANDLE_VALUE) return;
+
+						read(file);
+						CloseHandle(file);
+					}
+
+					void read(HANDLE file)
+					{
+						LARGE_INTEGER length = {};
+						if(!GetFileSizeEx(file, &length) || length.QuadPart >= (1ll << 31)) return;
+						if(length.QuadPart <= (LONGLONG) (sizeof(header) + key_size)) return;
+
+						LARGE_INTEGER at;
+						at.QuadPart = length.QuadPart - (LONGLONG) key_size;
+
+						char text[key_size];
+						DWORD got = 0;
+						if(!SetFilePointerEx(file, at, nullptr, FILE_BEGIN)) return;
+						if(!ReadFile(file, text, (DWORD) key_size, &got, nullptr) || got != key_size) return;
+
+						section = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+						size = (uint64_t) at.QuadPart;
+						key.assign(text, key_size);
+					}
+			};
+
+			HANDLE shipped_section(const std::string& key, uint64_t& size)
+			{
+				static const shipped_file file;
+				if(!file.section || file.key != key) return nullptr;
+
+				HANDLE copy = nullptr;
+				if(!DuplicateHandle(GetCurrentProcess(), file.section, GetCurrentProcess(), &copy, 0, FALSE, DUPLICATE_SAME_ACCESS))
+					return nullptr;
+
+				size = file.size;
+				return copy;
+			}
 		} // namespace
+
+		bool write_shipped(const std::wstring& file, const std::string& key, std::string_view bytes)
+		{
+			if(key.size() != key_size || bytes.empty()) return false;
+
+			header h;
+			memcpy(h.magic, magic, 4);
+			h.version = format_version;
+			h.size = bytes.size();
+			h.checksum = checksum(bytes);
+
+			FILE* f = nullptr;
+			if(_wfopen_s(&f, file.c_str(), L"wb") != 0 || !f) return false;
+
+			bool ok = fwrite(&h, sizeof(h), 1, f) == 1 && fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size() &&
+			          fwrite(key.data(), 1, key.size(), f) == key.size();
+			ok = fclose(f) == 0 && ok;
+
+			if(!ok) _wremove(file.c_str());
+			return ok;
+		}
 
 		void* section(const std::string& key, uint64_t& size)
 		{
 			if(auto b = remote()) return b->section(key, size);
+			if(HANDLE shipped = shipped_section(key, size)) return shipped;
 
 			state& s = st();
 			if(!s.enabled) return nullptr;

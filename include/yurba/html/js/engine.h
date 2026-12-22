@@ -459,6 +459,11 @@ namespace yurba::html::js
 	bool jit_active();
 	// on its own thread; call after set_jit_enabled, which fixes the engine flags
 	void prepare_snapshot();
+	// Makes the snapshot and writes it to a file. As <program>.snapshot.bin next to the exe or dll the engine is linked
+	// into, it saves the first start from making it (yurba_add_snapshot in cmake/YurbaSnapshot.cmake).
+	bool write_snapshot(const std::wstring& file);
+	// First in main: with --write-snapshot=<file> on the command line, write_snapshot and the end of the process.
+	void answer_snapshot_switch();
 	// Network thread: chunks of a preloaded classic script, then its end. A page with a <script src> for this URL
 	// compiles it on a worker as it arrives.
 	void script_data(const std::string& url, const char* data, size_t len);
@@ -640,5 +645,6 @@ namespace yurba::html::js
 			struct impl;
 			std::unique_ptr<impl> m;
 			friend void prepare_snapshot();
+			friend bool write_snapshot(const std::wstring& file);
 	};
 } // namespace yurba::html::js

@@ -105,6 +105,7 @@ add_library(yurba-html-js STATIC
     src/engine/js_engine_script.cpp
     src/js_crypto.cpp
     src/code_cache.cpp
+    src/snapshot_switch.cpp
     src/web_storage.cpp
     src/idb_store.cpp
     src/lock_store.cpp
@@ -143,6 +144,12 @@ target_link_directories(yurba-html-js PUBLIC ${YURBA_V8_OUT}/obj)
 set_property(TARGET yurba-html-js APPEND PROPERTY INTERFACE_LINK_DEPENDS ${_yurba_v8_lib})
 yurba_standard(yurba-html-js 23 NO_C11)
 
+# yurba_add_snapshot, also for the projects using this one
+add_executable(yurba-snapshot tools/snapshot/snapshot.cpp)
+target_link_options(yurba-snapshot PRIVATE /STACK:8388608)
+yurba_standard(yurba-snapshot 23)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/YurbaSnapshot.cmake)
+set_property(GLOBAL APPEND PROPERTY YURBA_REQUIRED_CONFIGS ${CMAKE_CURRENT_SOURCE_DIR}/cmake/YurbaSnapshot.cmake)
 
 # BoringSSL, Chrome's own library: Web Crypto here, TLS in YurbaHTML-Net (its handshake can be Chrome's, which bot
 # checks compare with the browser the User-Agent names). Its assembly needs NASM (deps/nasm); without it BoringSSL
@@ -169,4 +176,4 @@ set_property(TARGET crypto PROPERTY INTERFACE_LINK_LIBRARIES ws2_32)
 set_target_properties(crypto PROPERTIES EXPORT_NAME crypto)
 set_target_properties(ssl PROPERTIES EXPORT_NAME ssl)
 
-yurba_export(yurba-html-js ssl crypto)
+yurba_export(yurba-html-js yurba-snapshot ssl crypto)
