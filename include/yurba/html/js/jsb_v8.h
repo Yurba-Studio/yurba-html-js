@@ -212,6 +212,7 @@ namespace yurba::html::js
 					items.reserve(n);
 					for(size_t i = 0; i < n; i++)
 						items.push_back(item(i).raw(m_iso));
+
 					return value(v8::Array::New(m_iso, items.data(), n));
 				}
 
@@ -219,6 +220,7 @@ namespace yurba::html::js
 				{
 					auto ab = v8::ArrayBuffer::New(m_iso, size);
 					if(size) memcpy(ab->Data(), data, size);
+
 					return value(ab);
 				}
 
@@ -238,10 +240,12 @@ namespace yurba::html::js
 					const std::string source = "^(?:" + pattern + ")$";
 					v8::Local<v8::RegExp> re;
 					v8::Local<v8::Value> result;
+
 					if(!v8::RegExp::NewWithBacktrackLimit(m_ctx, v8str(source.data(), source.size()), v8::RegExp::kUnicodeSets, 100000)
 					        .ToLocal(&re) ||
 					   !re->Exec(m_ctx, v8str(text.data(), text.size())).ToLocal(&result))
 						return -1;
+
 					return result->IsNull() ? 0 : 1;
 				}
 
@@ -254,6 +258,7 @@ namespace yurba::html::js
 						s = val.As<v8::String>();
 					else if(!val->ToString(m_ctx).ToLocal(&s))
 						return {};
+
 					// short one-byte text (attribute names and values, tags, selectors): one copy, no pass to measure its
 					// UTF-8 length first; Latin-1 above 0x7f is two bytes in UTF-8 and takes the general path
 					if(s->IsOneByte())
@@ -263,6 +268,7 @@ namespace yurba::html::js
 						{
 							std::string ret(len, '\0');
 							if(len) s->WriteOneByte(m_iso, 0, len, reinterpret_cast<uint8_t*>(ret.data()));
+
 							bool ascii = true;
 							for(char ch : ret)
 							{
@@ -272,12 +278,15 @@ namespace yurba::html::js
 									break;
 								}
 							}
+
 							if(ascii) return ret;
 						}
 					}
+
 					size_t n = s->Utf8Length(m_iso);
 					std::string ret(n, '\0');
 					if(n) s->WriteUtf8(m_iso, ret.data(), n, v8::String::WriteFlags::kReplaceInvalidUtf8);
+
 					return ret;
 				}
 
@@ -287,8 +296,10 @@ namespace yurba::html::js
 				{
 					double d = 0;
 					if(!x.raw(m_iso)->NumberValue(m_ctx).To(&d)) return false;
+
 					// NaN becomes 0; out-of-range values saturate.
 					out = d != d ? 0 : d >= 9.2233720368547758e18 ? INT64_MAX : d <= -9.2233720368547758e18 ? INT64_MIN : (int64_t) d;
+
 					return true;
 				}
 
@@ -316,8 +327,10 @@ namespace yurba::html::js
 						s = val.As<v8::String>();
 					else if(!val->ToString(m_ctx).ToLocal(&s))
 						return {};
+
 					std::u16string ret(size_t(s->Length()), u'\0');
 					if(!ret.empty()) s->Write(m_iso, 0, (uint32_t) ret.size(), reinterpret_cast<uint16_t*>(ret.data()));
+
 					return ret;
 				}
 
@@ -330,8 +343,10 @@ namespace yurba::html::js
 						s = val.As<v8::String>();
 					else if(!val->ToString(m_ctx).ToLocal(&s))
 						return 0;
+
 					size_t n = size_t(s->Length());
 					if(n <= cap && n) s->Write(m_iso, 0, (uint32_t) n, reinterpret_cast<uint16_t*>(buf));
+
 					return n;
 				}
 
@@ -357,6 +372,7 @@ namespace yurba::html::js
 						return o->IsNullOrUndefined()
 						           ? throw_type_error("cannot read property '%s' of %s", key, o->IsNull() ? "null" : "undefined")
 						           : get_primitive(o, v8str(key));
+
 					return value(o.As<v8::Object>()->Get(m_ctx, v8str(key)));
 				}
 
@@ -414,10 +430,12 @@ namespace yurba::html::js
 				{
 					v8::Local<v8::Value> o = v(obj);
 					if(!o->IsObject()) return false;
+
 					auto filter = enumerable ? static_cast<v8::PropertyFilter>(v8::ONLY_ENUMERABLE | v8::SKIP_SYMBOLS) : v8::SKIP_SYMBOLS;
 					v8::Local<v8::Array> names;
 					if(!o.As<v8::Object>()->GetOwnPropertyNames(m_ctx, filter, v8::KeyConversionMode::kConvertToString).ToLocal(&names))
 						return false;
+
 					uint32_t n = names->Length();
 					keys.reserve(keys.size() + n);
 					for(uint32_t i = 0; i < n; i++)
@@ -426,6 +444,7 @@ namespace yurba::html::js
 						if(!names->Get(m_ctx, i).ToLocal(&k)) return false;
 						keys.push_back(to_string(value(k)));
 					}
+
 					return true;
 				}
 
@@ -433,6 +452,7 @@ namespace yurba::html::js
 				{
 					v8::Local<v8::Value> o = v(obj);
 					if(o->IsArray()) return o.As<v8::Array>()->Length();
+
 					int64_t n = 0;
 					value l = get(obj, "length");
 					if(l.is_exception() || !to_int64(n, l)) return 0;
@@ -457,6 +477,7 @@ namespace yurba::html::js
 				{
 					v8::Local<v8::Value> f = v(fn);
 					if(!f->IsFunction()) return throw_type_error("not a function");
+
 					v8::Local<v8::Value> stack_args[8];
 					std::vector<v8::Local<v8::Value>> heap_args;
 					v8::Local<v8::Value>* raw = stack_args;
@@ -465,8 +486,10 @@ namespace yurba::html::js
 						heap_args.resize(argc);
 						raw = heap_args.data();
 					}
+
 					for(int i = 0; i < argc; i++)
 						raw[i] = v(argv[i]);
+
 					return value(f.As<v8::Function>()->Call(m_ctx, v(this_val), argc, raw));
 				}
 
@@ -477,6 +500,7 @@ namespace yurba::html::js
 					va_start(ap, fmt);
 					vsnprintf(buf, sizeof(buf), fmt, ap);
 					va_end(ap);
+
 					m_iso->ThrowException(v8::Exception::TypeError(v8str(buf)));
 					return value::exception();
 				}
@@ -488,6 +512,7 @@ namespace yurba::html::js
 					va_start(ap, fmt);
 					vsnprintf(buf, sizeof(buf), fmt, ap);
 					va_end(ap);
+
 					m_iso->ThrowException(v8::Exception::RangeError(v8str(buf)));
 					return value::exception();
 				}
@@ -499,6 +524,7 @@ namespace yurba::html::js
 					va_start(ap, fmt);
 					vsnprintf(buf, sizeof(buf), fmt, ap);
 					va_end(ap);
+
 					m_iso->ThrowException(v8::Exception::ReferenceError(v8str(buf)));
 					return value::exception();
 				}
@@ -517,7 +543,9 @@ namespace yurba::html::js
 					va_start(ap, fmt);
 					vsnprintf(buf, sizeof(buf), fmt, ap);
 					va_end(ap);
-					v8::Local<v8::Value> ctor, error;
+
+					v8::Local<v8::Value> ctor;
+					v8::Local<v8::Value> error;
 					if(m_ctx->Global()->Get(m_ctx, v8str("DOMException")).ToLocal(&ctor) && ctor->IsFunction())
 					{
 						v8::Local<v8::Value> argv[2] = {v8str(buf), v8str(name)};
@@ -527,6 +555,7 @@ namespace yurba::html::js
 							return value::exception();
 						}
 					}
+
 					m_iso->ThrowException(v8::Exception::TypeError(v8str(buf)));
 					return value::exception();
 				}
@@ -539,19 +568,23 @@ namespace yurba::html::js
 					data = nullptr;
 					size = 0;
 					if(!x.is_array_buffer()) return false;
+
 					auto ab = x.local().As<v8::ArrayBuffer>();
 					data = static_cast<uint8_t*>(ab->Data());
 					size = ab->ByteLength();
+
 					return true;
 				}
 
 				bool typed_array_view(const value& x, value& buffer, size_t& offset, size_t& length) const
 				{
 					if(!x.is_typed_array()) return false;
+
 					auto view = x.local().As<v8::TypedArray>();
 					buffer = value(view->Buffer());
 					offset = view->ByteOffset();
 					length = view->ByteLength();
+
 					return true;
 				}
 
@@ -565,6 +598,7 @@ namespace yurba::html::js
 					// the DOM API is JS too, so the incumbent realm is often this one; then the entered realm is the caller
 					v8::Local<v8::Context> c = m_iso->GetIncumbentContext();
 					if(c.IsEmpty() || c == m_ctx) c = m_iso->GetEnteredOrMicrotaskContext();
+
 					if(c.IsEmpty()) return nullptr;
 					return c->GetAlignedPointerFromEmbedderData(m_iso, k_context_opaque_slot, k_context_opaque_tag);
 				}
@@ -629,6 +663,7 @@ namespace yurba::html::js
 		{
 			v8::Isolate* iso = info.GetIsolate();
 			args a{context(iso, iso->GetCurrentContext()), info.Length(), &info};
+
 			value r = F(a);
 			if(!r.is_exception() && !r.local().IsEmpty()) info.GetReturnValue().Set(r.local());
 		}
@@ -640,6 +675,7 @@ namespace yurba::html::js
 			if(!v8::Function::New(cx.raw(), native_trampoline<F>, v8::Local<v8::Value>(), length, v8::ConstructorBehavior::kThrow)
 			        .ToLocal(&fn))
 				return value::exception();
+
 			fn->SetName(v8::String::NewFromUtf8(cx.isolate(), name).ToLocalChecked());
 			return value(fn);
 		}
@@ -761,6 +797,7 @@ namespace yurba::html::js
 				static void barrier(const wrapper_base* d)
 				{
 					if(!d->shim) return;
+
 					cppgc::subtle::HeapConsistency::WriteBarrierParams params;
 					if(cppgc::subtle::HeapConsistency::GetWriteBarrierType(d->shim, params) ==
 					   cppgc::subtle::HeapConsistency::WriteBarrierType::kMarking)
@@ -776,10 +813,12 @@ namespace yurba::html::js
 					v8::Local<v8::Object> obj;
 					if(!m_tmpl.Get(m_iso)->NewInstance(cx.raw()).ToLocal(&obj)) return value::exception();
 					if(proto.is_object() && !obj->SetPrototype(cx.raw(), proto.local()).FromMaybe(false)) return value::exception();
+
 					auto* shim = cppgc::MakeGarbageCollected<wrapper_shim>(m_iso->GetCppHeap()->GetAllocationHandle(), data);
 					shim->self.Reset(m_iso, obj);
 					data->shim = shim;
 					v8::Object::Wrap<k_wrapper_tag>(m_iso, obj, shim);
+
 					return value(obj);
 				}
 
@@ -789,9 +828,11 @@ namespace yurba::html::js
 				{
 					v8::Local<v8::Function> fn;
 					if(!v8::FunctionTemplate::New(m_iso)->GetFunction(cx.raw()).ToLocal(&fn)) return value::exception();
+
 					if(proto.is_object() &&
 					   !fn->Set(cx.raw(), v8::String::NewFromUtf8Literal(m_iso, "prototype"), proto.local()).FromMaybe(false))
 						return value::exception();
+
 					return value(fn);
 				}
 
@@ -803,9 +844,11 @@ namespace yurba::html::js
 					v8::Local<v8::FunctionTemplate> ft = v8::FunctionTemplate::New(m_iso);
 					v8::Local<v8::Function> fn;
 					if(!ft->GetFunction(cx.raw()).ToLocal(&fn)) return {};
+
 					if(proto.is_object() &&
 					   !fn->Set(cx.raw(), v8::String::NewFromUtf8Literal(m_iso, "prototype"), proto.local()).FromMaybe(false))
 						return {};
+
 					return ft->InstanceTemplate();
 				}
 
@@ -813,10 +856,12 @@ namespace yurba::html::js
 				{
 					v8::Local<v8::Object> obj;
 					if(!tmpl->NewInstance(cx.raw()).ToLocal(&obj)) return value::exception();
+
 					auto* shim = cppgc::MakeGarbageCollected<wrapper_shim>(m_iso->GetCppHeap()->GetAllocationHandle(), data);
 					shim->self.Reset(m_iso, obj);
 					data->shim = shim;
 					v8::Object::Wrap<k_wrapper_tag>(m_iso, obj, shim);
+
 					return value(obj);
 				}
 
@@ -824,10 +869,12 @@ namespace yurba::html::js
 				{
 					v8::Local<v8::Object> obj;
 					if(!ctor.local().As<v8::Function>()->NewInstance(cx.raw()).ToLocal(&obj)) return value::exception();
+
 					auto* shim = cppgc::MakeGarbageCollected<wrapper_shim>(m_iso->GetCppHeap()->GetAllocationHandle(), data);
 					shim->self.Reset(m_iso, obj);
 					data->shim = shim;
 					v8::Object::Wrap<k_wrapper_tag>(m_iso, obj, shim);
+
 					return value(obj);
 				}
 
@@ -835,8 +882,10 @@ namespace yurba::html::js
 				{
 					v8::Local<v8::Value> l = x.local();
 					if(l.IsEmpty() || !l->IsObject()) return nullptr;
+
 					v8::Local<v8::Object> obj = l.As<v8::Object>();
 					if(!obj->IsApiWrapper()) return nullptr;
+
 					auto* shim = v8::Object::Unwrap<k_wrapper_tag, wrapper_shim>(m_iso, obj);
 					return shim ? shim->data : nullptr;
 				}
@@ -987,9 +1036,11 @@ namespace yurba::html::js
 		{
 			m_iso = rt.isolate();
 			wrapper_shim::s_hooks = hooks;
+
 			v8::Locker lock(m_iso);
 			v8::Isolate::Scope is(m_iso);
 			v8::HandleScope hs(m_iso);
+
 			// Wrap() accepts only instances of a function template's instance template
 			m_tmpl.Reset(m_iso, v8::FunctionTemplate::New(m_iso)->InstanceTemplate());
 		}

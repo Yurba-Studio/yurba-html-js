@@ -42,8 +42,12 @@ namespace yurba::html::js
 		if(l.units() == css_units_none) return number_text(l.val());
 		if(l.units() != css_units_px) doc->cvt_units(l, tag->css().get_font_metrics(), 0_px);
 		if(!l.calc()) return l.units() == css_units_px ? px_string(l.val()) : "";
-		float size = 0, px = 0, percent = 0;
+
+		float size = 0;
+		float px = 0;
+		float percent = 0;
 		if(!l.calc()->linear(1, size, px, percent) || size != 0) return "";
+
 		if(!l.calc()->has_percentage()) return px_string(px);
 		if(px == 0) return number_text(percent, "%");
 		return "calc(" + number_text(percent, "%") + (px < 0 ? " - " : " + ") + px_string(std::fabs(px)) + ")";
@@ -53,12 +57,14 @@ namespace yurba::html::js
 	std::string engine::impl::url_text(const std::string& address, const std::string& base) const
 	{
 		const std::string full = address.empty() || address[0] == '#' ? address : resolve_url(base.empty() ? url : base, address);
+
 		std::string out = "url(\"";
 		for(char c : full)
 		{
 			if(c == '"' || c == '\\') out += '\\';
 			out += c;
 		}
+
 		return out + "\")";
 	}
 
@@ -70,14 +76,18 @@ namespace yurba::html::js
 		{
 			if(c <= ' ' || c >= 0x7f || c == '\\' || c == '"' || c == '<' || c == '>' || c == '`' || c == '{' || c == '}') return true;
 		}
+
 		if(address.contains("/./") || address.contains("/../")) return true;
+
 		const size_t scheme = address.find("://");
 		if(scheme == std::string::npos) return false;
+
 		const size_t path = address.find_first_of("/?#", scheme + 3);
 		for(size_t i = 0; i < std::min(path, address.size()); i++)
 		{
 			if(address[i] >= 'A' && address[i] <= 'Z') return true;
 		}
+
 		return path == std::string::npos || address[path] != '/';
 	}
 
@@ -87,11 +97,14 @@ namespace yurba::html::js
 		{
 			const html_tag* tag = e->as_html_tag();
 			if(!tag) break;
+
 			const property_value& v = tag->cascaded_property(id);
 			if(v.is<inherit>()) continue;
 			if(v.is<invalid>() || v.is<initial>() || v.is<unset>()) break;
+
 			return {tag, &v};
 		}
+
 		return {};
 	}
 
@@ -103,14 +116,17 @@ namespace yurba::html::js
 		for(const auto& tok : tokens)
 		{
 			if(tok.type == WHITESPACE) continue;
+
 			if(!first) out += ' ';
 			first = false;
+
 			std::string address;
 			if(parse_url(tok, address))
 			{
 				out += url_text(address, base);
 				continue;
 			}
+
 			web_color color;
 			if(is_image && is_one_of(tok.type, IDENT, HASH, CV_FUNCTION) && parse_color(tok, color, doc->container()))
 			{
@@ -122,6 +138,7 @@ namespace yurba::html::js
 					continue;
 				}
 			}
+
 			if(tok.type == NUMBER || tok.type == PERCENTAGE)
 			{
 				std::string text = tok.get_repr();
@@ -146,6 +163,7 @@ namespace yurba::html::js
 						continue;
 					}
 				}
+
 				out += tok.name() + "(";
 				// a string names an image there, but not in type()
 				if(is_one_of(name, "image-set", "-webkit-image-set"))
@@ -181,9 +199,12 @@ namespace yurba::html::js
 			computed_tokens(out, normalize(*img.source, f_componentize | f_remove_whitespace), tag, base, true);
 			return out;
 		}
+
 		if(img.type != image::type_url) return "none";
+
 		std::string out = url_text(img.url, base);
 		if(url_needs_canonical(out.substr(5, out.size() - 7))) raw = true;
+
 		return out;
 	}
 
@@ -196,6 +217,7 @@ namespace yurba::html::js
 		const auto images = find_declared(el, mask ? _mask_image_ : _background_image_);
 		const bool listed = images.value && images.value->is<std::vector<image>>();
 		const size_t count = listed ? images.value->get<std::vector<image>>().size() : 1;
+
 		// one entry per image, as Chrome: a longer list is cut, a shorter one repeated (WPT's parsing tests expect the
 		// list as declared; Chrome fails those too)
 		auto each = [&](const auto& one)
@@ -205,23 +227,28 @@ namespace yurba::html::js
 				out += (i ? ", " : "") + one(i);
 			return true;
 		};
+
 		// one(tag, value of the layer), or the initial text if nothing is declared
 		auto list = [&]<class T>(string_id id, std::type_identity<std::vector<T>>, const std::string& initial, const auto& one)
 		{
 			const auto at = find_declared(el, id);
 			if(!at.value || !at.value->is<std::vector<T>>() || at.value->get<std::vector<T>>().empty())
 				return each([&](size_t) { return initial; });
+
 			const auto& values = at.value->get<std::vector<T>>();
 			return each([&](size_t i) { return one(at.tag, values[i % values.size()]); });
 		};
+
 		auto keywords = [&](string_id id, const std::string& initial, const auto& text)
 		{
 			return list(id, std::type_identity<int_vector>(), initial, [&](const html_tag*, int v) { return std::string(text(v)); });
 		};
+
 		auto length = [&](const html_tag* tag, const css_length& l)
 		{
 			return l.units() == css_units_none && !l.is_predefined() && l.val() == 0 ? std::string("0px") : length_text(l, tag, doc.get());
 		};
+
 		if(part == "image")
 		{
 			if(!listed)
@@ -229,26 +256,34 @@ namespace yurba::html::js
 				out = "none";
 				return true;
 			}
+
 			const auto base = find_declared(el, mask ? _mask_image_baseurl_ : _background_image_baseurl_);
 			std::string where = base.value && base.value->is<std::string>() ? base.value->get<std::string>() : std::string();
+
 			bool raw = false;
 			each([&](size_t i) { return image_text(images.value->get<std::vector<image>>()[i], images.tag, where, raw); });
+
 			if(raw) out.insert(out.begin(), raw_text);
 			return true;
 		}
+
 		if(part == "repeat")
 			return keywords(mask ? _mask_repeat_ : _background_repeat_, "repeat",
 			                [](int v)
 			                {
-								const int x = (v >> 4) & 0xF, y = (v >> 8) & 0xF;
+								const int x = (v >> 4) & 0xF;
+								const int y = (v >> 8) & 0xF;
+
 								if(!x || !y) return std::string(background_repeat_strings[v & background_repeat_drawn]);
 								std::string text(background_repeat_pair_strings[x - 1]);
 								return x == y ? text : text + " " + std::string(background_repeat_pair_strings[y - 1]);
 							});
+
 		auto box = [](int v)
 		{
 			return mask_box_strings[v];
 		};
+
 		if(part == "clip") return keywords(mask ? _mask_clip_ : _background_clip_, "border-box", box);
 		if(part == "origin") return keywords(mask ? _mask_origin_ : _background_origin_, mask ? "border-box" : "padding-box", box);
 		if(part == "attachment" && !mask)
@@ -259,6 +294,7 @@ namespace yurba::html::js
 		if(part == "composite" && mask)
 			return keywords(_mask_composite_, "add",
 			                [](int v) { return v >> 4 ? mask_composite_legacy_strings[(v >> 4) - 1] : mask_composite_strings[v]; });
+
 		if(part == "position-x" || part == "position-y" || part == "position")
 		{
 			auto axis = [&](bool x)
@@ -273,30 +309,42 @@ namespace yurba::html::js
 			const std::string xs = out;
 			axis(false);
 			const std::string ys = out;
+
 			out.clear();
-			size_t a = 0, b = 0;
+			size_t a = 0;
+			size_t b = 0;
+
 			for(size_t i = 0; i < count; i++)
 			{
-				const size_t ea = std::min(xs.find(", ", a), xs.size()), eb = std::min(ys.find(", ", b), ys.size());
+				const size_t ea = std::min(xs.find(", ", a), xs.size());
+				const size_t eb = std::min(ys.find(", ", b), ys.size());
+
 				out += (i ? ", " : "") + xs.substr(a, ea - a) + " " + ys.substr(b, eb - b);
+
 				a = std::min(ea + 2, xs.size());
 				b = std::min(eb + 2, ys.size());
 			}
+
 			return true;
 		}
+
 		if(part == "size")
 			return list(mask ? _mask_size_ : _background_size_, std::type_identity<size_vector>(), "auto",
 			            [&](const html_tag* tag, const css_size& s) -> std::string
 			            {
 							if(s.width.is_predefined() && s.width.predef() != background_size_auto)
 								return s.width.predef() == background_size_cover ? "cover" : "contain";
+
 							auto side = [&](const css_length& l)
 							{
 								return l.is_predefined() ? std::string("auto") : length(tag, l);
 							};
-							const std::string w = side(s.width), h = side(s.height);
+
+							const std::string w = side(s.width);
+							const std::string h = side(s.height);
 							return w == "auto" && h == "auto" ? w : w + " " + h;
 						});
+
 		return false;
 	}
 
@@ -329,10 +377,13 @@ namespace yurba::html::js
 		for(const auto& p : parts)
 		{
 			if(prop != p.name) continue;
+
 			const auto at = find_declared(el, p.id);
 			if(!at.value || !at.value->is<css_token_vector>()) return p.initial;
+
 			std::string out;
 			bool raw = false;
+
 			for(const auto& tok : at.value->get<css_token_vector>())
 			{
 				if(tok.type == WHITESPACE) continue;
@@ -341,8 +392,10 @@ namespace yurba::html::js
 					out += ", ";
 					continue;
 				}
+
 				const std::string word = tok.ident();
 				const bool time = tok.type == DIMENSION && is_one_of(lowcase(tok.unit()), "s", "ms");
+
 				if(word == "initial" || (word == "auto" && p.id == _animation_duration_)) out += p.initial;
 				// a name keeps its case and may need escapes
 				else if(!word.empty() && (p.id != _animation_name_ || word == "none") && !word.starts_with("step-"))
@@ -355,8 +408,10 @@ namespace yurba::html::js
 					out += tok.get_repr(true);
 				}
 			}
+
 			return raw ? raw_text + out : out;
 		}
+
 		return "";
 	}
 
@@ -381,9 +436,11 @@ namespace yurba::html::js
 		{
 			if(prop == s) return "";
 		}
+
 		// the engine keeps these two families under their names without the prefix
 		const bool prefixed = prop.starts_with("-webkit-text-stroke") || prop == "-webkit-text-fill-color";
 		const string_id id = _id(prefixed ? prop.substr(8) : prop);
+
 		// kept as tokens; all but list-style-type are not inherited
 		static const std::set<string_id> as_tokens = {
 			_grid_template_columns_, _grid_template_rows_,  _grid_template_areas_, _grid_auto_columns_,
@@ -391,21 +448,27 @@ namespace yurba::html::js
 			_grid_column_end_,       _list_style_type_,     _border_image_source_, _border_image_slice_,
 			_border_image_width_,    _border_image_outset_, _border_image_repeat_, _clip_path_,
 			_offset_path_,           _offset_position_,     _offset_rotate_,       _offset_anchor_};
+
 		const bool tokens = as_tokens.contains(id);
+
 		for(element::ptr e = el; e; e = e->parent())
 		{
 			const html_tag* tag = e->as_html_tag();
 			if(!tag) return "";
+
 			const property_value& v = tag->cascaded_property(id);
+
 			if((v.is<initial>() || v.is<unset>()) &&
 			   (prop == "column-rule-color" || prop == "outline-color" || prop == "text-decoration-color" ||
 			    prop == "text-emphasis-color" || prop == "-webkit-text-stroke-color"))
 				return color_string(tag->css().get_color());
+
 			// inherited colors resolve with the color-scheme of the ancestor they come from
 			if(v.is<inherit>()) continue;
 			if(v.is<initial>()) return initial_text;
 			// not the declared text: what was declared was not valid
 			if(v.is<invalid>() || v.is<unset>()) return tokens && id != _list_style_type_ ? initial_text : "";
+
 			if(v.is<css_length>())
 			{
 				const css_length& l = v.get<css_length>();
@@ -413,6 +476,7 @@ namespace yurba::html::js
 				if(is_one_of(id, _offset_distance_, _column_width_) && l.units() == css_units_none && !l.is_predefined()) return "0px";
 				return length_text(l, tag, doc.get());
 			}
+
 			if(v.is<length_vector>())
 			{
 				std::string out;
@@ -425,30 +489,39 @@ namespace yurba::html::js
 				}
 				return out;
 			}
+
 			if(v.is<float>()) return number_text(v.get<float>());
+
 			if(v.is<web_color>())
 			{
 				web_color c = v.get<web_color>();
 				return color_string(c.is_current_color ? tag->css().get_color() : c.for_scheme(tag->css().dark_scheme()));
 			}
+
 			if(v.is<int>())
 			{
 				const int value = v.get<int>();
 				if(id == _grid_auto_flow_)
 				{
-					const bool column = value & grid_auto_flow_column, dense = value & grid_auto_flow_dense;
+					const bool column = value & grid_auto_flow_column;
+					const bool dense = value & grid_auto_flow_dense;
+
 					return column ? (dense ? "column dense" : "column") : dense ? "dense" : "row";
 				}
+
 				const css_values* words = style::keywords(id);
 				if(!words) return "";
+
 				std::string word(words->value_by_index(value & ~content_position_safe));
 				if(id == _container_type_)
 				{
 					const property_value& scroll = tag->cascaded_property(_container_scroll_state_);
 					if(scroll.is<int>() && scroll.get<int>()) return word == "normal" ? "scroll-state" : word + " scroll-state";
 				}
+
 				return value & content_position_safe ? "safe " + word : word;
 			}
+
 			if(id == _container_name_ && v.is<string_vector>())
 			{
 				std::string out;
@@ -456,6 +529,7 @@ namespace yurba::html::js
 					out += (out.empty() ? "" : " ") + name;
 				return out.empty() ? "none" : out;
 			}
+
 			if(id == _list_style_type_ && v.is<std::string>())
 			{
 				std::string out = "\"";
@@ -466,24 +540,31 @@ namespace yurba::html::js
 				}
 				return out + "\"";
 			}
+
 			if(id == _list_style_image_ && v.is<std::string>())
 			{
 				if(v.get<std::string>().empty()) return "none";
+
 				const property_value& base = tag->cascaded_property(_list_style_image_baseurl_);
 				std::string out = url_text(v.get<std::string>(), base.is<std::string>() ? base.get<std::string>() : std::string());
 				return url_needs_canonical(out.substr(5, out.size() - 7)) ? raw_text + out : out;
 			}
+
 			if(v.is<css_token_vector>() && tokens)
 			{
 				const bool source = id == _border_image_source_;
 				const property_value& base = tag->cascaded_property(_border_image_baseurl_);
+
 				std::string out(1, raw_text);
 				computed_tokens(out, v.get<css_token_vector>(), tag,
 				                source && base.is<std::string>() ? base.get<std::string>() : std::string(), source);
+
 				return out;
 			}
+
 			return "";
 		}
+
 		return "";
 	}
 
@@ -494,16 +575,21 @@ namespace yurba::html::js
 		const auto style_at = find_declared(el, _text_decoration_style_);
 		const auto thick_at = find_declared(el, _text_decoration_thickness_);
 		const auto color_at = find_declared(el, _text_decoration_color_);
+
 		const int line = line_at.value && line_at.value->is<int>() ? line_at.value->get<int>() : 0;
 		const int style = style_at.value && style_at.value->is<int>() ? style_at.value->get<int>() : 0;
+
 		std::string lines;
 		if(line & text_decoration_line_underline) lines += "underline";
 		if(line & text_decoration_line_overline) lines += std::string(lines.empty() ? "" : " ") + "overline";
 		if(line & text_decoration_line_line_through) lines += std::string(lines.empty() ? "" : " ") + "line-through";
 		if(line & text_decoration_line_blink) lines += std::string(lines.empty() ? "" : " ") + "blink";
+
 		if(prop == "text-decoration-line") return lines.empty() ? "none" : lines;
+
 		std::string words(style_text_decoration_style_strings[style >= 0 && style < 5 ? style : 0]);
 		if(prop == "text-decoration-style") return words;
+
 		std::string thickness = "auto";
 		if(thick_at.value && thick_at.value->is<css_length>())
 		{
@@ -514,35 +600,43 @@ namespace yurba::html::js
 				thickness = l.units() == css_units_none ? "0px" : text;
 		}
 		if(prop == "text-decoration-thickness") return thickness;
+
 		const bool has_color = color_at.value && color_at.value->is<web_color>();
 		const web_color c = has_color ? color_at.value->get<web_color>() : web_color::current_color;
+
 		std::string color = color_string(!has_color           ? el->css().get_color()
 		                                 : c.is_current_color ? color_at.tag->css().get_color()
 		                                                      : c.for_scheme(color_at.tag->css().dark_scheme()));
 		if(prop == "text-decoration-color") return color;
+
 		// only what differs from the initial value
 		std::string out = lines;
 		auto add = [&](const std::string& text)
 		{
 			out += (out.empty() ? "" : " ") + text;
 		};
+
 		if(thickness != "auto") add(thickness);
 		if(words != "solid") add(words);
 		if(!c.is_current_color) add(color);
+
 		return out.empty() ? "none" : out;
 	}
 
 	bool engine::impl::compat2_computed(const css_properties& css, const std::string& prop, std::string& out)
 	{
 		const css_extra& x = css.extra();
+
 		auto kw = [&](const auto& strings, int i)
 		{
 			out = i >= 0 && i < (int) strings.size() ? std::string(strings[i]) : std::string();
 			return true;
 		};
+
 		auto length = [](const css_length& l, const char* predef) -> std::string
 		{
 			if(l.is_predefined()) return predef;
+
 			if(l.units() == css_units_percentage)
 			{
 				char buf[32];
@@ -551,16 +645,19 @@ namespace yurba::html::js
 			}
 			return px_string((float) l.val());
 		};
+
 		auto color = [&](const web_color& c)
 		{
 			return c.is_current_color ? color_string(css.get_color()) : color_string(c);
 		};
+
 		if(prop == "filter" || prop == "backdrop-filter")
 		{
 			// as Chrome: amounts as numbers, lengths in px, drop-shadow's color first
 			const bool backdrop = prop[0] == 'b';
 			const css_filter& filter = backdrop ? css.get_backdrop_filter() : css.get_filter();
 			const auto& tokens = css.get_filter_tokens(backdrop);
+
 			if(filter.empty())
 			{
 				// none, or a list with url()s, which aren't parsed: url("#f") as Chrome
@@ -569,6 +666,7 @@ namespace yurba::html::js
 				{
 					if(tok.type == WHITESPACE) continue;
 					if(!out.empty()) out += ' ';
+
 					std::string ref;
 					bool is_url = tok.type == URL;
 					if(is_url)
@@ -581,19 +679,24 @@ namespace yurba::html::js
 							if(arg.type == STRING) ref = arg.str();
 						}
 					}
+
 					out += is_url ? "url(\"" + ref + "\")" : tok.get_repr();
 				}
+
 				if(out.empty()) out = "none";
 				return true;
 			}
+
 			static const char* const names[] = {"blur",   "brightness", "contrast", "grayscale", "hue-rotate",
 			                                    "invert", "opacity",    "saturate", "sepia",     "drop-shadow"};
+
 			out.clear();
 			for(const auto& fn : filter)
 			{
 				if(!out.empty()) out += ' ';
 				out += names[fn.kind];
 				out += '(';
+
 				char buf[32];
 				if(fn.kind == css_filter_function::k_blur)
 					out += px_string((float) fn.blur.val());
@@ -609,17 +712,22 @@ namespace yurba::html::js
 				}
 				out += ')';
 			}
+
 			return true;
 		}
+
 		if(prop == "outline-style")
 		{
 			out = css.get_outline_style() == outline_style_auto ? std::string("auto")
 			                                                    : std::string(border_style_strings[css.get_outline_style()]);
 			return true;
 		}
+
 		if(prop == "white-space")
 		{
-			const int c = css.get_ws_collapse(), m = css.get_text_wrap_mode();
+			const int c = css.get_ws_collapse();
+			const int m = css.get_text_wrap_mode();
+
 			if(c == ws_collapse_collapse && m == 0)
 				out = "normal";
 			else if(c == ws_collapse_preserve && m == 1)
@@ -636,8 +744,10 @@ namespace yurba::html::js
 				out = std::string(white_space_collapse_strings[c]) + " " + std::string(text_wrap_mode_strings[m]);
 			return true;
 		}
+
 		if(prop == "white-space-collapse") return kw(white_space_collapse_strings, css.get_ws_collapse());
 		if(prop == "text-wrap-mode") return kw(text_wrap_mode_strings, css.get_text_wrap_mode());
+
 		if(prop == "text-wrap-style" || prop == "text-wrap")
 		{
 			const int w = css.get_text_wrap();
@@ -645,6 +755,7 @@ namespace yurba::html::js
 			                    : w == text_wrap_pretty ? "pretty"
 			                    : w == text_wrap_stable ? "stable"
 			                                            : "auto";
+
 			if(prop == "text-wrap-style")
 				out = style;
 			else
@@ -654,6 +765,7 @@ namespace yurba::html::js
 			}
 			return true;
 		}
+
 		if(prop == "vertical-align")
 		{
 			// a keyword from a style sheet used to fall through to the cascaded text and come out as baseline
@@ -661,32 +773,40 @@ namespace yurba::html::js
 			out = length(css.get_va_shift(), "baseline");
 			return true;
 		}
+
 		if(prop == "resize") return kw(resize_strings, x.resize);
 		if(prop == "scroll-behavior") return kw(scroll_behavior_strings, x.scroll_behavior);
 		if(prop == "isolation") return kw(isolation_strings, x.isolation);
+
 		if(prop == "will-change")
 		{
 			auto colon = x.will_change_text.find(':');
 			out = colon == std::string::npos ? x.will_change_text : x.will_change_text.substr(colon + 1);
 			return true;
 		}
+
 		if(prop == "backface-visibility") return kw(backface_visibility_strings, x.backface_visibility);
 		if(prop == "transform-style") return kw(transform_style_strings, x.transform_style);
+
 		if(prop == "perspective")
 		{
 			out = length(x.perspective, "none");
 			return true;
 		}
+
 		if(prop == "transform-box") return kw(transform_box_strings, x.transform_box);
 		if(prop == "overscroll-behavior-x" || prop == "overscroll-behavior-inline") return kw(overscroll_behavior_strings, x.overscroll_x);
 		if(prop == "overscroll-behavior-y" || prop == "overscroll-behavior-block") return kw(overscroll_behavior_strings, x.overscroll_y);
+
 		if(prop == "overscroll-behavior")
 		{
 			out = std::string(overscroll_behavior_strings[x.overscroll_x]);
 			if(x.overscroll_y != x.overscroll_x) out += " " + std::string(overscroll_behavior_strings[x.overscroll_y]);
 			return true;
 		}
+
 		if(prop == "unicode-bidi") return kw(unicode_bidi_strings, x.unicode_bidi);
+
 		static const char* sides[] = {"top", "right", "bottom", "left"};
 		for(int i = 0; i < 4; i++)
 		{
@@ -701,6 +821,7 @@ namespace yurba::html::js
 				return true;
 			}
 		}
+
 		if(prop == "scroll-snap-stop") return kw(scroll_snap_stop_strings, x.scroll_snap_stop);
 		if(prop == "scroll-snap-type")
 		{
@@ -710,29 +831,35 @@ namespace yurba::html::js
 			if(type & scroll_snap_mandatory) out += " mandatory";
 			return true;
 		}
+
 		if(prop == "scroll-snap-align")
 		{
 			static const char* names[] = {"none", "start", "end", "center"};
 			const int block = css.get_scroll_snap_align() & 3;
 			const int inl = (css.get_scroll_snap_align() >> 2) & 3;
+
 			out = names[block];
 			if(inl != block) out += std::string(" ") + names[inl];
 			return true;
 		}
+
 		if(prop == "box-decoration-break" || prop == "-webkit-box-decoration-break")
 			return kw(box_decoration_break_strings, x.box_decoration_break);
 		if(prop == "-webkit-user-drag") return kw(user_drag_strings, x.user_drag);
+
 		if(prop == "touch-action")
 		{
 			out = x.touch_action;
 			return true;
 		}
+
 		if(prop == "text-align-last") return kw(text_align_last_strings, x.text_align_last);
 		if(prop == "text-underline-offset")
 		{
 			out = length(x.text_underline_offset, "auto");
 			return true;
 		}
+
 		if(prop == "text-underline-position")
 		{
 			const int b = x.text_underline_position;
@@ -744,6 +871,7 @@ namespace yurba::html::js
 			                              : "");
 			return true;
 		}
+
 		if(prop == "text-decoration-skip-ink") return kw(skip_ink_strings, x.skip_ink);
 		if(prop == "text-rendering")
 		{
@@ -751,22 +879,26 @@ namespace yurba::html::js
 			out = names[std::clamp(x.text_rendering, 0, 3)];
 			return true;
 		}
+
 		if(prop == "text-size-adjust" || prop == "-webkit-text-size-adjust")
 		{
 			out = x.text_size_adjust;
 			return true;
 		}
+
 		if(prop == "-webkit-tap-highlight-color")
 		{
 			out = color(x.tap_highlight);
 			return true;
 		}
+
 		if(prop == "-webkit-font-smoothing") return kw(font_smoothing_strings, x.font_smoothing);
 		if(prop == "caret-color")
 		{
 			out = color(x.caret_color);
 			return true;
 		}
+
 		if(prop == "quotes")
 		{
 			if(x.quotes == "auto" || x.quotes == "none")
@@ -778,6 +910,7 @@ namespace yurba::html::js
 				{
 					size_t end = x.quotes.find('\x1f', pos);
 					if(end == std::string::npos) end = x.quotes.size();
+
 					if(!out.empty()) out += " ";
 					out += "\"" + x.quotes.substr(pos, end - pos) + "\"";
 					pos = end + 1;
@@ -785,9 +918,11 @@ namespace yurba::html::js
 			}
 			return true;
 		}
+
 		if(prop == "forced-color-adjust") return kw(forced_color_adjust_strings, x.forced_color_adjust);
 		if(prop == "speak") return kw(speak_strings, x.speak);
 		if(prop == "interpolate-size") return kw(interpolate_size_strings, x.interpolate_size);
+
 		if(prop == "font-feature-settings")
 		{
 			if(x.font_feature_settings.empty())
@@ -799,6 +934,7 @@ namespace yurba::html::js
 				{
 					size_t end = x.font_feature_settings.find(',', pos);
 					if(end == std::string::npos) end = x.font_feature_settings.size();
+
 					std::string item = x.font_feature_settings.substr(pos, end - pos);
 					if(!out.empty()) out += ", ";
 					out += "\"" + item.substr(0, 4) + "\"";
@@ -808,9 +944,11 @@ namespace yurba::html::js
 			}
 			return true;
 		}
+
 		auto bits = [&](int value, const char* const* names, int count, const char* none)
 		{
 			if(value == 0) return std::string(none);
+
 			std::string s;
 			for(int i = 0; i < count; i++)
 			{
@@ -818,6 +956,7 @@ namespace yurba::html::js
 			}
 			return s;
 		};
+
 		if(prop == "font-variant-ligatures")
 		{
 			static const char* names[] = {"common-ligatures",
@@ -831,6 +970,7 @@ namespace yurba::html::js
 			out = x.font_variant_ligatures == 256 ? std::string("none") : bits(x.font_variant_ligatures, names, 8, "normal");
 			return true;
 		}
+
 		if(prop == "font-variant-numeric")
 		{
 			static const char* names[] = {"lining-nums",        "oldstyle-nums",     "proportional-nums", "tabular-nums",
@@ -838,31 +978,38 @@ namespace yurba::html::js
 			out = bits(x.font_variant_numeric, names, 8, "normal");
 			return true;
 		}
+
 		if(prop == "font-variant-east-asian")
 		{
 			static const char* variants[] = {"", "jis78", "jis83", "jis90", "jis04", "simplified", "traditional"};
 			const int v = x.font_variant_east_asian;
+
 			out.clear();
 			if(v & 7) out = variants[v & 7];
 			if(v & 8) out += std::string(out.empty() ? "" : " ") + "full-width";
 			if(v & 16) out += std::string(out.empty() ? "" : " ") + "proportional-width";
 			if(v & 32) out += std::string(out.empty() ? "" : " ") + "ruby";
+
 			if(out.empty()) out = "normal";
 			return true;
 		}
+
 		if(prop == "font-variant-caps") return kw(font_variant_caps_strings, x.font_variant_caps);
 		if(prop == "font-variant-position") return kw(font_variant_position_strings, x.font_variant_position);
 		if(prop == "font-variant-emoji") return kw(font_variant_emoji_strings, x.font_variant_emoji);
+
 		if(prop == "font-variant-alternates")
 		{
 			out = x.font_variant_alternates;
 			return true;
 		}
+
 		if(prop == "font-kerning") return kw(font_kerning_strings, x.font_kerning);
 		if(prop == "font-optical-sizing") return kw(font_optical_sizing_strings, x.font_optical_sizing);
 		if(prop == "font-synthesis-weight") return kw(auto_none_strings, x.font_synthesis_weight);
 		if(prop == "font-synthesis-style") return kw(auto_none_strings, x.font_synthesis_style);
 		if(prop == "font-synthesis-small-caps") return kw(auto_none_strings, x.font_synthesis_small_caps);
+
 		if(prop == "font-synthesis")
 		{
 			out.clear();
@@ -872,6 +1019,7 @@ namespace yurba::html::js
 			if(out.empty()) out = "none";
 			return true;
 		}
+
 		if(prop == "font-stretch")
 		{
 			char buf[32];
@@ -879,6 +1027,7 @@ namespace yurba::html::js
 			out = buf;
 			return true;
 		}
+
 		return false;
 	}
 
@@ -913,6 +1062,7 @@ namespace yurba::html::js
 			if(cp == 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
 			html::append_char(s, cp);
 		};
+
 		std::string out;
 		size_t i = 0;
 		while(i < src.size())
@@ -924,6 +1074,7 @@ namespace yurba::html::js
 				continue;
 			}
 			i++;
+
 			std::string text;
 			while(i < src.size() && src[i] != q)
 			{
@@ -932,8 +1083,10 @@ namespace yurba::html::js
 					text += src[i++];
 					continue;
 				}
+
 				i++;
 				if(i >= src.size()) break;
+
 				if(isxdigit((unsigned char) src[i]))
 				{
 					uint32_t cp = 0;
@@ -954,6 +1107,7 @@ namespace yurba::html::js
 					text += src[i++];
 				}
 			}
+
 			if(i < src.size()) i++; // the closing quote
 			out += '"';
 			for(unsigned char c : text)
@@ -974,16 +1128,260 @@ namespace yurba::html::js
 			}
 			out += '"';
 		}
+
 		return out;
+	}
+
+	// "name value" pairs as Chrome gives them: a name alone gets 1 or 0
+	std::string engine::impl::counter_computed(const element::ptr& el, const std::string& prop)
+	{
+		auto tag = el->as_html_tag();
+		const auto& decl =
+			tag ? tag->get_declared_property(prop == "counter-reset" ? _counter_reset_ : _counter_increment_) : property_value();
+
+		std::vector<std::string> words;
+		if(decl.is<string_vector>())
+		{
+			for(const auto& w : decl.get<string_vector>())
+			{
+				std::string t = trim(w);
+				if(!t.empty()) words.push_back(t);
+			}
+		}
+
+		std::string out;
+		for(size_t i = 0; i < words.size(); i++)
+		{
+			if(words.size() == 1 && t_strcasecmp(words[0].c_str(), "none") == 0) break;
+			if(!out.empty()) out += ' ';
+			out += words[i];
+
+			const std::string next = i + 1 < words.size() ? words[i + 1] : std::string();
+			const std::string digits = !next.empty() && (next[0] == '-' || next[0] == '+') ? next.substr(1) : next;
+			const bool number = !digits.empty() && is_number(digits, false);
+
+			out += ' ';
+			out += number ? std::to_string(atoi(words[++i].c_str())) : std::string(prop == "counter-reset" ? "0" : "1");
+		}
+
+		return out.empty() ? "none" : out;
+	}
+
+	// transform-origin and perspective-origin
+	bool engine::impl::origin_computed(impl* m, const element::ptr& el, const std::string& prop, std::string& ret)
+	{
+		const auto& css = el->css();
+
+		// resolved against the border box if there is one, else as computed (percentages stay)
+		css_length x = css_length(50, css_units_percentage);
+		css_length y = x;
+		css_length z;
+
+		if(prop == "transform-origin")
+		{
+			// computed style has it only for elements with a transform or animation
+			auto tag = el->as_html_tag();
+			const property_value& v = tag ? tag->cascaded_property(_transform_origin_) : property_value();
+
+			if(v.is<length_vector>() && v.get<length_vector>().size() >= 2)
+			{
+				x = v.get<length_vector>()[0];
+				y = v.get<length_vector>()[1];
+				m->doc->cvt_units(x, css.get_font_metrics(), pixel_t(0));
+				m->doc->cvt_units(y, css.get_font_metrics(), pixel_t(0));
+				if(v.get<length_vector>().size() > 2)
+				{
+					z = v.get<length_vector>()[2];
+					m->doc->cvt_units(z, css.get_font_metrics(), pixel_t(0));
+				}
+			}
+			else
+			{
+				x = css.get_transform_origin_x();
+				y = css.get_transform_origin_y();
+			}
+		}
+		else if(const auto& po = css.extra().perspective_origin; po.size() == 2)
+		{
+			x = po[0];
+			y = po[1];
+		}
+
+		auto ri = render_of(m, el);
+
+		auto one = [&](const css_length& l, pixel_t size) -> std::string
+		{
+			if(ri) return px_string((float) l.calc_percent(size));
+			if(l.is_predefined() || l.calc()) return "";
+			if(l.units() != css_units_percentage) return px_string((float) l.val());
+
+			char buf[32];
+			snprintf(buf, sizeof(buf), "%g%%", l.val());
+			return buf;
+		};
+
+		pixel_t w = 0;
+		pixel_t hh = 0;
+		if(ri)
+		{
+			position p = ri->get_placement();
+			w = p.width + ri->get_paddings().width() + ri->get_borders().width();
+			hh = p.height + ri->get_paddings().height() + ri->get_borders().height();
+		}
+
+		std::string sx = one(x, w);
+		std::string sy = one(y, hh);
+		if(sx.empty() || sy.empty()) return false;
+
+		ret = sx + " " + sy;
+		if(!z.is_predefined() && !z.calc() && z.val() != 0) ret += " " + px_string((float) z.val());
+		return true;
+	}
+
+	// margin, padding, border and the offsets
+	bool engine::impl::box_computed(impl* m, const element::ptr& el, const std::string& prop, std::string& ret)
+	{
+		const auto& css = el->css();
+
+		auto length_string = [](const css_length& len, bool auto_ok) -> std::string
+		{
+			if(len.is_predefined()) return auto_ok ? "auto" : "0px";
+
+			if(len.units() == css_units_percentage)
+			{
+				char buf[32];
+				snprintf(buf, sizeof(buf), "%g%%", len.val());
+				return buf;
+			}
+
+			float s = 0;
+			float px = 0;
+			float percent = 0;
+			if(len.calc() && len.calc()->linear(1, s, px, percent) && s == 0)
+			{
+				char buf[64];
+				if(px == 0)
+					snprintf(buf, sizeof(buf), "%g%%", percent);
+				else if(percent == 0 && !len.calc()->has_percentage())
+					return px_string(px);
+				else
+					snprintf(buf, sizeof(buf), "calc(%g%% %c %gpx)", percent, px < 0 ? '-' : '+', std::fabs(px));
+				return buf;
+			}
+
+			return px_string((float) len.val());
+		};
+
+		// sides are stored turned in a vertical flow
+		auto side = [&](const std::string& name) -> int
+		{
+			int s = 3;
+			if(name.contains("top"))
+				s = 0;
+			else if(name.contains("right"))
+				s = 1;
+			else if(name.contains("bottom"))
+				s = 2;
+
+			if(css.turned() > 0) return (s + 3) % 4;
+			if(css.turned() < 0) return (s + 1) % 4;
+			return s;
+		};
+
+		const css_margins& mar = css.get_margins();
+		const css_margins& pad = css.get_padding();
+		const css_borders& bdr = css.get_borders();
+		const css_offsets& off = css.get_offsets();
+
+		auto margin_at = [&](int s) -> const css_length&
+		{
+			return s == 0 ? mar.top : s == 1 ? mar.right : s == 2 ? mar.bottom : mar.left;
+		};
+
+		auto padding_at = [&](int s) -> const css_length&
+		{
+			return s == 0 ? pad.top : s == 1 ? pad.right : s == 2 ? pad.bottom : pad.left;
+		};
+
+		auto offset_at = [&](int s) -> const css_length&
+		{
+			return s == 0 ? off.top : s == 1 ? off.right : s == 2 ? off.bottom : off.left;
+		};
+
+		auto border_at = [&](int s) -> const css_border&
+		{
+			return s == 0 ? bdr.top : s == 1 ? bdr.right : s == 2 ? bdr.bottom : bdr.left;
+		};
+
+		// with a box, the resolved value is the used one
+		auto used = [&](bool margin, int s, std::string& out)
+		{
+			m->ensure_layout();
+			auto ri = render_of(m, el);
+			if(!ri || css.get_display() == display_none) return false;
+
+			const auto& box = margin ? ri->get_margins() : ri->get_paddings();
+			out = px_string((float) (s == 0 ? box.top : s == 1 ? box.right : s == 2 ? box.bottom : box.left));
+			return true;
+		};
+
+		if(prop.starts_with("margin-"))
+		{
+			const css_length& len = margin_at(side(prop));
+			if(!(len.is_predefined() || len.has_percentage()) || !used(true, side(prop), ret)) ret = length_string(len, true);
+		}
+		else if(prop.starts_with("padding-"))
+		{
+			const css_length& len = padding_at(side(prop));
+			if(!len.has_percentage() || !used(false, side(prop), ret)) ret = length_string(len, false);
+		}
+		else if(prop.starts_with("border-") && prop.contains("-width"))
+		{
+			const css_border& b = border_at(side(prop));
+			ret = b.style == border_style_none || b.style == border_style_hidden ? "0px" : length_string(b.width, false);
+		}
+		else if(prop.starts_with("border-") && prop.contains("-style"))
+		{
+			ret = std::string(border_style_strings[border_at(side(prop)).style]);
+		}
+		else if(prop.starts_with("border-") && prop.contains("-color"))
+		{
+			const web_color& c = border_at(side(prop)).color;
+			ret = c.is_current_color ? color_string(css.get_color()) : color_string(c);
+		}
+		else if(prop == "top" || prop == "left" || prop == "right" || prop == "bottom")
+		{
+			ret = length_string(offset_at(side(prop)), true);
+		}
+		else if(prop.starts_with("border-") && prop != "border-radius" && prop.size() > 7 && prop.find("-radius") == prop.size() - 7)
+		{
+			const css_border_radius& r = bdr.radius;
+			const bool top = prop.contains("top");
+			const bool left = prop.contains("left");
+
+			const css_length& x = top ? (left ? r.top_left_x : r.top_right_x) : (left ? r.bottom_left_x : r.bottom_right_x);
+			const css_length& y = top ? (left ? r.top_left_y : r.top_right_y) : (left ? r.bottom_left_y : r.bottom_right_y);
+
+			std::string sx = length_string(x, false);
+			std::string sy = length_string(y, false);
+
+			ret = sx == sy ? sx : sx + " " + sy;
+		}
+		else
+			return false; // shorthands: dom.js joins the longhands
+		return true;
 	}
 
 	value engine::impl::n_computed_style(const args& in)
 	{
 		NODE_ARG(node, 0);
 		impl* m = self(in.cx);
+
 		std::string prop = in.argc > 1 ? in.cx.to_string(in[1]) : "";
+
 		// a grid's track lists as declared, not the used ones
 		const bool declared = in.argc > 3 && in.cx.to_bool(in[3]);
+
 		if(prop == "overflow-inline" || prop == "overflow-block")
 		{
 			// the writing mode of the current style
@@ -991,6 +1389,7 @@ namespace yurba::html::js
 			prop =
 				(prop == "overflow-inline") == (node->css().get_writing_mode() == writing_mode_horizontal_tb) ? "overflow-x" : "overflow-y";
 		}
+
 		if(node->css().get_writing_mode() == writing_mode_horizontal_tb)
 		{
 			static const std::pair<const char*, const char*> logical[] = {
@@ -1001,6 +1400,7 @@ namespace yurba::html::js
 				if(prop == l.first) prop = l.second;
 			}
 		}
+
 		// lay out only for box-dependent values
 		if(prop.empty() || prop == "width" || prop == "height" || prop == "transform" || prop == "transform-origin" ||
 		   prop == "perspective-origin" || prop == "grid-template-columns" || prop == "grid-template-rows")
@@ -1010,9 +1410,12 @@ namespace yurba::html::js
 		}
 		else
 			m->ensure_style(node);
+
 		if(auto tag = node->as_html_tag()) tag->note_style_read();
+
 		std::string pseudo = in.argc > 2 && in[2].is_string() ? in.cx.to_string(in[2]) : "";
 		element::ptr el = node;
+
 		if(pseudo == "before" || pseudo == "after")
 		{
 			string_id tag = pseudo == "before" ? __tag_before_ : __tag_after_;
@@ -1021,11 +1424,13 @@ namespace yurba::html::js
 			{
 				if(child->tag() == tag) found = child;
 			}
+
 			if(found)
 				el = found;
 			else if(prop == "content")
 				return in.cx.str("none");
 		}
+
 		if(prop.size() > 2 && prop[0] == '-' && prop[1] == '-')
 		{
 			css_token_vector tokens;
@@ -1033,63 +1438,46 @@ namespace yurba::html::js
 			if(!tag || !tag->get_custom_property(_id(prop), tokens)) return in.cx.str("");
 			return in.cx.str(trim(get_repr(tokens)).c_str());
 		}
+
 		if(prop == "content")
 		{
 			auto tag = el->as_html_tag();
 			if(el == node) return in.cx.str("normal");
+
 			const auto& content = tag ? tag->get_declared_property(_content_) : property_value();
 			if(content.is<std::string>()) return in.cx.str(serialize_content(content.get<std::string>()).c_str());
 			if(content.is<css_token_vector>()) return in.cx.str(trim(get_repr(content.get<css_token_vector>())).c_str());
 			return in.cx.str("none");
 		}
-		if(prop == "counter-increment" || prop == "counter-reset")
-		{
-			// "name value" pairs as Chrome gives them: a name alone gets 1 or 0
-			auto tag = el->as_html_tag();
-			const auto& decl =
-				tag ? tag->get_declared_property(prop == "counter-reset" ? _counter_reset_ : _counter_increment_) : property_value();
-			std::vector<std::string> words;
-			if(decl.is<string_vector>())
-			{
-				for(const auto& w : decl.get<string_vector>())
-				{
-					std::string t = trim(w);
-					if(!t.empty()) words.push_back(t);
-				}
-			}
-			std::string out;
-			for(size_t i = 0; i < words.size(); i++)
-			{
-				if(words.size() == 1 && t_strcasecmp(words[0].c_str(), "none") == 0) break;
-				if(!out.empty()) out += ' ';
-				out += words[i];
-				const std::string next = i + 1 < words.size() ? words[i + 1] : std::string();
-				const std::string digits = !next.empty() && (next[0] == '-' || next[0] == '+') ? next.substr(1) : next;
-				const bool number = !digits.empty() && is_number(digits, false);
-				out += ' ';
-				out += number ? std::to_string(atoi(words[++i].c_str())) : std::string(prop == "counter-reset" ? "0" : "1");
-			}
-			return in.cx.str(out.empty() ? "none" : out);
-		}
+
+		if(prop == "counter-increment" || prop == "counter-reset") return in.cx.str(counter_computed(el, prop));
+
 		const auto& css = el->css();
 		std::string ret;
 		auto sv = [](std::string_view s)
 		{
 			return std::string(s);
 		};
+
 		if(compat2_computed(css, prop, ret)) return in.cx.str(ret);
+
 		static const char* const size_names[] = {"min-width", "min-height", "max-width", "max-height"};
 		for(int i = 0; i < 4; i++)
 		{
 			const css_length& size = css.calc_size(i + 2);
 			if(prop != size_names[i] || !size.is_calc_size()) continue;
+
 			static const char* const bases[] = {"auto", "min-content", "max-content", "fit-content", "stretch"};
-			float s = 0, px = 0, percent = 0;
+			float s = 0;
+			float px = 0;
+			float percent = 0;
 			if(size.size_basis() > 4 || !size.calc()->linear(1, s, px, percent)) break;
+
 			char text[160];
 			snprintf(text, sizeof(text), "calc-size(%s, %g%% + %gpx + (%g * size))", bases[size.size_basis()], percent, px, s);
 			return in.cx.str(text);
 		}
+
 		if(prop == "overlay") return in.cx.str(m->doc->in_top_layer(el.get()) ? "auto" : "none");
 		if(prop == "position-visibility")
 		{
@@ -1099,6 +1487,7 @@ namespace yurba::html::js
 			if(visibility & position_visibility_no_overflow) ret += ret.empty() ? "no-overflow" : " no-overflow";
 			return in.cx.str(ret.empty() ? "always" : ret);
 		}
+
 		if(prop == "display")
 		{
 			ret = !connected(el) ? "" : css.is_flow_root() ? "flow-root" : sv(style_display_strings[css.get_display()]);
@@ -1119,8 +1508,10 @@ namespace yurba::html::js
 				const char* t = el->get_attr("type", "");
 				input = _stricmp(t, "checkbox") != 0 && _stricmp(t, "radio") != 0 && _stricmp(t, "range") != 0;
 			}
+
 			std::string x = input || css.overflow_clip_x() || css.overflow_clip_both() ? "clip" : sv(overflow_strings[css.overflow_x()]);
 			std::string y = input || css.overflow_clip_y() || css.overflow_clip_both() ? "clip" : sv(overflow_strings[css.overflow_y()]);
+
 			ret = prop == "overflow-x" ? x : prop == "overflow-y" ? y : x == y ? x : x + " " + y;
 		}
 		else if(prop == "text-align")
@@ -1140,6 +1531,7 @@ namespace yurba::html::js
 				ret += color_string(sh.color) + " " + px_string((float) sh.x.val()) + " " + px_string((float) sh.y.val()) + " " +
 				       px_string((float) sh.blur.val());
 			}
+
 			if(ret.empty()) ret = "none";
 		}
 		else if(prop == "opacity")
@@ -1202,8 +1594,10 @@ namespace yurba::html::js
 			// Keyword in the low byte, flags above it (first/last baseline, safe/unsafe).
 			int v = prop == "align-items" ? css.get_flex_align_items() : css.get_flex_align_self();
 			int base = v & 0xFF;
+
 			ret = base < (int) flex_align_items_strings.size() ? sv(flex_align_items_strings[base]) : "";
 			if(base == flex_align_items_baseline && (v & flex_align_items_last)) ret = "last baseline";
+
 			if(v & flex_align_items_safe)
 				ret = "safe " + ret;
 			else if(v & flex_align_items_unsafe)
@@ -1235,7 +1629,8 @@ namespace yurba::html::js
 				ret = "none";
 			else
 			{
-				float w = 0, hh = 0;
+				float w = 0;
+				float hh = 0;
 				if(auto ri = render_of(m, el))
 				{
 					position p = ri->get_placement();
@@ -1243,6 +1638,7 @@ namespace yurba::html::js
 					hh = (float) (p.height + ri->get_paddings().height() + ri->get_borders().height());
 				}
 				transform_matrix t = transform_to_matrix(css.get_transform(), pixel_t(w), pixel_t(hh));
+
 				char buf[160];
 				snprintf(buf, sizeof(buf), "matrix(%g, %g, %g, %g, %g, %g)", t.a, t.b, t.c, t.d, t.e, t.f);
 				ret = buf;
@@ -1250,57 +1646,7 @@ namespace yurba::html::js
 		}
 		else if(prop == "transform-origin" || prop == "perspective-origin")
 		{
-			// resolved against the border box if there is one, else as computed (percentages stay)
-			css_length x = css_length(50, css_units_percentage), y = x, z;
-			if(prop == "transform-origin")
-			{
-				// computed style has it only for elements with a transform or animation
-				auto tag = el->as_html_tag();
-				const property_value& v = tag ? tag->cascaded_property(_transform_origin_) : property_value();
-				if(v.is<length_vector>() && v.get<length_vector>().size() >= 2)
-				{
-					x = v.get<length_vector>()[0];
-					y = v.get<length_vector>()[1];
-					m->doc->cvt_units(x, css.get_font_metrics(), pixel_t(0));
-					m->doc->cvt_units(y, css.get_font_metrics(), pixel_t(0));
-					if(v.get<length_vector>().size() > 2)
-					{
-						z = v.get<length_vector>()[2];
-						m->doc->cvt_units(z, css.get_font_metrics(), pixel_t(0));
-					}
-				}
-				else
-				{
-					x = css.get_transform_origin_x();
-					y = css.get_transform_origin_y();
-				}
-			}
-			else if(const auto& po = css.extra().perspective_origin; po.size() == 2)
-			{
-				x = po[0];
-				y = po[1];
-			}
-			auto ri = render_of(m, el);
-			auto one = [&](const css_length& l, pixel_t size) -> std::string
-			{
-				if(ri) return px_string((float) l.calc_percent(size));
-				if(l.is_predefined() || l.calc()) return "";
-				if(l.units() != css_units_percentage) return px_string((float) l.val());
-				char buf[32];
-				snprintf(buf, sizeof(buf), "%g%%", l.val());
-				return buf;
-			};
-			pixel_t w = 0, hh = 0;
-			if(ri)
-			{
-				position p = ri->get_placement();
-				w = p.width + ri->get_paddings().width() + ri->get_borders().width();
-				hh = p.height + ri->get_paddings().height() + ri->get_borders().height();
-			}
-			std::string sx = one(x, w), sy = one(y, hh);
-			if(sx.empty() || sy.empty()) return value(); // dom.js uses the declared value
-			ret = sx + " " + sy;
-			if(!z.is_predefined() && !z.calc() && z.val() != 0) ret += " " + px_string((float) z.val());
+			if(!origin_computed(m, el, prop, ret)) return value();
 		}
 		else if(prop == "font-family")
 			ret = css.get_font_family();
@@ -1360,112 +1706,7 @@ namespace yurba::html::js
 		         prop != "margin-trim") ||
 		        prop.starts_with("border") || prop == "top" || prop == "left" || prop == "right" || prop == "bottom")
 		{
-			auto length_string = [](const css_length& len, bool auto_ok) -> std::string
-			{
-				if(len.is_predefined()) return auto_ok ? "auto" : "0px";
-				if(len.units() == css_units_percentage)
-				{
-					char buf[32];
-					snprintf(buf, sizeof(buf), "%g%%", len.val());
-					return buf;
-				}
-				float s = 0, px = 0, percent = 0;
-				if(len.calc() && len.calc()->linear(1, s, px, percent) && s == 0)
-				{
-					char buf[64];
-					if(px == 0)
-						snprintf(buf, sizeof(buf), "%g%%", percent);
-					else if(percent == 0 && !len.calc()->has_percentage())
-						return px_string(px);
-					else
-						snprintf(buf, sizeof(buf), "calc(%g%% %c %gpx)", percent, px < 0 ? '-' : '+', std::fabs(px));
-					return buf;
-				}
-				return px_string((float) len.val());
-			};
-			// sides are stored turned in a vertical flow
-			auto side = [&](const std::string& name) -> int
-			{
-				int s = 3;
-				if(name.contains("top"))
-					s = 0;
-				else if(name.contains("right"))
-					s = 1;
-				else if(name.contains("bottom"))
-					s = 2;
-				if(css.turned() > 0) return (s + 3) % 4;
-				if(css.turned() < 0) return (s + 1) % 4;
-				return s;
-			};
-			const css_margins& mar = css.get_margins();
-			const css_margins& pad = css.get_padding();
-			const css_borders& bdr = css.get_borders();
-			const css_offsets& off = css.get_offsets();
-			auto margin_at = [&](int s) -> const css_length&
-			{
-				return s == 0 ? mar.top : s == 1 ? mar.right : s == 2 ? mar.bottom : mar.left;
-			};
-			auto padding_at = [&](int s) -> const css_length&
-			{
-				return s == 0 ? pad.top : s == 1 ? pad.right : s == 2 ? pad.bottom : pad.left;
-			};
-			auto offset_at = [&](int s) -> const css_length&
-			{
-				return s == 0 ? off.top : s == 1 ? off.right : s == 2 ? off.bottom : off.left;
-			};
-			auto border_at = [&](int s) -> const css_border&
-			{
-				return s == 0 ? bdr.top : s == 1 ? bdr.right : s == 2 ? bdr.bottom : bdr.left;
-			};
-			// with a box, the resolved value is the used one
-			auto used = [&](bool margin, int s, std::string& out)
-			{
-				m->ensure_layout();
-				auto ri = render_of(m, el);
-				if(!ri || css.get_display() == display_none) return false;
-				const auto& box = margin ? ri->get_margins() : ri->get_paddings();
-				out = px_string((float) (s == 0 ? box.top : s == 1 ? box.right : s == 2 ? box.bottom : box.left));
-				return true;
-			};
-			if(prop.starts_with("margin-"))
-			{
-				const css_length& len = margin_at(side(prop));
-				if(!(len.is_predefined() || len.has_percentage()) || !used(true, side(prop), ret)) ret = length_string(len, true);
-			}
-			else if(prop.starts_with("padding-"))
-			{
-				const css_length& len = padding_at(side(prop));
-				if(!len.has_percentage() || !used(false, side(prop), ret)) ret = length_string(len, false);
-			}
-			else if(prop.starts_with("border-") && prop.contains("-width"))
-			{
-				const css_border& b = border_at(side(prop));
-				ret = b.style == border_style_none || b.style == border_style_hidden ? "0px" : length_string(b.width, false);
-			}
-			else if(prop.starts_with("border-") && prop.contains("-style"))
-			{
-				ret = std::string(border_style_strings[border_at(side(prop)).style]);
-			}
-			else if(prop.starts_with("border-") && prop.contains("-color"))
-			{
-				const web_color& c = border_at(side(prop)).color;
-				ret = c.is_current_color ? color_string(css.get_color()) : color_string(c);
-			}
-			else if(prop == "top" || prop == "left" || prop == "right" || prop == "bottom")
-			{
-				ret = length_string(offset_at(side(prop)), true);
-			}
-			else if(prop.starts_with("border-") && prop != "border-radius" && prop.size() > 7 && prop.find("-radius") == prop.size() - 7)
-			{
-				const css_border_radius& r = bdr.radius;
-				const bool top = prop.contains("top"), left = prop.contains("left");
-				const css_length& x = top ? (left ? r.top_left_x : r.top_right_x) : (left ? r.bottom_left_x : r.bottom_right_x);
-				const css_length& y = top ? (left ? r.top_left_y : r.top_right_y) : (left ? r.bottom_left_y : r.bottom_right_y);
-				std::string sx = length_string(x, false), sy = length_string(y, false);
-				ret = sx == sy ? sx : sx + " " + sy;
-			}
-			else
-				return value(); // shorthands: dom.js joins the longhands
+			if(!box_computed(m, el, prop, ret)) return value();
 		}
 		else if(prop == "min-width" || prop == "min-height" || prop == "max-width" || prop == "max-height")
 		{
@@ -1474,6 +1715,7 @@ namespace yurba::html::js
 			const bool wd = (prop.contains("width")) != tw;
 			const css_length& len =
 				mn ? (wd ? css.get_min_width() : css.get_min_height()) : (wd ? css.get_max_width() : css.get_max_height());
+
 			if(len.is_predefined())
 			{
 				// min-* auto resolves to 0px, but stays auto on a flex or grid item (a display: contents parent
@@ -1481,11 +1723,14 @@ namespace yurba::html::js
 				auto parent = el->parent();
 				while(parent && parent->css().get_display() == display_contents)
 					parent = parent->parent();
+
 				const int pd = parent ? parent->css().get_display() : display_none;
 				bool item =
 					is_one_of(pd, display_flex, display_inline_flex, display_grid, display_inline_grid) || css.get_aspect_ratio() > 0;
+
 				for(auto up = el; up && item; up = up->parent())
 					if(up->css().get_display() == display_none) item = false;
+
 				const int k = len.predef();
 				ret = k == width_min_content     ? "min-content"
 				      : k == width_max_content   ? "max-content"
@@ -1517,6 +1762,7 @@ namespace yurba::html::js
 			{
 				// no box (display: none somewhere above): the value as computed, a percentage stays one
 				const css_length& len = prop == "width" ? css.get_width() : css.get_height();
+
 				if(len.is_predefined() || len.is_calc_size()) return in.cx.str("auto");
 				if(len.units() == css_units_percentage)
 				{
@@ -1524,22 +1770,28 @@ namespace yurba::html::js
 					snprintf(buf, sizeof(buf), "%g%%", len.val());
 					return in.cx.str(buf);
 				}
+
 				return in.cx.str(len.units() == css_units_px ? px_string((float) len.val()).c_str() : "auto");
 			}
+
 			if(css.get_display() == display_inline && !el->is_replaced()) return in.cx.str("auto");
+
 			position pos = ri->get_placement();
 			float v = (float) (prop == "width" ? pos.width : pos.height);
+
 			if(css.get_box_sizing() == box_sizing_border_box)
 			{
 				v += prop == "width" ? (float) (ri->get_paddings().width() + ri->get_borders().width())
 				                     : (float) (ri->get_paddings().height() + ri->get_borders().height());
 			}
+
 			ret = px_string(v);
 		}
 		else if(prop == "fill" || prop == "stroke" || prop == "stop-color")
 		{
 			// a colour is given as every other colour is; a gradient or "none" as written
 			std::string text = el_svg::paint_value(el, prop.c_str());
+
 			if(text.empty())
 				ret = prop == "stroke" ? "none" : "rgb(0, 0, 0)";
 			else
@@ -1571,7 +1823,9 @@ namespace yurba::html::js
 			auto tag = el->as_html_tag();
 			// while animated the script side has the value (the engine does not animate gaps)
 			if(!tag || (tag->animations() && !tag->animations()->empty())) return value();
+
 			const property_value& v = tag->cascaded_property(prop == "row-gap" ? _row_gap_ : _column_gap_);
+
 			if(v.is<invalid>() || v.is<initial>() || v.is<unset>())
 				ret = "normal";
 			else if(!v.is<css_length>())
@@ -1602,7 +1856,9 @@ namespace yurba::html::js
 				snprintf(buf, sizeof(buf), "%g%%", l.val());
 				return buf;
 			};
-			std::string start = side(css.get_view_timeline_inset(0)), end = side(css.get_view_timeline_inset(1));
+
+			std::string start = side(css.get_view_timeline_inset(0));
+			std::string end = side(css.get_view_timeline_inset(1));
 			ret = start == end ? start : start + " " + end;
 		}
 		else
@@ -1610,6 +1866,7 @@ namespace yurba::html::js
 			ret = m->cascaded_computed(el, prop);
 			if(ret.empty()) return value(); // dom.js uses the declared value
 		}
+
 		return in.cx.str(ret);
 	}
 } // namespace yurba::html::js

@@ -104,9 +104,11 @@ namespace yurba::html::js
 			{
 				auto hook = g_worker_task_hook.load(std::memory_order_relaxed);
 				if(!hook) return;
+
 				thread_local ULONGLONG last = 0;
 				ULONGLONG now = GetTickCount64();
 				if(now - last < 250) return;
+
 				last = now;
 				hook();
 			}
@@ -181,6 +183,7 @@ namespace yurba::html::js
 						std::lock_guard<std::mutex> g(m_lock);
 						auto& r = m_runners[{iso, (int) priority}];
 						if(!r) r = std::make_shared<waking_runner>(m_inner->GetForegroundTaskRunner(iso, priority), iso);
+
 						return r;
 					}
 
@@ -252,8 +255,10 @@ namespace yurba::html::js
 								   char flags[512] = {};
 								   if(GetEnvironmentVariableA("YURBA_HTML_JS_V8_FLAGS", flags, sizeof(flags)) && flags[0])
 									   v8::V8::SetFlagsFromString(flags);
+
 								   g_initialized = true;
 								   v8_yb_set_unicode_property(unicode_property);
+
 								   g_platform = std::make_unique<waking_platform>(v8::platform::NewDefaultPlatform());
 								   v8::V8::InitializePlatform(g_platform.get());
 								   v8::V8::Initialize();
@@ -271,10 +276,13 @@ namespace yurba::html::js
 			std::string utf8(v8::Isolate* iso, v8::Local<v8::Value> v)
 			{
 				if(v.IsEmpty() || !v->IsString()) return {};
+
 				auto s = v.As<v8::String>();
 				size_t n = s->Utf8Length(iso);
+
 				std::string ret(n, '\0');
 				if(n) s->WriteUtf8(iso, ret.data(), n, v8::String::WriteFlags::kReplaceInvalidUtf8);
+
 				return ret;
 			}
 
@@ -299,11 +307,15 @@ namespace yurba::html::js
 			MEMORY_BASIC_INFORMATION mbi;
 			char* addr = nullptr;
 			char* base = nullptr;
-			size_t reserved = 0, committed = 0, total = 0;
+			size_t reserved = 0;
+			size_t committed = 0;
+			size_t total = 0;
+
 			auto flush = [&]
 			{
 				if(reserved >= (4ull << 30) && reserved < (8ull << 30)) total += committed;
 			};
+
 			while(VirtualQuery(addr, &mbi, sizeof mbi) == sizeof mbi)
 			{
 				if(mbi.State != MEM_FREE)
@@ -315,11 +327,14 @@ namespace yurba::html::js
 						reserved = 0;
 						committed = 0;
 					}
+
 					reserved += mbi.RegionSize;
 					if(mbi.State == MEM_COMMIT) committed += mbi.RegionSize;
 				}
+
 				addr = (char*) mbi.BaseAddress + mbi.RegionSize;
 			}
+
 			flush();
 			return total;
 		}
@@ -374,9 +389,11 @@ namespace yurba::html::js
 						{
 							unsigned char c = (unsigned char) s[--i];
 							if((c & 0xC0) == 0x80) continue;
+
 							size_t len = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 1;
 							return i + len <= end ? end : i;
 						}
+
 						return end;
 					}
 
@@ -384,12 +401,16 @@ namespace yurba::html::js
 					{
 						*src = nullptr;
 						if(!body) return 0;
+
 						std::unique_lock<std::mutex> g(body->lock);
+
 						for(;;)
 						{
 							body->cv.wait(g, [&] { return cancel->load() || body->finished || body->data.size() > pos; });
 							if(cancel->load() || body->failed) return 0;
+
 							size_t end = body->finished ? body->data.size() : whole_chars(body->data, pos, body->data.size());
+
 							if(end > pos)
 							{
 								size_t n = end - pos;
@@ -399,7 +420,9 @@ namespace yurba::html::js
 								*src = buf;
 								return n;
 							}
+
 							if(body->finished) return 0;
+
 							// partial character: wait for the rest
 							body->cv.wait(g, [&] { return cancel->load() || body->finished || body->data.size() > end + 3; });
 						}
@@ -460,17 +483,22 @@ namespace yurba::html::js
 					body->cv.wait(g, [&] { return e.cancel.load() || body->finished; });
 					if(e.cancel.load() || body->failed) return;
 				}
+
 				// a finished body doesn't change
 				const std::string& code = body->data;
 				if(code.size() < code_cache::min_source_size || !code_cache::enabled()) return;
+
 				std::string key = code_cache::key("v8script", e.url, code);
 				if(!code_cache::load(key, e.bytes)) return;
+
 				// the bytes stay in the entry until run_script has compiled
 				std::unique_ptr<v8::ScriptCompiler::ConsumeCodeCacheTask> task(v8::ScriptCompiler::StartConsumingCodeCacheOnBackground(
 					e.consume_iso,
 					std::make_unique<v8::ScriptCompiler::CachedData>(reinterpret_cast<const uint8_t*>(e.bytes.data()), (int) e.bytes.size(),
 				                                                     v8::ScriptCompiler::CachedData::BufferNotOwned)));
+
 				if(!task) return;
+
 				task->Run();
 				e.key = std::move(key);
 				e.consume = std::move(task);
@@ -480,11 +508,13 @@ namespace yurba::html::js
 			{
 				// below the network and script threads: at normal priority the parsers slowed the very downloads they parse
 				SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+
 				for(;;)
 				{
 					std::shared_ptr<stream_entry> e;
 					{
 						std::unique_lock<std::mutex> g(g_stream_lock);
+
 						// idle for 5 s: the pages emptied by then (the main thread frees what was parsed here) would
 						// stay committed while this thread waits
 						if(!g_stream_cv.wait_for(g, std::chrono::seconds(5), [] { return !g_stream_queue.empty(); }))
@@ -493,23 +523,28 @@ namespace yurba::html::js
 							if(auto hook = g_worker_task_hook.load(std::memory_order_relaxed)) hook();
 							g.lock();
 						}
+
 						g_stream_cv.wait(g, [] { return !g_stream_queue.empty(); });
 						e = std::move(g_stream_queue.front());
 						g_stream_queue.pop_front();
 					}
+
 					{
 						std::lock_guard<std::mutex> g(e->lock);
 						if(e->state != stream_entry::queued) continue;
 						e->state = stream_entry::running;
 					}
+
 					if(e->consume_iso)
 						consume_cached(*e);
 					else
 						e->task->Run();
+
 					{
 						std::lock_guard<std::mutex> g(e->lock);
 						e->state = stream_entry::done;
 					}
+
 					e->cv.notify_all();
 				}
 			}
@@ -518,11 +553,13 @@ namespace yurba::html::js
 			void enqueue_stream(std::shared_ptr<stream_entry> e)
 			{
 				const int most = std::clamp((int) std::thread::hardware_concurrency() / 2, 2, 6);
+
 				if(g_stream_workers < most)
 				{
 					g_stream_workers++;
 					std::thread(stream_worker).detach();
 				}
+
 				g_stream_queue.push_back(std::move(e));
 				g_stream_cv.notify_one();
 			}
@@ -532,6 +569,7 @@ namespace yurba::html::js
 			{
 				std::lock_guard<std::mutex> g(e->lock);
 				if(e->state != stream_entry::waiting) return;
+
 				e->body = body;
 				if(e->stream) e->stream->body = body;
 				e->state = stream_entry::queued;
@@ -543,9 +581,11 @@ namespace yurba::html::js
 			{
 				const ULONGLONG now = GetTickCount64();
 				size_t total = 0;
+
 				for(auto it = g_bodies.begin(); it != g_bodies.end();)
 				{
-					std::lock_guard<std::mutex> g(it->second->lock);
+					const auto body = it->second; // the lock is in it, so it outlives the guard
+					std::lock_guard<std::mutex> g(body->lock);
 					if(it->second->finished && now - it->second->time > 5000)
 						it = g_bodies.erase(it);
 					else
@@ -554,17 +594,20 @@ namespace yurba::html::js
 						++it;
 					}
 				}
+
 				if(total > (64u << 20))
 				{
 					for(auto it = g_bodies.begin(); it != g_bodies.end();)
 					{
-						std::lock_guard<std::mutex> g(it->second->lock);
+						const auto body = it->second; // the lock is in it, so it outlives the guard
+						std::lock_guard<std::mutex> g(body->lock);
 						if(it->second->finished)
 							it = g_bodies.erase(it);
 						else
 							++it;
 					}
 				}
+
 				for(auto it = g_stream_waiters.begin(); it != g_stream_waiters.end();)
 				{
 					if(it->second.expired())
@@ -579,6 +622,7 @@ namespace yurba::html::js
 			{
 				std::unique_lock<std::mutex> g(e.lock);
 				if(e.state == stream_entry::waiting || e.state == stream_entry::queued) e.state = stream_entry::cancelled;
+
 				if(e.state == stream_entry::running)
 				{
 					e.cancel = true;
@@ -593,6 +637,7 @@ namespace yurba::html::js
 						g.lock();
 					}
 				}
+
 				e.cv.wait(g, [&] { return e.state == stream_entry::done || e.state == stream_entry::cancelled; });
 			}
 
@@ -600,6 +645,7 @@ namespace yurba::html::js
 			void free_stream(stream_entry& e)
 			{
 				stop_stream(e);
+
 				e.task.reset();
 				e.source.reset();
 				e.stream = nullptr;
@@ -612,6 +658,7 @@ namespace yurba::html::js
 		void script_data(const std::string& url, const char* data, size_t len)
 		{
 			if(!streaming_enabled() || !len) return;
+
 			std::shared_ptr<growing_body> body;
 			{
 				std::lock_guard<std::mutex> g(g_stream_lock);
@@ -624,24 +671,30 @@ namespace yurba::html::js
 					std::lock_guard<std::mutex> bg(body->lock);
 					fresh = body->finished;
 				}
+
 				if(fresh)
 				{
 					prune_bodies();
 					body = std::make_shared<growing_body>();
 					g_bodies[url] = body;
+
 					auto range = g_stream_waiters.equal_range(url);
 					for(auto w = range.first; w != range.second; ++w)
 					{
 						if(auto e = w->second.lock()) give_body(e, body);
 					}
+
 					g_stream_waiters.erase(url);
 				}
 			}
+
 			{
 				std::lock_guard<std::mutex> g(body->lock);
 				if(body->finished) return;
+
 				body->data.append(data, len);
 			}
+
 			body->cv.notify_all();
 		}
 
@@ -655,9 +708,11 @@ namespace yurba::html::js
 		{
 			auto hook = g_worker_task_hook.load(std::memory_order_relaxed);
 			if(!hook) return;
+
 			thread_local ULONGLONG last = 0;
 			ULONGLONG now = GetTickCount64();
 			if(now - last < 2000) return;
+
 			last = now;
 			hook();
 		}
@@ -666,20 +721,26 @@ namespace yurba::html::js
 		{
 			static const bool off = getenv("YURBA_HTML_JS_NO_IDLE_GC") != nullptr;
 			if(off) return;
+
 			using namespace std::chrono;
 			const auto now = steady_clock::now();
+
 			std::lock_guard<std::mutex> g(g_idle_lock);
+
 			for(idle_gc* s : g_idle)
 			{
 				const uint32_t count = s->scavenges.load(std::memory_order_relaxed);
 				const bool quiet = count == s->scavenges_seen;
 				s->scavenges_seen = count;
+
 				// loaded, quiet since the last check (or hidden), and grown since the last reduce
 				if((!quiet && !s->background) || now - s->created < seconds(10)) continue;
 				if(s->reduced && (count == s->scavenges_reduce || now - s->last_reduce < seconds(30))) continue;
+
 				s->reduced = true;
 				s->last_reduce = now;
 				s->scavenges_reduce = count;
+
 				// safe from any thread: V8 interrupts the isolate or posts a task to it
 				s->iso->MemoryPressureNotification(v8::MemoryPressureLevel::kModerate);
 			}
@@ -692,14 +753,17 @@ namespace yurba::html::js
 				std::lock_guard<std::mutex> g(g_stream_lock);
 				auto it = g_bodies.find(url);
 				if(it == g_bodies.end()) return;
+
 				body = it->second;
 			}
+
 			{
 				std::lock_guard<std::mutex> g(body->lock);
 				body->finished = true;
 				body->failed = !ok;
 				body->time = GetTickCount64();
 			}
+
 			body->cv.notify_all();
 		}
 
@@ -751,6 +815,7 @@ namespace yurba::html::js
 					const char* path = getenv("YURBA_HTML_JS_CPUPROF");
 					v8::HandleScope hs(iso);
 					v8::CpuProfile* prof = profiler->StopProfiling(v8::String::NewFromUtf8Literal(iso, "yh"));
+
 					if(prof && path)
 					{
 						struct agg
@@ -761,47 +826,60 @@ namespace yurba::html::js
 
 						std::map<std::string, agg> funcs;
 						uint64_t all = 0;
+
 						// A recursive function counts once in a stack's total.
 						std::vector<std::string> stack;
 						const char* under = getenv("YURBA_HTML_JS_CPUPROF_UNDER");
 						int inside = 0;
+
 						std::function<uint64_t(const v8::CpuProfileNode*)> walk = [&](const v8::CpuProfileNode* n) -> uint64_t
 						{
 							const bool mark = under && !strcmp(n->GetFunctionNameStr(), under);
 							inside += mark;
+
 							std::string url = n->GetScriptResourceNameStr();
 							size_t q = url.find('?');
 							if(q != std::string::npos) url.resize(q);
 							if(url.size() > 60) url = "..." + url.substr(url.size() - 57);
+
 							std::string key = std::string(*n->GetFunctionNameStr() ? n->GetFunctionNameStr() : "(anonymous)") +
 							                  (url.empty() ? std::string() : " " + url + ":" + std::to_string(n->GetLineNumber()));
+
 							const uint64_t hits = !under || inside ? n->GetHitCount() : 0;
 							uint64_t sub = hits;
 							bool top = !std::ranges::contains(stack, key);
+
 							stack.push_back(key);
 							for(int i = 0; i < n->GetChildrenCount(); i++)
 								sub += walk(n->GetChild(i));
 							stack.pop_back();
 							inside -= mark;
+
 							if(!sub) return 0;
+
 							auto& a = funcs[key];
 							a.self += hits;
 							if(top) a.total += sub;
 							all += hits;
 							return sub;
 						};
+
 						walk(prof->GetTopDownRoot());
 						std::vector<std::pair<std::string, agg>> list(funcs.begin(), funcs.end());
+
 						// YURBA_HTML_JS_CPUPROF_TOP=<n>: how many functions each list has (60)
 						const char* top_env = getenv("YURBA_HTML_JS_CPUPROF_TOP");
 						const size_t top = top_env && atoi(top_env) > 0 ? (size_t) atoi(top_env) : 60;
+
 						if(FILE* f = fopen(path, "a"))
 						{
 							fprintf(f, "== V8 CPU profile: %llu samples (200 us)\n-- self\n", (unsigned long long) all);
+
 							std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) { return a.second.self > b.second.self; });
 							for(size_t i = 0; i < list.size() && i < top; i++)
 								fprintf(f, "%6.1f%% %7.1f ms  %s\n", all ? 100.0 * list[i].second.self / all : 0.0,
 								        list[i].second.self * 0.2, list[i].first.c_str());
+
 							fprintf(f, "-- total\n");
 							std::sort(list.begin(), list.end(),
 							          [](const auto& a, const auto& b) { return a.second.total > b.second.total; });
@@ -811,6 +889,7 @@ namespace yurba::html::js
 							fclose(f);
 						}
 					}
+
 					if(prof) prof->Delete();
 					profiler->Dispose();
 					profiler = nullptr;
@@ -837,6 +916,7 @@ namespace yurba::html::js
 					{
 						if(it->second.first.Get(iso) == mod) return it->second.second;
 					}
+
 					return {};
 				}
 
@@ -850,18 +930,22 @@ namespace yurba::html::js
 					{
 						v8::HandleScope hs(iso);
 						std::unique_ptr<v8::ScriptCompiler::CachedData> out(v8::ScriptCompiler::CreateCodeCache(script.Get(iso)));
+
 						if(out && out->length > 0)
 							code_cache::store(key, std::string(reinterpret_cast<const char*>(out->data), out->length));
 					}
+
 					module_caches.clear();
 				}
 
 				v8::MaybeLocal<v8::Module> compile_module(v8::Local<v8::Context> c, const std::string& url, const std::string& source)
 				{
 					v8::ScriptOrigin origin(v8str(iso, url), 0, 0, false, -1, v8::Local<v8::Value>(), false, false, true);
+
 					std::string key;
 					std::string cached;
 					v8::ScriptCompiler::CachedData* data = nullptr;
+
 					if(source.size() >= code_cache::min_source_size && code_cache::enabled())
 					{
 						key = code_cache::key("v8module", url, source);
@@ -869,6 +953,7 @@ namespace yurba::html::js
 							data = new v8::ScriptCompiler::CachedData(reinterpret_cast<const uint8_t*>(cached.data()), (int) cached.size(),
 							                                          v8::ScriptCompiler::CachedData::BufferNotOwned);
 					}
+
 					auto t0 = std::chrono::steady_clock::now();
 					v8::ScriptCompiler::Source src(v8str(iso, source), origin, data);
 					v8::Local<v8::Module> mod;
@@ -876,25 +961,31 @@ namespace yurba::html::js
 							iso, &src, data ? v8::ScriptCompiler::kConsumeCodeCache : v8::ScriptCompiler::kNoCompileOptions)
 					        .ToLocal(&mod))
 						return {};
+
 					code_cache::t_timing.module_compile_ms +=
 						std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 					code_cache::t_timing.modules++;
+
 					bool rejected = !data || src.GetCachedData()->rejected;
 					if(!key.empty() && rejected && code_cache::seen(key))
 						module_caches.emplace_back(std::move(key), v8::Global<v8::UnboundModuleScript>(iso, mod->GetUnboundModuleScript()));
+
 					uintptr_t id = context_id(iso, c);
 					// instantiation requests imports one by one, so start all their downloads here
 					if(hooks.module_prefetch && hooks.module_resolve)
 					{
 						void* op = opaque_of(iso, c);
 						v8::Local<v8::FixedArray> requests = mod->GetModuleRequests();
+
 						for(int i = 0; i < requests->Length(); i++)
 						{
 							v8::Local<v8::ModuleRequest> request = requests->Get(i).As<v8::ModuleRequest>();
 							std::string dep = hooks.module_resolve(op, url, utf8(iso, request->GetSpecifier()));
+
 							if(!dep.empty() && !modules.contains({id, dep})) hooks.module_prefetch(op, dep);
 						}
 					}
+
 					modules[{id, url}].Reset(iso, mod);
 					module_urls.emplace(mod->GetIdentityHash(), std::make_pair(v8::Global<v8::Module>(iso, mod), url));
 					return mod;
@@ -904,34 +995,40 @@ namespace yurba::html::js
 				{
 					auto it = modules.find({context_id(iso, c), url});
 					if(it != modules.end()) return it->second.Get(iso);
+
 					std::string source;
 					if(!hooks.module_source || !hooks.module_source(opaque_of(iso, c), context(iso, c), url, source)) return {};
+
 					return compile_module(c, url, source);
 				}
 
 				// Loads what the given modules import, level by level, before they are linked. Linking asks for the
-				// imports depth first, and each is a blocking wait for its download: a module's own imports start
-				// downloading when it is compiled, so the imports of the second import began only after the whole
-				// subtree of the first had been waited for. Here a whole level is compiled, and so the next level is
-				// downloading, before the first module of that level is waited for: the wait is one download per level.
+				// imports depth first, each a blocking wait for its download, so the imports of the second import would
+				// begin only after the whole subtree of the first. Here a whole level is compiled, and so the next one is
+				// downloading, before its first module is waited for: the wait is one download per level.
 				void preload_imports(v8::Local<v8::Context> c, std::vector<std::string> urls)
 				{
 					if(!hooks.module_resolve) return;
+
 					void* op = opaque_of(iso, c);
 					std::set<std::string> seen(urls.begin(), urls.end());
+
 					for(size_t i = 0; i < urls.size() && i < 4096; i++)
 					{
 						v8::HandleScope hs(iso);
 						v8::TryCatch tc(iso);
 						v8::Local<v8::Module> mod;
 						const std::string url = urls[i];
+
 						if(!load_module(c, url).ToLocal(&mod))
 						{
 							// linking asks for it again and reports the failure
 							if(tc.HasTerminated()) return;
 							continue;
 						}
+
 						if(mod->GetStatus() != v8::Module::kUninstantiated) continue;
+
 						v8::Local<v8::FixedArray> requests = mod->GetModuleRequests();
 						for(int k = 0; k < requests->Length(); k++)
 						{
@@ -956,11 +1053,9 @@ namespace yurba::html::js
 					info.GetReturnValue().Set(info.DataV2().As<v8::Value>());
 				}
 
-				// import() answers with a promise and loads later, in a microtask, as the standard has it (the module was
-				// loaded and evaluated inside the call). The download starts in the call: a page that asks for several
-				// modules at once has them all downloading before the first is waited for. They were fetched one after
-				// another, each a blocking wait: github.com's search box imports 14 chunks on the first click, and the
-				// page stood still for 0.5-0.9 s.
+				// import() answers with a promise and loads later, in a microtask, as the standard has it. The download
+				// starts in the call: a page that asks for several modules at once has them all downloading before the
+				// first is waited for (github.com's search box imports 14 chunks on the first click).
 				struct pending_import
 				{
 						v8::Global<v8::Promise::Resolver> resolver;
@@ -976,9 +1071,12 @@ namespace yurba::html::js
 					v8::TryCatch tc(iso);
 					v8::Local<v8::Module> mod;
 					v8::Local<v8::Value> done;
+
 					bool ok = load_module(c, url).ToLocal(&mod) && mod->InstantiateModule(c, resolve).FromMaybe(false) &&
 					          mod->Evaluate(c).ToLocal(&done);
+
 					store_module_caches();
+
 					if(ok)
 					{
 						v8::Local<v8::Function> fn;
@@ -992,6 +1090,7 @@ namespace yurba::html::js
 								return;
 							}
 						}
+
 						(void) resolver->Resolve(c, mod->GetModuleNamespace());
 					}
 					else if(tc.HasCaught())
@@ -1010,20 +1109,26 @@ namespace yurba::html::js
 					v8::Isolate* iso = info.GetIsolate();
 					impl* m = of(iso);
 					v8::HandleScope hs(iso);
+
 					v8::Local<v8::Value> key = info.DataV2().As<v8::Value>();
 					if(!key->IsUint32()) return;
+
 					auto it = m->pending_imports.find(key.As<v8::Uint32>()->Value());
 					if(it == m->pending_imports.end()) return;
+
 					pending_import p = std::move(it->second);
 					m->pending_imports.erase(it);
+
 					v8::Local<v8::Context> c = p.context.Get(iso);
 					v8::Context::Scope scope(c);
+
 					// with the imports that wait behind this one
 					std::vector<std::string> urls{p.url};
 					for(const auto& other : m->pending_imports)
 					{
 						if(other.second.context == p.context) urls.push_back(other.second.url);
 					}
+
 					m->preload_imports(c, std::move(urls));
 					m->finish_import(c, p.url, p.resolver.Get(iso));
 				}
@@ -1035,13 +1140,17 @@ namespace yurba::html::js
 					v8::Isolate* iso = v8::Isolate::GetCurrent();
 					impl* m = of(iso);
 					v8::EscapableHandleScope hs(iso);
+
 					v8::Local<v8::Promise::Resolver> resolver;
 					if(!v8::Promise::Resolver::New(c).ToLocal(&resolver)) return {};
+
 					std::string url = m->hooks.module_resolve(opaque_of(iso, c), utf8(iso, resource_name), utf8(iso, specifier));
+
 					if(!url.empty() && m->hooks.module_prefetch && !m->modules.contains({context_id(iso, c), url}))
 					{
 						m->hooks.module_prefetch(opaque_of(iso, c), url);
 					}
+
 					const uint32_t id = ++m->next_import;
 					v8::Local<v8::Function> run;
 					if(!v8::Function::New(c, run_import, v8::Integer::NewFromUnsigned(iso, id)).ToLocal(&run))
@@ -1049,10 +1158,12 @@ namespace yurba::html::js
 						m->finish_import(c, url, resolver);
 						return hs.Escape(resolver->GetPromise());
 					}
+
 					pending_import& p = m->pending_imports[id];
 					p.resolver.Reset(iso, resolver);
 					p.context.Reset(iso, c);
 					p.url = url;
+
 					iso->EnqueueMicrotask(run);
 					return hs.Escape(resolver->GetPromise());
 				}
@@ -1061,6 +1172,7 @@ namespace yurba::html::js
 				{
 					v8::Isolate* iso = v8::Isolate::GetCurrent();
 					impl* m = of(iso);
+
 					(void) meta->CreateDataProperty(c, v8str(iso, "url"), v8str(iso, m->url_of(mod)));
 					(void) meta->CreateDataProperty(c, v8str(iso, "main"), v8::False(iso));
 				}
@@ -1071,11 +1183,14 @@ namespace yurba::html::js
 					v8::Isolate* iso = v8::Isolate::GetCurrent();
 					impl* m = of(iso);
 					if(!m->hooks.promise_rejected) return;
+
 					v8::HandleScope hs(iso);
 					v8::Local<v8::Context> c;
 					if(!p->GetCreationContext(iso).ToLocal(&c)) return;
+
 					void* opaque = opaque_of(iso, c);
 					if(!opaque) return;
+
 					switch(msg.GetEvent())
 					{
 					case v8::kPromiseRejectWithNoHandler:
@@ -1094,7 +1209,9 @@ namespace yurba::html::js
 					v8::Isolate* iso = v8::Isolate::GetCurrent();
 					impl* m = of(iso);
 					if(!m->hooks.uncaught) return;
+
 					v8::HandleScope hs(iso);
+
 					void* opaque = opaque_of(iso, iso->GetCurrentContext());
 					if(opaque) m->hooks.uncaught(opaque, value(error));
 				}
@@ -1104,14 +1221,18 @@ namespace yurba::html::js
 				static bool named_lookup(v8::Local<v8::Name> name, const v8::PropertyCallbackInfo<T>& info, value& out)
 				{
 					if(!name->IsString()) return false;
+
 					v8::Isolate* iso = info.GetIsolate();
 					impl* m = of(iso);
 					if(!m->hooks.named_property) return false;
+
 					v8::Local<v8::Object> holder = info.Holder();
 					v8::Local<v8::Context> c;
 					if(!holder->GetCreationContext(iso).ToLocal(&c)) return false;
+
 					v8::Local<v8::Value> proto = holder->GetPrototype();
 					if(proto->IsObject() && proto.As<v8::Object>()->Has(c, name).FromMaybe(true)) return false;
+
 					void* opaque = opaque_of(iso, c);
 					return opaque && m->hooks.named_property(opaque, utf8(iso, name), out);
 				}
@@ -1120,6 +1241,7 @@ namespace yurba::html::js
 				{
 					value out;
 					if(!named_lookup(name, info, out)) return v8::Intercepted::kNo;
+
 					info.GetReturnValue().Set(out.raw(info.GetIsolate()));
 					return v8::Intercepted::kYes;
 				}
@@ -1128,6 +1250,7 @@ namespace yurba::html::js
 				{
 					value out;
 					if(!named_lookup(name, info, out)) return v8::Intercepted::kNo;
+
 					// writable, so window.<id> = x in strict code doesn't throw
 					info.GetReturnValue().Set(static_cast<int32_t>(v8::DontEnum));
 					return v8::Intercepted::kYes;
@@ -1140,18 +1263,24 @@ namespace yurba::html::js
 				static v8::Intercepted document_getter(v8::Local<v8::Name> name, const v8::PropertyCallbackInfo<v8::Value>& info)
 				{
 					if(!name->IsString()) return v8::Intercepted::kNo;
+
 					v8::Isolate* iso = info.GetIsolate();
 					impl* m = of(iso);
 					// no runtime yet while the snapshot is built
 					if(!m || !m->hooks.document_named) return v8::Intercepted::kNo;
+
 					v8::Local<v8::Context> c;
 					if(!info.Holder()->GetCreationContext(iso).ToLocal(&c)) return v8::Intercepted::kNo;
+
 					void* opaque = opaque_of(iso, c);
 					if(!opaque) return v8::Intercepted::kNo;
+
 					if(m->hooks.document_named_length && !m->hooks.document_named_length(opaque, name.As<v8::String>()->Length()))
 						return v8::Intercepted::kNo;
+
 					value out;
 					if(!m->hooks.document_named(opaque, utf8(iso, name), out)) return v8::Intercepted::kNo;
+
 					// [LegacyUnforgeable] document.location stays: an own property that cannot be reconfigured wins
 					v8::Local<v8::Value> own;
 					if(info.Holder()->GetRealNamedProperty(c, name).ToLocal(&own))
@@ -1159,6 +1288,7 @@ namespace yurba::html::js
 						v8::Maybe<v8::PropertyAttribute> attr = info.Holder()->GetRealNamedPropertyAttributes(c, name);
 						if(attr.IsJust() && (attr.FromJust() & v8::DontDelete)) return v8::Intercepted::kNo;
 					}
+
 					info.GetReturnValue().Set(out.raw(iso));
 					return v8::Intercepted::kYes;
 				}
@@ -1167,13 +1297,17 @@ namespace yurba::html::js
 				static void document_item_getter(v8::Local<v8::Name> name, const v8::PropertyCallbackInfo<v8::Value>& info)
 				{
 					if(!name->IsString()) return;
+
 					v8::Isolate* iso = info.GetIsolate();
 					impl* m = of(iso);
 					if(!m || !m->hooks.document_named) return;
+
 					v8::Local<v8::Context> c;
 					if(!info.Holder()->GetCreationContext(iso).ToLocal(&c)) return;
+
 					void* opaque = opaque_of(iso, c);
 					if(!opaque) return;
+
 					value out;
 					if(m->hooks.document_named(opaque, utf8(iso, name), out)) info.GetReturnValue().Set(out.raw(iso));
 				}
@@ -1187,8 +1321,10 @@ namespace yurba::html::js
 					v8::Isolate* iso = info.GetIsolate();
 					impl* m = of(iso);
 					if(!m->hooks.indexed_property) return false;
+
 					v8::Local<v8::Context> c;
 					if(!info.Holder()->GetCreationContext(iso).ToLocal(&c)) return false;
+
 					void* opaque = opaque_of(iso, c);
 					return opaque && m->hooks.indexed_property(opaque, index, out);
 				}
@@ -1197,6 +1333,7 @@ namespace yurba::html::js
 				{
 					value out;
 					if(!indexed_lookup(index, info, out)) return v8::Intercepted::kNo;
+
 					info.GetReturnValue().Set(out.raw(info.GetIsolate()));
 					return v8::Intercepted::kYes;
 				}
@@ -1205,6 +1342,7 @@ namespace yurba::html::js
 				{
 					value out;
 					if(!indexed_lookup(index, info, out)) return v8::Intercepted::kNo;
+
 					info.GetReturnValue().Set(static_cast<int32_t>(v8::ReadOnly));
 					return v8::Intercepted::kYes;
 				}
@@ -1225,13 +1363,16 @@ namespace yurba::html::js
 				{
 					v8::ModifyCodeGenerationFromStringsResult r;
 					r.codegen_allowed = true;
+
 					// only TrustedScripts hold the text; V8 may not report a prototype-changed one as code-like
 					(void) is_code_like;
 					if(!source->IsObject()) return r;
+
 					v8::Isolate* iso = v8::Isolate::GetCurrent();
 					v8::Local<v8::Value> text;
 					if(source.As<v8::Object>()->GetPrivate(c, trusted_text_key(iso)).ToLocal(&text) && text->IsString())
 						r.modified_source = text.As<v8::String>();
+
 					return r;
 				}
 
@@ -1249,10 +1390,13 @@ namespace yurba::html::js
 				{
 					impl* m = iso ? of(iso) : nullptr;
 					if(!m || !m->hooks.time_zone || !iso->InContext()) return 0;
+
 					void* opaque = opaque_of(iso, iso->GetCurrentContext());
 					if(!opaque) return 0;
+
 					std::string zone = m->hooks.time_zone(opaque);
 					if(zone.empty() || zone.size() >= static_cast<size_t>(capacity)) return 0;
+
 					memcpy(out, zone.data(), zone.size());
 					return static_cast<int>(zone.size());
 				}
@@ -1261,6 +1405,7 @@ namespace yurba::html::js
 				{
 					impl* m = static_cast<impl*>(data);
 					m->wd_pending = false;
+
 					v8::HandleScope hs(iso);
 					if(m->hooks.interrupt && m->opaque && m->hooks.interrupt(m->opaque)) iso->TerminateExecution();
 				}
@@ -1268,6 +1413,7 @@ namespace yurba::html::js
 				void watchdog_loop()
 				{
 					std::unique_lock<std::mutex> lock(wd_lock);
+
 					while(!wd_quit)
 					{
 						if(!wd_task)
@@ -1275,9 +1421,11 @@ namespace yurba::html::js
 							wd_cv.wait(lock, [&] { return wd_quit || wd_task; });
 							continue;
 						}
+
 						uint64_t serial = wd_serial;
 						wd_cv.wait_for(lock, std::chrono::milliseconds(10), [&] { return wd_quit || !wd_task || wd_serial != serial; });
 						if(wd_quit) break;
+
 						if(wd_task && wd_serial == serial && !wd_pending.exchange(true)) iso->RequestInterrupt(interrupt, this);
 					}
 				}
@@ -1304,6 +1452,7 @@ namespace yurba::html::js
 			v8::ScriptCompiler::Source src(v8str(iso, source), origin);
 			v8::Local<v8::Script> script;
 			if(!v8::ScriptCompiler::Compile(c.raw(), &src).ToLocal(&script)) return false;
+
 			v8::Local<v8::Value> ret;
 			return script->Run(c.raw()).ToLocal(&ret);
 		}
@@ -1314,9 +1463,11 @@ namespace yurba::html::js
 			HMODULE mod = nullptr;
 			GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 			                   reinterpret_cast<LPCWSTR>(&module_identity), &mod);
+
 			wchar_t path[MAX_PATH] = {};
 			WIN32_FILE_ATTRIBUTE_DATA a = {};
 			if(!mod || !GetModuleFileNameW(mod, path, MAX_PATH) || !GetFileAttributesExW(path, GetFileExInfoStandard, &a)) return {};
+
 			char buf[96];
 			snprintf(buf, sizeof buf, "%lu.%lu.%lu.%lu", a.nFileSizeHigh, a.nFileSizeLow, a.ftLastWriteTime.dwHighDateTime,
 			         a.ftLastWriteTime.dwLowDateTime);
@@ -1328,7 +1479,9 @@ namespace yurba::html::js
 		{
 			std::lock_guard<std::mutex> g(g_snap_lock);
 			if(g_snap_state.load() != 0) return g_snap_state.load() > 0;
+
 			init_v8();
+
 			g_snap_refs = refs;
 			// the document of the snapshot is a named_object()
 			g_snap_refs.push_back(runtime::named_object_ref());
@@ -1336,43 +1489,53 @@ namespace yurba::html::js
 			g_snap_refs.push_back(runtime::document_item_ref(0));
 			g_snap_refs.push_back(runtime::document_item_ref(1));
 			g_snap_refs.push_back(0);
+
 			// The blob goes in the code cache: building it takes ~250 ms, and a per-process blob has its own read-only
 			// space checksum, which made V8 reject every cached script.
 			std::string key;
 			const std::string build = module_identity();
+
 			if(code_cache::enabled() && !build.empty())
 			{
 				char flags[256] = {};
 				GetEnvironmentVariableA("YURBA_HTML_JS_V8_FLAGS", flags, sizeof(flags));
+
 				const std::string identity = build + "|jit" + std::to_string((int) g_jit_wanted.load()) + "|refs" +
 				                             std::to_string(refs.size()) + "|" + flags + (worker_setup ? "|worker" : "");
 				key = code_cache::key("v8snapshot", identity, setup_source);
+
 				std::string bytes;
 				// the last byte: how many contexts the blob has
 				if(code_cache::load(key, bytes) && bytes.size() > 1 && bytes.size() < (1u << 30))
 				{
 					g_snap_worker = bytes.back() >= 2;
 					bytes.pop_back();
+
 					char* data = new char[bytes.size()];
 					memcpy(data, bytes.data(), bytes.size());
 					v8::StartupData blob{data, (int) bytes.size()};
+
 					if(blob.IsValid())
 					{
 						g_snap_blob = blob;
 						g_snap_state = 1;
 						return true;
 					}
+
 					delete[] data;
 				}
 			}
+
 			std::unique_ptr<v8::ArrayBuffer::Allocator> alloc(v8::ArrayBuffer::Allocator::NewDefaultAllocator());
 			v8::Isolate::CreateParams params;
 			params.array_buffer_allocator = alloc.get();
 			params.external_references = g_snap_refs.data();
+
 			bool ok = false;
 			{
 				v8::SnapshotCreator creator(params);
 				v8::Isolate* iso = creator.GetIsolate();
+
 				{
 					v8::Locker lock(iso);
 					v8::HandleScope hs(iso);
@@ -1389,12 +1552,15 @@ namespace yurba::html::js
 							fprintf(stderr, "snapshot: %s\n", *text ? *text : "?");
 						}
 					}
+
 					if(ok) creator.AddContext(c);
+
 					// a worker's: dom.js with __yhWorker set takes other branches
 					if(ok && worker_setup)
 					{
 						v8::Local<v8::Context> w = v8::Context::New(iso);
 						bool worker_ok;
+
 						{
 							v8::Context::Scope ws(w);
 							v8::TryCatch tc(iso);
@@ -1405,11 +1571,14 @@ namespace yurba::html::js
 								fprintf(stderr, "worker snapshot: %s\n", *text ? *text : "?");
 							}
 						}
+
 						if(worker_ok) creator.AddContext(w);
 						g_snap_worker = worker_ok;
 					}
 				}
+
 				v8::StartupData blob = creator.CreateBlob(v8::SnapshotCreator::FunctionCodeHandling::kKeep);
+
 				if(ok && blob.data && blob.raw_size > 0)
 				{
 					g_snap_blob = blob;
@@ -1426,6 +1595,7 @@ namespace yurba::html::js
 					ok = false;
 				}
 			}
+
 			g_snap_state = ok ? 1 : -1;
 			return ok;
 		}
@@ -1439,7 +1609,9 @@ namespace yurba::html::js
 		{
 			impl* m = impl::of(iso);
 			if(!m || !m->profiler) return;
+
 			m->write_profile();
+
 			v8::HandleScope hs(iso);
 			m->profiler = v8::CpuProfiler::New(iso);
 			m->profiler->SetSamplingInterval(200);
@@ -1450,16 +1622,20 @@ namespace yurba::html::js
 		runtime::runtime(const runtime_hooks& hooks, void* opaque, size_t heap_limit_mb, bool use_snapshot, int snapshot) : m(new impl)
 		{
 			init_v8();
+
 			m->hooks = hooks;
 			m->opaque = opaque;
 			m->allocator.reset(v8::ArrayBuffer::Allocator::NewDefaultAllocator());
+
 			v8::CppHeapCreateParams heap_params({});
 			// not concurrent: only the script thread may walk the DOM tree
 			heap_params.marking_support = cppgc::Heap::MarkingType::kIncremental;
+
 			v8::Isolate::CreateParams params;
 			params.array_buffer_allocator = m->allocator.get();
 			params.cpp_heap = v8::CppHeap::Create(g_platform.get(), heap_params).release();
 			params.constraints.ConfigureDefaultsFromHeapSize(0, heap_limit_mb * 1024 * 1024);
+
 			if(use_snapshot && has_snapshot(snapshot))
 			{
 				params.snapshot_blob = &g_snap_blob;
@@ -1467,22 +1643,29 @@ namespace yurba::html::js
 				m->from_snapshot = true;
 				m->snapshot_context = snapshot;
 			}
+
 			m->iso = v8::Isolate::New(params);
 			g_live_runtimes++;
+
 			// inside the isolate: some callbacks allocate on its heap
 			v8::Locker lock(m->iso);
 			v8::Isolate::Scope is(m->iso);
+
 			m->iso->SetData(0, m.get());
 			m->iso->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
+
 			m->idle = std::make_unique<idle_gc>();
 			m->idle->iso = m->iso;
+
 			m->iso->AddGCEpilogueCallback([](v8::Isolate*, v8::GCType, v8::GCCallbackFlags, void* data)
 			                              { static_cast<idle_gc*>(data)->scavenges.fetch_add(1, std::memory_order_relaxed); },
 			                              m->idle.get(), static_cast<v8::GCType>(v8::kGCTypeScavenge | v8::kGCTypeMinorMarkSweep));
+
 			{
 				std::lock_guard<std::mutex> g(g_idle_lock);
 				g_idle.push_back(m->idle.get());
 			}
+
 			// crash so the crash handler writes the stack; V8 would exit quietly
 			m->iso->SetFatalErrorHandler(
 				[](const char* location, const char* message)
@@ -1491,33 +1674,41 @@ namespace yurba::html::js
 					fflush(stderr);
 					*(volatile int*) nullptr = 0;
 				});
+
 			// stop a runaway script and raise the limit once; past twice the limit it is fatal
 			m->iso->AddNearHeapLimitCallback(
 				[](void* data, size_t current, size_t initial) -> size_t
 				{
 					auto* self = static_cast<impl*>(data);
 					if(current >= initial * 2) return current;
+
 					self->iso->RequestInterrupt(
 						[](v8::Isolate* iso, void*)
 						{
 							v8::HandleScope hs(iso);
 							fprintf(stderr, "V8 heap near its limit: the script is stopped\n");
+
 							auto trace = v8::StackTrace::CurrentStackTrace(iso, 12);
 							for(int i = 0; i < trace->GetFrameCount(); i++)
 							{
 								auto f = trace->GetFrame(iso, i);
-								v8::String::Utf8Value fn(iso, f->GetFunctionName()), src(iso, f->GetScriptNameOrSourceURL());
+								v8::String::Utf8Value fn(iso, f->GetFunctionName());
+								v8::String::Utf8Value src(iso, f->GetScriptNameOrSourceURL());
 								fprintf(stderr, "    at %s (%s:%d:%d)\n", *fn && **fn ? *fn : "<anonymous>", *src ? *src : "?",
 						                f->GetLineNumber(), f->GetColumn());
 							}
+
 							fflush(stderr);
 							iso->TerminateExecution();
 						},
 						nullptr);
+
 					return current + std::max<size_t>(initial / 2, 128u << 20);
 				},
 				m.get());
+
 			m->iso->SetPromiseRejectCallback(impl::promise_rejected);
+
 			// error.stack has no dom.js frames: V8 itself leaves them out (the YurbaBrowser patch in
 			// src/execution/isolate.cc), so they don't count against Error.stackTraceLimit and the header is V8's,
 			// with the message the error was made with, as Chrome's
@@ -1525,8 +1716,10 @@ namespace yurba::html::js
 			m->iso->SetHostInitializeImportMetaObjectCallback(impl::import_meta);
 			m->iso->AddMessageListener(impl::message);
 			m->iso->SetAllowWasmCodeGenerationCallback(impl::allow_wasm);
+
 			v8_yb_set_time_zone(impl::time_zone);
 			m->iso->SetModifyCodeGenerationFromStringsCallback(impl::modify_codegen);
+
 			if(getenv("YURBA_HTML_JS_CPUPROF") && !impl::profiled_script())
 			{
 				m->start_profiler();
@@ -1536,6 +1729,7 @@ namespace yurba::html::js
 					fclose(f);
 				}
 			}
+
 			m->watchdog = std::thread([this] { m->watchdog_loop(); });
 		}
 
@@ -1546,12 +1740,15 @@ namespace yurba::html::js
 				std::lock_guard<std::mutex> g(g_idle_lock);
 				std::erase(g_idle, m->idle.get());
 			}
+
 			{
 				std::lock_guard<std::mutex> g(m->wd_lock);
 				m->wd_quit = true;
 			}
+
 			m->wd_cv.notify_all();
 			if(m->watchdog.joinable()) m->watchdog.join();
+
 			{
 				v8::Locker lock(m->iso);
 				if(m->profiler)
@@ -1559,12 +1756,14 @@ namespace yurba::html::js
 					v8::Isolate::Scope is(m->iso);
 					m->write_profile();
 				}
+
 				{
 					v8::Isolate::Scope is(m->iso);
 					for(auto& [url, e] : m->streams)
 						free_stream(*e);
 					m->streams.clear();
 				}
+
 				m->modules.clear();
 				m->module_urls.clear();
 				m->pending_imports.clear();
@@ -1574,20 +1773,26 @@ namespace yurba::html::js
 				m->named_template.Reset();
 				m->code_like_template.Reset();
 			}
+
 			// before Dispose: a queued task could hold handles into the freed isolate
 			v8::Isolate* iso = m->iso;
 			v8::platform::NotifyIsolateShutdown(g_platform->inner(), iso);
+
 			char memlog[MAX_PATH] = {};
-			size_t cage_before = 0, heap_before = 0;
+			size_t cage_before = 0;
+			size_t heap_before = 0;
+
 			if(GetEnvironmentVariableA("YURBA_BROWSER_MEMLOG", memlog, MAX_PATH))
 			{
 				v8::Locker lock(iso);
 				v8::Isolate::Scope is(iso);
+
 				v8::HeapStatistics hs;
 				iso->GetHeapStatistics(&hs);
 				heap_before = hs.total_physical_size();
 				cage_before = cage_committed();
 			}
+
 			iso->Dispose();
 			if(memlog[0])
 			{
@@ -1598,6 +1803,7 @@ namespace yurba::html::js
 					fclose(f);
 				}
 			}
+
 			g_live_runtimes--;
 			g_platform->forget(iso);
 		}
@@ -1628,6 +1834,7 @@ namespace yurba::html::js
 		{
 			const double heap0 = used_heap(m->iso);
 			if(!v8::Context::FromSnapshot(m->iso, (size_t) m->snapshot_context).ToLocal(&out)) return false;
+
 			m->context_bytes = std::max(m->context_bytes, used_heap(m->iso) - heap0);
 			m->snapshot_contexts++;
 			return true;
@@ -1644,7 +1851,9 @@ namespace yurba::html::js
 			v8::Locker lock(iso);
 			v8::Isolate::Scope is(iso);
 			v8::HandleScope hs(iso);
+
 			v8::Local<v8::Context> c;
+
 			if(!m->spares.empty())
 			{
 				c = m->spares.back().Get(iso);
@@ -1652,24 +1861,30 @@ namespace yurba::html::js
 			}
 			else if(!m->from_snapshot || !context_from_snapshot(c))
 				c = v8::Context::New(iso);
+
 			c->SetAlignedPointerInEmbedderData(k_context_opaque_slot, opaque, k_context_opaque_tag);
+
 			uintptr_t id = m->next_context_id;
 			m->next_context_id += 2;
 			c->SetAlignedPointerInEmbedderData(k_context_id_slot, reinterpret_cast<void*>(id), k_context_opaque_tag);
+
 			// one token for all frames; the DOM API checks origins itself
 			v8::Context::Scope cs(c);
 			if(m->token.IsEmpty()) m->token.Reset(iso, v8::Object::New(iso));
 			c->SetSecurityToken(m->token.Get(iso));
+
 			return v8::Global<v8::Context>(iso, c);
 		}
 
 		void runtime::prewarm_context(size_t count)
 		{
 			if(!m->from_snapshot) return;
+
 			v8::Isolate* iso = m->iso;
 			v8::Locker lock(iso);
 			v8::Isolate::Scope is(iso);
 			v8::HandleScope hs(iso);
+
 			while(m->spares.size() < count)
 			{
 				v8::Local<v8::Context> c;
@@ -1706,9 +1921,11 @@ namespace yurba::html::js
 		bool runtime::define_document_item(const context& c, const value& doc, const std::string& name)
 		{
 			if(!doc.is_object()) return false;
+
 			v8::Isolate* iso = c.isolate();
 			v8::Local<v8::String> key;
 			if(!v8::String::NewFromUtf8(iso, name.data(), v8::NewStringType::kInternalized, (int) name.size()).ToLocal(&key)) return false;
+
 			v8::TryCatch tc(iso);
 			// a non-configurable own property (location) stays, as in Chrome
 			return doc.local()
@@ -1720,9 +1937,11 @@ namespace yurba::html::js
 		bool runtime::delete_own(const context& c, const value& obj, const std::string& name)
 		{
 			if(!obj.is_object()) return false;
+
 			v8::Isolate* iso = c.isolate();
 			v8::Local<v8::String> key;
 			if(!v8::String::NewFromUtf8(iso, name.data(), v8::NewStringType::kInternalized, (int) name.size()).ToLocal(&key)) return false;
+
 			v8::TryCatch tc(iso);
 			return obj.local().As<v8::Object>()->Delete(c.raw(), key).FromMaybe(false);
 		}
@@ -1730,19 +1949,23 @@ namespace yurba::html::js
 		value runtime::make_code_like(const context& c, const value& proto, const std::string& text)
 		{
 			v8::Isolate* iso = m->iso;
+
 			if(m->code_like_template.IsEmpty())
 			{
 				auto t = v8::ObjectTemplate::New(iso);
 				t->SetCodeLike();
 				m->code_like_template.Reset(iso, t);
 			}
+
 			v8::Local<v8::Object> obj;
 			if(!m->code_like_template.Get(iso)->NewInstance(c.raw()).ToLocal(&obj)) return value::exception();
 			if(proto.is_object() && !obj->SetPrototype(c.raw(), proto.local()).FromMaybe(false)) return value::exception();
+
 			v8::Local<v8::String> str;
 			if(!v8::String::NewFromUtf8(iso, text.data(), v8::NewStringType::kNormal, (int) text.size()).ToLocal(&str))
 				return value::exception();
 			if(!obj->SetPrivate(c.raw(), impl::trusted_text_key(iso), str).FromMaybe(false)) return value::exception();
+
 			return value(obj);
 		}
 
@@ -1752,15 +1975,19 @@ namespace yurba::html::js
 			v8::Isolate* iso = m->iso;
 			v8::ScriptOrigin origin(v8str(iso, url));
 			v8::ScriptCompiler::Source src(v8str(iso, code), origin);
+
 			std::vector<v8::Local<v8::String>> args;
 			for(const auto& p : params)
 				args.push_back(v8str(iso, p));
+
 			std::vector<v8::Local<v8::Object>> ext;
 			for(const auto& sc : scopes)
 				if(sc.is_object()) ext.push_back(sc.local().As<v8::Object>());
+
 			v8::Local<v8::Function> fn;
 			if(!v8::ScriptCompiler::CompileFunction(c.raw(), &src, args.size(), args.data(), ext.size(), ext.data()).ToLocal(&fn))
 				return value::exception();
+
 			fn->SetName(v8str(iso, name));
 			return value(fn);
 		}
@@ -1768,6 +1995,7 @@ namespace yurba::html::js
 		void runtime::install_named_properties(const context& c)
 		{
 			v8::Isolate* iso = m->iso;
+
 			if(m->named_template.IsEmpty())
 			{
 				auto t = v8::ObjectTemplate::New(iso);
@@ -1777,8 +2005,10 @@ namespace yurba::html::js
 				t->SetHandler(v8::IndexedPropertyHandlerConfiguration(impl::indexed_getter, nullptr, impl::indexed_query));
 				m->named_template.Reset(iso, t);
 			}
+
 			v8::Local<v8::Object> named;
 			if(!m->named_template.Get(iso)->NewInstance(c.raw()).ToLocal(&named)) return;
+
 			v8::Local<v8::Object> global = c.raw()->Global();
 			(void) named->SetPrototype(c.raw(), global->GetPrototype());
 			(void) global->SetPrototype(c.raw(), named);
@@ -1787,15 +2017,18 @@ namespace yurba::html::js
 		void runtime::set_background(bool background)
 		{
 			if(!m->idle || m->idle->background == background) return;
+
 			m->idle->background = background;
 			m->iso->SetPriority(background ? v8::Isolate::Priority::kBestEffort : v8::Isolate::Priority::kUserBlocking);
 			if(!background) return;
+
 			{
 				std::lock_guard<std::mutex> g(g_idle_lock);
 				m->idle->reduced = true;
 				m->idle->last_reduce = std::chrono::steady_clock::now();
 				m->idle->scavenges_reduce = m->idle->scavenges.load(std::memory_order_relaxed);
 			}
+
 			m->iso->MemoryPressureNotification(v8::MemoryPressureLevel::kModerate);
 		}
 
@@ -1810,6 +2043,7 @@ namespace yurba::html::js
 			bool ran = false;
 			while(v8::platform::PumpMessageLoop(g_platform->inner(), m->iso, v8::platform::MessageLoopBehavior::kDoNotWait))
 				ran = true;
+
 			return ran;
 		}
 
@@ -1834,6 +2068,7 @@ namespace yurba::html::js
 				m->wd_task = true;
 				m->wd_serial++;
 			}
+
 			m->wd_cv.notify_all();
 		}
 
@@ -1843,7 +2078,9 @@ namespace yurba::html::js
 				std::lock_guard<std::mutex> g(m->wd_lock);
 				m->wd_task = false;
 			}
+
 			if(m->iso->IsExecutionTerminating()) m->iso->CancelTerminateExecution();
+
 			if(m->profiler)
 			{
 				static const double seconds = []
@@ -1851,12 +2088,14 @@ namespace yurba::html::js
 					const char* v = getenv("YURBA_HTML_JS_CPUPROF_SECONDS");
 					return v ? atof(v) : 0.0;
 				}();
+
 				// YURBA_HTML_JS_CPUPROF_SKIP=<s>: the first seconds are dropped, so a profile can start after the page loaded
 				static const double skip = []
 				{
 					const char* v = getenv("YURBA_HTML_JS_CPUPROF_SKIP");
 					return v ? atof(v) : 0.0;
 				}();
+
 				if(skip > 0 && !m->profiler_skipped &&
 				   std::chrono::duration<double>(std::chrono::steady_clock::now() - m->profiler_start).count() >= skip)
 				{
@@ -1866,6 +2105,7 @@ namespace yurba::html::js
 					m->profiler_start = std::chrono::steady_clock::now();
 					m->profiler_skipped = true;
 				}
+
 				if(seconds > 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - m->profiler_start).count() >= seconds)
 				{
 					m->write_profile();
@@ -1876,8 +2116,10 @@ namespace yurba::html::js
 		void runtime::stream_script(const std::string& url)
 		{
 			if(!streaming_enabled() || url.empty() || m->streams.contains(url)) return;
+
 			auto e = std::make_shared<stream_entry>();
 			e->url = url;
+
 			// a script with a code cache loads its bytecode instead
 			if(code_cache::url_cached("v8script", url))
 			{
@@ -1892,10 +2134,13 @@ namespace yurba::html::js
 				e->task.reset(v8::ScriptCompiler::StartStreaming(m->iso, e->source.get()));
 				if(!e->task) return;
 			}
+
 			m->streams[url] = e;
+
 			std::lock_guard<std::mutex> g(g_stream_lock);
 			prune_bodies();
 			auto it = g_bodies.find(url);
+
 			if(it != g_bodies.end())
 				give_body(e, it->second);
 			else
@@ -1929,16 +2174,20 @@ namespace yurba::html::js
 				script_prof.m = m.get();
 				m->start_profiler();
 			}
+
 			if(module)
 			{
 				v8::Local<v8::Module> mod;
 				if(!m->compile_module(c.raw(), filename, code).ToLocal(&mod)) return false;
+
 				m->preload_imports(c.raw(), {filename});
 				if(!mod->InstantiateModule(c.raw(), impl::resolve).FromMaybe(false)) return false;
+
 				v8::Local<v8::Value> done;
 				bool evaluated = mod->Evaluate(c.raw()).ToLocal(&done);
 				m->store_module_caches();
 				if(!evaluated) return false;
+
 				if(done->IsPromise())
 				{
 					auto p = done.As<v8::Promise>();
@@ -1950,19 +2199,24 @@ namespace yurba::html::js
 						return false;
 					}
 				}
+
 				return true;
 			}
+
 			v8::ScriptOrigin origin(v8str(iso, filename), line, column);
+
 			std::string key;
 			std::string cached;
 			v8::ScriptCompiler::CachedData* data = nullptr;
 			auto t0 = std::chrono::steady_clock::now();
 			std::shared_ptr<stream_entry> streamed;
+
 			if(auto it = m->streams.find(filename); it != m->streams.end())
 			{
 				streamed = std::move(it->second);
 				m->streams.erase(it);
 			}
+
 			// the worker's work counts only if it had exactly these bytes
 			bool same = false;
 			if(streamed)
@@ -1972,25 +2226,31 @@ namespace yurba::html::js
 					std::lock_guard<std::mutex> g(streamed->lock);
 					body = streamed->body;
 				}
+
 				if(body)
 				{
 					// the network thread marks the body finished right after the fetch returns; a body still arriving belongs to
 					// another download (the fetch didn't use the prefetch), so don't wait for it
 					std::unique_lock<std::mutex> bg(body->lock);
 					body->cv.wait_for(bg, std::chrono::milliseconds(50), [&] { return body->finished; });
+
 					same = body->finished && !body->failed && body->data.size() == code.size() &&
 					       memcmp(body->data.data(), code.data(), code.size()) == 0;
 				}
 			}
+
 			// a consume entry: the worker's deserialized cache
 			std::unique_ptr<v8::ScriptCompiler::ConsumeCodeCacheTask> consume;
 			if(same && streamed->consume_iso)
 			{
 				std::unique_lock<std::mutex> g(streamed->lock);
+
 				// not started yet: loading it here is as fast
 				if(streamed->state == stream_entry::waiting || streamed->state == stream_entry::queued)
 					streamed->state = stream_entry::cancelled;
+
 				streamed->cv.wait(g, [&] { return streamed->state == stream_entry::done || streamed->state == stream_entry::cancelled; });
+
 				if(streamed->state == stream_entry::done && streamed->consume)
 				{
 					consume = std::move(streamed->consume);
@@ -2000,6 +2260,7 @@ namespace yurba::html::js
 					                                          (int) streamed->bytes.size(), v8::ScriptCompiler::CachedData::BufferNotOwned);
 				}
 			}
+
 			if(!consume && code.size() >= code_cache::min_source_size && code_cache::enabled())
 			{
 				key = code_cache::key("v8script", filename, code);
@@ -2007,6 +2268,7 @@ namespace yurba::html::js
 					data = new v8::ScriptCompiler::CachedData(reinterpret_cast<const uint8_t*>(cached.data()), (int) cached.size(),
 					                                          v8::ScriptCompiler::CachedData::BufferNotOwned);
 			}
+
 			// use the worker's compile if it had exactly these bytes
 			bool use_stream = false;
 			if(streamed && !streamed->consume_iso && !data)
@@ -2023,18 +2285,22 @@ namespace yurba::html::js
 						g.lock();
 						streamed->state = stream_entry::done;
 					}
+
 					streamed->cv.wait(g, [&] { return streamed->state != stream_entry::running; });
 					use_stream = streamed->state == stream_entry::done;
 				}
 			}
+
 			v8::Local<v8::UnboundScript> unbound;
 			bool rejected = true;
 			if(use_stream)
 			{
 				v8::Local<v8::Script> script;
 				bool compiled = v8::ScriptCompiler::Compile(c.raw(), streamed->source.get(), v8str(iso, code), origin).ToLocal(&script);
+
 				free_stream(*streamed);
 				if(!compiled) return false;
+
 				unbound = script->GetUnboundScript();
 				code_cache::t_timing.streamed++;
 			}
@@ -2043,30 +2309,37 @@ namespace yurba::html::js
 				v8::Local<v8::String> text = v8str(iso, code);
 				consume->SourceTextAvailable(iso, text, origin);
 				if(consume->ShouldMergeWithExistingScript()) consume->MergeWithExistingScript();
+
 				bool compiled;
 				{
 					v8::ScriptCompiler::Source src(text, origin, data, consume.release());
 					compiled = v8::ScriptCompiler::CompileUnboundScript(iso, &src, v8::ScriptCompiler::kConsumeCodeCache).ToLocal(&unbound);
 					rejected = !compiled || src.GetCachedData()->rejected;
 				}
+
 				// after the source: its data points at the entry's bytes
 				free_stream(*streamed);
 				if(!compiled) return false;
+
 				code_cache::t_timing.streamed++;
 			}
 			else
 			{
 				if(streamed) free_stream(*streamed);
+
 				v8::ScriptCompiler::Source src(v8str(iso, code), origin, data);
 				if(!v8::ScriptCompiler::CompileUnboundScript(
 						iso, &src, data ? v8::ScriptCompiler::kConsumeCodeCache : v8::ScriptCompiler::kNoCompileOptions)
 				        .ToLocal(&unbound))
 					return false;
+
 				rejected = !data || src.GetCachedData()->rejected;
 			}
+
 			auto t1 = std::chrono::steady_clock::now();
 			v8::Local<v8::Value> ret;
 			bool ok = unbound->BindToCurrentContext()->Run(c.raw()).ToLocal(&ret);
+
 			{
 				auto& t = code_cache::t_timing;
 				t.compile_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -2074,6 +2347,7 @@ namespace yurba::html::js
 				t.scripts++;
 				t.bytes += code.size();
 			}
+
 			// after the run, so it includes the functions compiled during it
 			if(!key.empty() && rejected && code_cache::seen(key))
 			{
@@ -2088,6 +2362,7 @@ namespace yurba::html::js
 			{
 				code_cache::mark_url("v8script", filename);
 			}
+
 			return ok;
 		}
 
@@ -2099,21 +2374,26 @@ namespace yurba::html::js
 				v8::Local<v8::Value> ret;
 				return m->builtin.Get(iso)->BindToCurrentContext()->Run(c.raw()).ToLocal(&ret);
 			}
+
 			std::string cached;
 			v8::ScriptCompiler::CachedData* data = nullptr;
 			std::string key;
+
 			{
 				std::lock_guard<std::mutex> g(g_builtin_lock);
 				cached = g_builtin_cache;
 			}
+
 			if(cached.empty() && code_cache::enabled())
 			{
 				key = code_cache::key("v8dom", name, source);
 				code_cache::load(key, cached);
 			}
+
 			if(!cached.empty())
 				data = new v8::ScriptCompiler::CachedData(reinterpret_cast<const uint8_t*>(cached.data()), (int) cached.size(),
 				                                          v8::ScriptCompiler::CachedData::BufferNotOwned);
+
 			v8::ScriptOrigin origin(v8str(iso, name));
 			v8::ScriptCompiler::Source src(v8str(iso, source), origin, data);
 			v8::Local<v8::UnboundScript> unbound;
@@ -2121,11 +2401,14 @@ namespace yurba::html::js
 					iso, &src, data ? v8::ScriptCompiler::kConsumeCodeCache : v8::ScriptCompiler::kNoCompileOptions)
 			        .ToLocal(&unbound))
 				return false;
+
 			bool rejected = !data || src.GetCachedData()->rejected;
 			m->builtin.Reset(iso, unbound);
 			m->builtin_name = name;
+
 			v8::Local<v8::Value> ret;
 			bool ok = unbound->BindToCurrentContext()->Run(c.raw()).ToLocal(&ret);
+
 			if(ok && rejected)
 			{
 				std::unique_ptr<v8::ScriptCompiler::CachedData> out(v8::ScriptCompiler::CreateCodeCache(unbound));
@@ -2133,6 +2416,7 @@ namespace yurba::html::js
 				{
 					std::string bytes(reinterpret_cast<const char*>(out->data), out->length);
 					if(code_cache::enabled()) code_cache::store(code_cache::key("v8dom", name, source), std::string(bytes));
+
 					std::lock_guard<std::mutex> g(g_builtin_lock);
 					g_builtin_cache = std::move(bytes);
 				}
@@ -2142,18 +2426,21 @@ namespace yurba::html::js
 				std::lock_guard<std::mutex> g(g_builtin_lock);
 				if(g_builtin_cache.empty()) g_builtin_cache = cached;
 			}
+
 			return ok;
 		}
 
 		value runtime::eval_console(const context& c, const std::string& code, bool async)
 		{
 			v8::Isolate* iso = m->iso;
+
 			auto compile = [iso](const std::string& text, v8::Local<v8::UnboundScript>& out)
 			{
 				v8::ScriptOrigin origin(v8str(iso, "<console>"));
 				v8::ScriptCompiler::Source src(v8str(iso, text), origin);
 				return v8::ScriptCompiler::CompileUnboundScript(iso, &src).ToLocal(&out);
 			};
+
 			v8::Local<v8::UnboundScript> unbound;
 			if(async)
 			{
@@ -2170,6 +2457,7 @@ namespace yurba::html::js
 			{
 				return value::exception();
 			}
+
 			return value(unbound->BindToCurrentContext()->Run(c.raw()));
 		}
 
@@ -2196,11 +2484,14 @@ namespace yurba::html::js
 					v8::Maybe<uint32_t> GetWasmModuleTransferId(v8::Isolate*, v8::Local<v8::WasmModuleObject> module) override
 					{
 						auto compiled = std::make_shared<v8::CompiledWasmModule>(module->GetCompiledModule());
+
 						std::lock_guard<std::mutex> g(g_wasm_lock);
 						uint32_t id = g_wasm_next++;
 						g_wasm_modules.emplace_back(id, std::move(compiled));
+
 						while(g_wasm_modules.size() > 32)
 							g_wasm_modules.pop_front();
+
 						return v8::Just(id);
 					}
 #endif
@@ -2219,11 +2510,13 @@ namespace yurba::html::js
 								if(m.first == id) compiled = m.second;
 							}
 						}
+
 						if(!compiled)
 						{
 							iso->ThrowException(v8::Exception::Error(v8str(iso, "The WebAssembly.Module is no longer available")));
 							return {};
 						}
+
 						return v8::WasmModuleObject::FromCompiledModule(iso, *compiled);
 					}
 #endif
@@ -2234,11 +2527,14 @@ namespace yurba::html::js
 		{
 			clone_serializer_delegate delegate(m_iso);
 			v8::ValueSerializer ser(m_iso, &delegate);
+
 			ser.WriteHeader();
 			if(!ser.WriteValue(m_ctx, x.raw(m_iso)).FromMaybe(false)) return false;
+
 			auto buf = ser.Release();
 			out.assign(reinterpret_cast<const char*>(buf.first), buf.second);
 			free(buf.first);
+
 			return true;
 		}
 
@@ -2246,6 +2542,7 @@ namespace yurba::html::js
 		{
 			v8::Local<v8::ObjectTemplate> t = v8::ObjectTemplate::New(m_iso);
 			t->MarkAsUndetectable();
+
 			t->SetCallAsFunctionHandler(
 				[](const v8::FunctionCallbackInfo<v8::Value>& info)
 				{
@@ -2253,12 +2550,15 @@ namespace yurba::html::js
 					v8::Local<v8::Context> c = iso->GetCurrentContext();
 					v8::Local<v8::Value> item;
 					if(!info.This()->Get(c, v8::String::NewFromUtf8Literal(iso, "item")).ToLocal(&item) || !item->IsFunction()) return;
+
 					v8::Local<v8::Value> arg = info.Length() > 0 ? info[0] : v8::Undefined(iso).As<v8::Value>();
 					v8::Local<v8::Value> ret;
 					if(item.As<v8::Function>()->Call(c, info.This(), 1, &arg).ToLocal(&ret)) info.GetReturnValue().Set(ret);
 				});
+
 			v8::Local<v8::Object> obj;
 			if(!t->NewInstance(m_ctx).ToLocal(&obj)) return value::exception();
+
 			if(proto.is_object()) (void) obj->SetPrototype(m_ctx, proto.raw(m_iso)).FromMaybe(false);
 			return value(obj);
 		}
@@ -2277,15 +2577,18 @@ namespace yurba::html::js
 					v8::TryCatch tc(m_iso);
 					v8::Local<v8::Value> ret;
 					if(builtin_fn.As<v8::Function>()->Call(m_ctx, v, 0, nullptr).ToLocal(&ret)) return value(ret);
+
 					if(tc.HasCaught())
 					{
 						tc.ReThrow();
 						return value::exception();
 					}
 				}
+
 				m_iso->ThrowException(v8::Exception::TypeError(v8str("Function.prototype.toString requires that 'this' be a Function")));
 				return value::exception();
 			}
+
 			// our marked proxies print with their target's name
 			v8::Local<v8::Private> mark = v8::Private::ForApi(m_iso, v8str("yh.native"));
 			if(v->IsProxy() && v.As<v8::Object>()->HasPrivate(m_ctx, mark).FromMaybe(false))
@@ -2293,6 +2596,7 @@ namespace yurba::html::js
 				while(v->IsProxy())
 					v = v.As<v8::Proxy>()->GetTarget();
 			}
+
 			v8::Local<v8::Function> fn = v.As<v8::Function>();
 			if(v->IsFunction() && !v->IsProxy() && fn->ScriptId() != v8::UnboundScript::kNoScriptId)
 			{
@@ -2307,10 +2611,12 @@ namespace yurba::html::js
 						v8::String::Utf8Value s(m_iso, name);
 						if(*s) text += *s;
 					}
+
 					text += "() { [native code] }";
 					return value(v8str(text.data(), text.size()));
 				}
 			}
+
 			return value(fn->FunctionProtoToString(m_ctx));
 		}
 
@@ -2318,6 +2624,7 @@ namespace yurba::html::js
 		{
 			v8::HeapStatistics hs;
 			m_iso->GetHeapStatistics(&hs);
+
 			out[0] = (double) hs.used_heap_size();
 			out[1] = (double) hs.total_heap_size();
 			out[2] = (double) hs.heap_size_limit();
@@ -2332,7 +2639,9 @@ namespace yurba::html::js
 
 		void context::set_function_name(const value& fn, const value& name) const
 		{
-			v8::Local<v8::Value> f = fn.raw(m_iso), n = name.raw(m_iso);
+			v8::Local<v8::Value> f = fn.raw(m_iso);
+			v8::Local<v8::Value> n = name.raw(m_iso);
+
 			if(f->IsFunction() && !f->IsProxy() && n->IsString()) f.As<v8::Function>()->SetName(n.As<v8::String>());
 		}
 
@@ -2351,6 +2660,7 @@ namespace yurba::html::js
 			v8::Local<v8::String> s = n->IsString() ? n.As<v8::String>() : v8str("");
 			v8::Local<v8::Private> p =
 				shared ? v8::Private::ForApi(m_iso, v8::String::Concat(m_iso, v8str("yh.js."), s)) : v8::Private::New(m_iso, s);
+
 			// inside V8 a Private is a Symbol with the private flag; keyed loads and stores take it as any symbol
 			return value(*reinterpret_cast<v8::Local<v8::Value>*>(&p));
 		}
@@ -2359,8 +2669,10 @@ namespace yurba::html::js
 		{
 			v8::Local<v8::StackTrace> st = v8::StackTrace::CurrentStackTrace(m_iso, depth + 1, v8::StackTrace::kScriptName);
 			if(st.IsEmpty() || st->GetFrameCount() <= depth) return {};
+
 			v8::Local<v8::String> name = st->GetFrame(m_iso, depth)->GetScriptName();
 			if(name.IsEmpty()) return {};
+
 			v8::String::Utf8Value s(m_iso, name);
 			return *s ? std::string(*s) : std::string();
 		}
@@ -2370,6 +2682,7 @@ namespace yurba::html::js
 			clone_deserializer_delegate delegate;
 			v8::ValueDeserializer des(m_iso, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), &delegate);
 			if(!des.ReadHeader(m_ctx).FromMaybe(false)) return value::exception();
+
 			return value(des.ReadValue(m_ctx));
 		}
 
@@ -2416,19 +2729,24 @@ namespace yurba::html::js
 			v8::Isolate* iso = cx.isolate();
 			v8::HeapStatistics hs;
 			iso->GetHeapStatistics(&hs);
+
 			const double mb = 1024.0 * 1024.0;
 			char buf[512];
 			snprintf(buf, sizeof buf, "js: committed %.1f MB, used %.1f, external %.1f, malloced %.1f, code %.1f;",
 			         hs.total_physical_size() / mb, hs.used_heap_size() / mb, hs.external_memory() / mb, hs.malloced_memory() / mb,
 			         (hs.total_heap_size_executable()) / mb);
+
 			std::string out = buf;
+
 			for(size_t i = 0; i < iso->NumberOfHeapSpaces(); i++)
 			{
 				v8::HeapSpaceStatistics ss;
 				if(!iso->GetHeapSpaceStatistics(&ss, i) || ss.physical_space_size() < 1024 * 1024) continue;
+
 				snprintf(buf, sizeof buf, " %s %.1f/%.1f", ss.space_name(), ss.space_used_size() / mb, ss.physical_space_size() / mb);
 				out += buf;
 			}
+
 			return out;
 		}
 
@@ -2448,10 +2766,13 @@ namespace yurba::html::js
 
 		void attach_thread(const context& cx)
 		{
-			ULONG_PTR low = 0, high = 0;
+			ULONG_PTR low = 0;
+			ULONG_PTR high = 0;
 			GetCurrentThreadStackLimits(&low, &high);
+
 			// margin for the C++ under the scripts
 			cx.isolate()->SetStackLimit(low + 256 * 1024);
+
 			// the CPU profiler samples only the thread that started it
 			runtime::rebind_profiler(cx.isolate());
 		}
@@ -2462,18 +2783,22 @@ namespace yurba::html::js
 			v8::HandleScope hs(iso);
 			auto trace = v8::StackTrace::CurrentStackTrace(iso, max_frames, v8::StackTrace::kOverview);
 			int n = trace->GetFrameCount();
+
 			size_t pos = 0;
 			if(size) buf[0] = 0;
+
 			for(int i = 0; i < n && pos + 1 < size; i++)
 			{
 				auto frame = trace->GetFrame(iso, i);
 				std::string name = utf8(iso, frame->GetFunctionName());
 				std::string file = utf8(iso, frame->GetScriptName());
+
 				int w = snprintf(buf + pos, size - pos, "%s %s:%d\n", name.empty() ? "<anonymous>" : name.c_str(), file.c_str(),
 				                 frame->GetLineNumber());
 				if(w < 0) break;
 				pos += std::min((size_t) w, size - pos - 1);
 			}
+
 			return n;
 		}
 	} // namespace jsb

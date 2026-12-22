@@ -61,35 +61,45 @@ namespace yurba::html::js
 		{
 			uint8_t* p = nullptr;
 			size_t size = 0;
+
 			if(v.is_array_buffer())
 			{
 				ctx.array_buffer_data(v, p, size);
 				return p ? bytes(p, p + size) : bytes();
 			}
+
 			if(v.is_typed_array())
 			{
 				value b;
-				size_t offset = 0, length = 0;
+				size_t offset = 0;
+				size_t length = 0;
 				if(!ctx.typed_array_view(v, b, offset, length)) return bytes();
+
 				ctx.array_buffer_data(b, p, size);
 				if(!p || offset > size || length > size - offset) return bytes();
+
 				return bytes(p + offset, p + offset + length);
 			}
+
 			if(v.is_object())
 			{
 				// DataView: its getters run before the buffer is read
 				value b = ctx.get(v, "buffer");
 				if(b.is_array_buffer())
 				{
-					int64_t offset = 0, length = 0;
-					value o = ctx.get(v, "byteOffset"), l = ctx.get(v, "byteLength");
+					int64_t offset = 0;
+					int64_t length = 0;
+					value o = ctx.get(v, "byteOffset");
+					value l = ctx.get(v, "byteLength");
 					ctx.to_int64(offset, o);
 					ctx.to_int64(length, l);
+
 					ctx.array_buffer_data(b, p, size);
 					if(p && offset >= 0 && length >= 0 && (uint64_t) offset <= size && (uint64_t) length <= size - (size_t) offset)
 						return bytes(p + offset, p + offset + length);
 				}
 			}
+
 			return bytes();
 		}
 
@@ -123,6 +133,7 @@ namespace yurba::html::js
 		bool digest(const EVP_MD* md, const bytes& data, bytes& hash)
 		{
 			if(!md) return false;
+
 			hash.resize(EVP_MD_size(md));
 			unsigned int n = 0;
 			return EVP_Digest(data.data(), data.size(), hash.data(), &n, md, nullptr) == 1;
@@ -179,23 +190,29 @@ namespace yurba::html::js
 		bssl::UniquePtr<EC_KEY> ec_private(const EC_GROUP* g, const bytes& priv)
 		{
 			if(!g || priv.size() != field_bytes(g)) return nullptr;
+
 			bssl::UniquePtr<EC_KEY> k(EC_KEY_new());
 			bssl::UniquePtr<BIGNUM> d = bn(priv);
 			bssl::UniquePtr<EC_POINT> q(EC_POINT_new(g));
+
 			if(!k || !d || !q || !EC_KEY_set_group(k.get(), g) || !EC_KEY_set_private_key(k.get(), d.get()) ||
 			   !EC_POINT_mul(g, q.get(), d.get(), nullptr, nullptr, nullptr) || !EC_KEY_set_public_key(k.get(), q.get()))
 				return nullptr;
+
 			return k;
 		}
 
 		bssl::UniquePtr<EC_KEY> ec_public(const EC_GROUP* g, const bytes& pub)
 		{
 			if(!g) return nullptr;
+
 			bssl::UniquePtr<EC_KEY> k(EC_KEY_new());
 			bssl::UniquePtr<EC_POINT> q(EC_POINT_new(g));
+
 			if(!k || !q || !EC_KEY_set_group(k.get(), g) || !EC_POINT_oct2point(g, q.get(), pub.data(), pub.size(), nullptr) ||
 			   !EC_KEY_set_public_key(k.get(), q.get()) || !EC_KEY_check_key(k.get()))
 				return nullptr;
+
 			return k;
 		}
 
@@ -204,8 +221,10 @@ namespace yurba::html::js
 			const EC_GROUP* g = EC_KEY_get0_group(k);
 			const EC_POINT* q = EC_KEY_get0_public_key(k);
 			if(!g || !q) return {};
+
 			bytes b(1 + 2 * field_bytes(g));
 			if(EC_POINT_point2oct(g, q, POINT_CONVERSION_UNCOMPRESSED, b.data(), b.size(), nullptr) != b.size()) return {};
+
 			return b;
 		}
 
@@ -222,11 +241,20 @@ namespace yurba::html::js
 				return i < parts.size() && !parts[i].empty();
 			};
 			if(!has(0) || !has(1)) return nullptr;
-			bssl::UniquePtr<BIGNUM> n = bn(parts[0]), e = bn(parts[1]);
+
+			bssl::UniquePtr<BIGNUM> n = bn(parts[0]);
+			bssl::UniquePtr<BIGNUM> e = bn(parts[1]);
 			if(!has(2)) return bssl::UniquePtr<RSA>(RSA_new_public_key(n.get(), e.get()));
+
 			bssl::UniquePtr<BIGNUM> d = bn(parts[2]);
 			if(!has(3) || !has(4)) return bssl::UniquePtr<RSA>(RSA_new_private_key_no_crt(n.get(), e.get(), d.get()));
-			bssl::UniquePtr<BIGNUM> p = bn(parts[3]), q = bn(parts[4]), dp, dq, qi;
+
+			bssl::UniquePtr<BIGNUM> p = bn(parts[3]);
+			bssl::UniquePtr<BIGNUM> q = bn(parts[4]);
+			bssl::UniquePtr<BIGNUM> dp;
+			bssl::UniquePtr<BIGNUM> dq;
+			bssl::UniquePtr<BIGNUM> qi;
+
 			if(has(5) && has(6) && has(7))
 			{
 				dp = bn(parts[5]);
@@ -236,15 +264,18 @@ namespace yurba::html::js
 			else
 			{
 				bssl::UniquePtr<BN_CTX> bc(BN_CTX_new());
-				bssl::UniquePtr<BIGNUM> p1(BN_dup(p.get())), q1(BN_dup(q.get()));
+				bssl::UniquePtr<BIGNUM> p1(BN_dup(p.get()));
+				bssl::UniquePtr<BIGNUM> q1(BN_dup(q.get()));
 				dp.reset(BN_new());
 				dq.reset(BN_new());
 				qi.reset(BN_new());
+
 				if(!bc || !p1 || !q1 || !dp || !dq || !qi || !BN_sub_word(p1.get(), 1) || !BN_sub_word(q1.get(), 1) ||
 				   !BN_mod(dp.get(), d.get(), p1.get(), bc.get()) || !BN_mod(dq.get(), d.get(), q1.get(), bc.get()) ||
 				   !BN_mod_inverse(qi.get(), q.get(), p.get(), bc.get()))
 					return nullptr;
 			}
+
 			return bssl::UniquePtr<RSA>(RSA_new_private_key(n.get(), e.get(), d.get(), p.get(), q.get(), dp.get(), dq.get(), qi.get()));
 		}
 
@@ -252,9 +283,11 @@ namespace yurba::html::js
 		{
 			size_t len = RSA_size(rsa);
 			std::vector<bytes> ret = {bn_bytes(RSA_get0_n(rsa), len), bn_bytes(RSA_get0_e(rsa))};
+
 			if(priv)
 			{
 				if(!RSA_get0_d(rsa) || !RSA_get0_p(rsa) || !RSA_get0_q(rsa)) return {};
+
 				ret.push_back(bn_bytes(RSA_get0_d(rsa), len));
 				ret.push_back(bn_bytes(RSA_get0_p(rsa)));
 				ret.push_back(bn_bytes(RSA_get0_q(rsa)));
@@ -262,6 +295,7 @@ namespace yurba::html::js
 				ret.push_back(bn_bytes(RSA_get0_dmq1(rsa)));
 				ret.push_back(bn_bytes(RSA_get0_iqmp(rsa)));
 			}
+
 			return ret;
 		}
 
@@ -269,12 +303,15 @@ namespace yurba::html::js
 		{
 			std::vector<bytes> ret;
 			if(!arr.is_array()) return ret;
+
 			int64_t len = ctx.length(arr);
+
 			for(int64_t i = 0; i < len; i++)
 			{
 				value v = ctx.get_index(arr, (uint32_t) i);
 				ret.push_back(v.is_nullish() ? bytes() : buf(ctx, v));
 			}
+
 			return ret;
 		}
 
@@ -291,8 +328,10 @@ namespace yurba::html::js
 			NATIVE_ARGS;
 			int64_t n = argc > 0 ? num(ctx, argv[0]) : 0;
 			if(n < 0 || n > 1024 * 1024) return fail(ctx, "QuotaExceededError", "too many bytes");
+
 			bytes b((size_t) n);
 			if(n && !RAND_bytes(b.data(), b.size())) return fail(ctx, "OperationError", "no entropy");
+
 			return out(ctx, b);
 		}
 
@@ -300,8 +339,10 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 2) return value();
+
 			bytes h;
 			if(!digest(md_of(str(ctx, argv[0])), buf(ctx, argv[1]), h)) return fail(ctx, "NotSupportedError", "unknown hash");
+
 			return out(ctx, h);
 		}
 
@@ -309,13 +350,18 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 3) return value();
+
 			const EVP_MD* md = md_of(str(ctx, argv[0]));
 			if(!md) return fail(ctx, "NotSupportedError", "unknown hash");
-			bytes key = buf(ctx, argv[1]), data = buf(ctx, argv[2]);
+
+			bytes key = buf(ctx, argv[1]);
+			bytes data = buf(ctx, argv[2]);
 			bytes mac(EVP_MD_size(md));
+
 			unsigned int n = 0;
 			if(!HMAC(md, key.data(), key.size(), data.data(), data.size(), mac.data(), &n))
 				return fail(ctx, "OperationError", "HMAC failed");
+
 			return out(ctx, mac);
 		}
 
@@ -334,20 +380,28 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 5) return value();
+
 			std::string mode = str(ctx, argv[0]);
 			bool enc = ctx.to_bool(argv[1]);
-			bytes key = buf(ctx, argv[2]), iv = buf(ctx, argv[3]), data = buf(ctx, argv[4]);
+			bytes key = buf(ctx, argv[2]);
+			bytes iv = buf(ctx, argv[3]);
+			bytes data = buf(ctx, argv[4]);
 			bytes aad = argc > 5 && !argv[5].is_undefined() ? buf(ctx, argv[5]) : bytes();
 			int bits = argc > 6 ? (int) num(ctx, argv[6]) : 0;
+
 			if(key.size() != 16 && key.size() != 24 && key.size() != 32) return fail(ctx, "DataError", "invalid AES key length");
+
 			bytes result;
+
 			if(mode == "GCM")
 			{
 				size_t tag = (size_t) (bits ? bits : 128) / 8;
 				if(iv.empty()) return fail(ctx, "OperationError", "empty iv");
+
 				bssl::ScopedEVP_AEAD_CTX aead;
 				size_t len = 0;
 				bool ok = EVP_AEAD_CTX_init(aead.get(), gcm_of(key.size()), key.data(), key.size(), tag, nullptr) == 1;
+
 				if(ok && enc)
 				{
 					result.resize(data.size() + tag);
@@ -360,41 +414,55 @@ namespace yurba::html::js
 					ok = EVP_AEAD_CTX_open(aead.get(), result.data(), &len, result.size(), iv.data(), iv.size(), data.data(), data.size(),
 					                       aad.data(), aad.size()) == 1;
 				}
+
 				if(!ok) return fail(ctx, "OperationError", enc ? "AES-GCM encryption failed" : "the data can't be decrypted");
+
 				result.resize(len);
 				return out(ctx, result);
 			}
+
 			if(mode == "CBC")
 			{
 				if(iv.size() != 16) return fail(ctx, "OperationError", "the iv must be 16 bytes");
+
 				bssl::ScopedEVP_CIPHER_CTX c;
-				int n = 0, last = 0;
+				int n = 0;
+				int last = 0;
 				result.resize(data.size() + 16);
 				bool ok = EVP_CipherInit_ex(c.get(), cbc_of(key.size()), nullptr, key.data(), iv.data(), enc ? 1 : 0) == 1 &&
 				          EVP_CipherUpdate(c.get(), result.data(), &n, data.data(), (int) data.size()) == 1 &&
 				          EVP_CipherFinal_ex(c.get(), result.data() + n, &last) == 1;
+
 				if(!ok) return fail(ctx, "OperationError", enc ? "AES-CBC encryption failed" : "the data can't be decrypted");
+
 				result.resize((size_t) n + last);
 				return out(ctx, result);
 			}
+
 			if(mode == "CTR")
 			{
 				if(iv.size() != 16 || bits < 1 || bits > 128) return fail(ctx, "OperationError", "invalid counter");
+
 				// a counter that wraps would reuse the keystream
 				if(bits < 64 && (data.size() + 15) / 16 > (uint64_t(1) << bits))
 				{
 					return fail(ctx, "OperationError", "the data is too long for the counter length");
 				}
+
 				AES_KEY aes;
 				if(AES_set_encrypt_key(key.data(), (unsigned) key.size() * 8, &aes) != 0) return fail(ctx, "OperationError", "invalid key");
+
 				result.resize(data.size());
 				bytes counter = iv;
+
 				for(size_t pos = 0; pos < data.size(); pos += 16)
 				{
 					unsigned char stream[16];
 					AES_encrypt(counter.data(), stream, &aes);
+
 					for(size_t i = 0; i < 16 && pos + i < data.size(); i++)
 						result[pos + i] = data[pos + i] ^ stream[i];
+
 					// the rightmost `bits` bits are the counter and wrap around
 					int carry = 1;
 					for(int bit = 0; bit < bits && carry; bit += 8)
@@ -403,13 +471,16 @@ namespace yurba::html::js
 						int span = bits - bit >= 8 ? 8 : bits - bit;
 						unsigned mask = (1u << span) - 1;
 						unsigned v = (counter[idx] & mask) + 1;
+
 						carry = v > mask;
 						counter[idx] = (unsigned char) ((counter[idx] & ~mask) | (v & mask));
 					}
 				}
+
 				OPENSSL_cleanse(&aes, sizeof(aes));
 				return out(ctx, result);
 			}
+
 			if(mode == "KW")
 			{
 				AES_KEY aes;
@@ -421,12 +492,15 @@ namespace yurba::html::js
 					       : AES_set_decrypt_key(key.data(), (unsigned) key.size() * 8, &aes) == 0)
 						len = enc ? AES_wrap_key(&aes, nullptr, result.data(), data.data(), data.size())
 						          : AES_unwrap_key(&aes, nullptr, result.data(), data.data(), data.size());
+
 					OPENSSL_cleanse(&aes, sizeof(aes));
 				}
 				if(len < 0) return fail(ctx, "OperationError", enc ? "AES-KW wrap failed" : "the data can't be unwrapped");
+
 				result.resize((size_t) len);
 				return out(ctx, result);
 			}
+
 			return fail(ctx, "NotSupportedError", "unknown AES mode");
 		}
 
@@ -434,19 +508,26 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 5) return value();
+
 			const EVP_MD* md = md_of(str(ctx, argv[0]));
-			bytes pwd = buf(ctx, argv[1]), salt = buf(ctx, argv[2]);
-			int64_t iterations = num(ctx, argv[3]), bits = num(ctx, argv[4]);
+			bytes pwd = buf(ctx, argv[1]);
+			bytes salt = buf(ctx, argv[2]);
+			int64_t iterations = num(ctx, argv[3]);
+			int64_t bits = num(ctx, argv[4]);
+
 			if(!md) return fail(ctx, "NotSupportedError", "unknown hash");
 			if(iterations < 1 || iterations > 0xFFFFFFFF || bits <= 0 || bits % 8) return fail(ctx, "OperationError", "invalid parameters");
+
 			// the length comes from script
 			if(bits / 8 > 1024 * 1024) return fail(ctx, "OperationError", "the length is too large");
+
 			bytes key((size_t) bits / 8);
 			if(!PKCS5_PBKDF2_HMAC((const char*) pwd.data(), pwd.size(), salt.data(), salt.size(), (uint32_t) iterations, md, key.size(),
 			                      key.data()))
 			{
 				return fail(ctx, "OperationError", "PBKDF2 failed");
 			}
+
 			return out(ctx, key);
 		}
 
@@ -454,16 +535,22 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 5) return value();
+
 			const EVP_MD* md = md_of(str(ctx, argv[0]));
-			bytes ikm = buf(ctx, argv[1]), salt = buf(ctx, argv[2]), inf = buf(ctx, argv[3]);
+			bytes ikm = buf(ctx, argv[1]);
+			bytes salt = buf(ctx, argv[2]);
+			bytes inf = buf(ctx, argv[3]);
 			int64_t bits = num(ctx, argv[4]);
+
 			if(!md) return fail(ctx, "NotSupportedError", "unknown hash");
 			if(bits <= 0 || bits % 8 || bits / 8 > 255 * (int64_t) EVP_MD_size(md)) return fail(ctx, "OperationError", "invalid length");
+
 			bytes okm((size_t) bits / 8);
 			if(!HKDF(okm.data(), okm.size(), md, ikm.data(), ikm.size(), salt.data(), salt.size(), inf.data(), inf.size()))
 			{
 				return fail(ctx, "OperationError", "HKDF failed");
 			}
+
 			return out(ctx, okm);
 		}
 
@@ -471,17 +558,22 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			std::string crv = argc > 0 ? str(ctx, argv[0]) : "";
+
 			if(crv == "X25519")
 			{
-				bytes pub(32), priv(32);
+				bytes pub(32);
+				bytes priv(32);
 				X25519_keypair(pub.data(), priv.data());
 				return out_array(ctx, {priv, pub});
 			}
+
 			const EC_GROUP* g = curve_group(crv);
 			if(!g) return fail(ctx, "NotSupportedError", "unknown curve");
+
 			bssl::UniquePtr<EC_KEY> k(EC_KEY_new());
 			if(!k || !EC_KEY_set_group(k.get(), g) || !EC_KEY_generate_key(k.get()))
 				return fail(ctx, "OperationError", "key generation failed");
+
 			return out_array(ctx, {ec_private_bytes(k.get()), ec_public_bytes(k.get())});
 		}
 
@@ -489,17 +581,22 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 2) return value();
+
 			std::string crv = str(ctx, argv[0]);
 			bytes priv = buf(ctx, argv[1]);
+
 			if(crv == "X25519")
 			{
 				if(priv.size() != 32) return fail(ctx, "DataError", "invalid EC private key");
+
 				bytes pub(32);
 				X25519_public_from_private(pub.data(), priv.data());
 				return out(ctx, pub);
 			}
+
 			bssl::UniquePtr<EC_KEY> k = ec_private(curve_group(crv), priv);
 			if(!k) return fail(ctx, "DataError", "invalid EC private key");
+
 			return out(ctx, ec_public_bytes(k.get()));
 		}
 
@@ -507,9 +604,11 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 2) return value::boolean(false);
+
 			std::string crv = str(ctx, argv[0]);
 			bytes pub = buf(ctx, argv[1]);
 			if(crv == "X25519") return ctx.boolean(pub.size() == 32);
+
 			return ctx.boolean(ec_public(curve_group(crv), pub) != nullptr);
 		}
 
@@ -519,9 +618,12 @@ namespace yurba::html::js
 			NATIVE_ARGS;
 			bytes seed = argc > 0 ? buf(ctx, argv[0]) : bytes();
 			if(seed.size() != 32) return fail(ctx, "DataError", "invalid Ed25519 private key");
-			uint8_t pub[32], priv[64];
+
+			uint8_t pub[32];
+			uint8_t priv[64];
 			ED25519_keypair_from_seed(pub, priv, seed.data());
 			OPENSSL_cleanse(priv, sizeof(priv));
+
 			return out(ctx, bytes(pub, pub + 32));
 		}
 
@@ -529,14 +631,21 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 2) return value();
-			bytes seed = buf(ctx, argv[0]), data = buf(ctx, argv[1]);
+
+			bytes seed = buf(ctx, argv[0]);
+			bytes data = buf(ctx, argv[1]);
 			if(seed.size() != 32) return fail(ctx, "DataError", "invalid Ed25519 private key");
-			uint8_t pub[32], priv[64];
+
+			uint8_t pub[32];
+			uint8_t priv[64];
 			ED25519_keypair_from_seed(pub, priv, seed.data());
+
 			bytes sig(64);
 			int ok = ED25519_sign(sig.data(), data.data(), data.size(), priv);
 			OPENSSL_cleanse(priv, sizeof(priv));
+
 			if(!ok) return fail(ctx, "OperationError", "Ed25519 signing failed");
+
 			return out(ctx, sig);
 		}
 
@@ -544,8 +653,12 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 3) return value::boolean(false);
-			bytes pub = buf(ctx, argv[0]), sig = buf(ctx, argv[1]), data = buf(ctx, argv[2]);
+
+			bytes pub = buf(ctx, argv[0]);
+			bytes sig = buf(ctx, argv[1]);
+			bytes data = buf(ctx, argv[2]);
 			if(pub.size() != 32 || sig.size() != 64) return value::boolean(false);
+
 			return ctx.boolean(ED25519_verify(data.data(), data.size(), sig.data(), pub.data()) == 1);
 		}
 
@@ -554,18 +667,26 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 4) return value();
+
 			const EC_GROUP* g = curve_group(str(ctx, argv[0]));
 			bssl::UniquePtr<EC_KEY> k = ec_private(g, buf(ctx, argv[2]));
 			if(!k) return fail(ctx, "DataError", "invalid EC private key");
+
 			bytes hash;
 			if(!digest(md_of(str(ctx, argv[1])), buf(ctx, argv[3]), hash)) return fail(ctx, "NotSupportedError", "unknown hash");
+
 			bssl::UniquePtr<ECDSA_SIG> sig(ECDSA_do_sign(hash.data(), hash.size(), k.get()));
 			if(!sig) return fail(ctx, "OperationError", "ECDSA signing failed");
+
 			size_t n = field_bytes(g);
-			const BIGNUM *r = nullptr, *s = nullptr;
+			const BIGNUM* r = nullptr;
+			const BIGNUM* s = nullptr;
 			ECDSA_SIG_get0(sig.get(), &r, &s);
-			bytes rs = bn_bytes(r, n), sb = bn_bytes(s, n);
+
+			bytes rs = bn_bytes(r, n);
+			bytes sb = bn_bytes(s, n);
 			if(rs.empty() || sb.empty()) return fail(ctx, "OperationError", "ECDSA signing failed");
+
 			rs.insert(rs.end(), sb.begin(), sb.end());
 			return out(ctx, rs);
 		}
@@ -574,22 +695,29 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 5) return value::boolean(false);
+
 			const EC_GROUP* g = curve_group(str(ctx, argv[0]));
 			bssl::UniquePtr<EC_KEY> k = ec_public(g, buf(ctx, argv[2]));
 			if(!k) return fail(ctx, "DataError", "invalid EC public key");
-			bytes hash, sig = buf(ctx, argv[3]);
+
+			bytes hash;
+			bytes sig = buf(ctx, argv[3]);
 			if(!digest(md_of(str(ctx, argv[1])), buf(ctx, argv[4]), hash)) return fail(ctx, "NotSupportedError", "unknown hash");
+
 			size_t n = field_bytes(g);
 			if(sig.size() != 2 * n) return value::boolean(false);
+
 			bssl::UniquePtr<ECDSA_SIG> s(ECDSA_SIG_new());
 			BIGNUM* r = BN_bin2bn(sig.data(), n, nullptr);
 			BIGNUM* sv = BN_bin2bn(sig.data() + n, n, nullptr);
+
 			if(!s || !r || !sv || !ECDSA_SIG_set0(s.get(), r, sv))
 			{
 				BN_free(r);
 				BN_free(sv);
 				return value::boolean(false);
 			}
+
 			return ctx.boolean(ECDSA_do_verify(hash.data(), hash.size(), s.get(), k.get()) == 1);
 		}
 
@@ -598,42 +726,56 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 3) return value();
+
 			std::string crv = str(ctx, argv[0]);
-			bytes priv = buf(ctx, argv[1]), pub = buf(ctx, argv[2]);
+			bytes priv = buf(ctx, argv[1]);
+			bytes pub = buf(ctx, argv[2]);
+
 			if(crv == "X25519")
 			{
 				if(priv.size() != 32) return fail(ctx, "DataError", "invalid EC private key");
 				if(pub.size() != 32) return fail(ctx, "DataError", "invalid EC public key");
+
 				bytes secret(32);
 				// fails on an all-zero secret, which comes from a small-order point
 				if(!X25519(secret.data(), priv.data(), pub.data())) return fail(ctx, "OperationError", "ECDH failed");
+
 				return out(ctx, secret);
 			}
+
 			const EC_GROUP* g = curve_group(crv);
-			bssl::UniquePtr<EC_KEY> mine = ec_private(g, priv), peer = ec_public(g, pub);
+			bssl::UniquePtr<EC_KEY> mine = ec_private(g, priv);
+			bssl::UniquePtr<EC_KEY> peer = ec_public(g, pub);
+
 			if(!mine) return fail(ctx, "DataError", "invalid EC private key");
 			if(!peer) return fail(ctx, "DataError", "invalid EC public key");
+
 			bytes secret(field_bytes(g));
 			if(ECDH_compute_key(secret.data(), secret.size(), EC_KEY_get0_public_key(peer.get()), mine.get(), nullptr) !=
 			   (int) secret.size())
 			{
 				return fail(ctx, "OperationError", "ECDH failed");
 			}
+
 			return out(ctx, secret);
 		}
 
 		value n_rsa_generate(const args& in)
 		{
 			NATIVE_ARGS;
-			int64_t bits = argc > 0 ? num(ctx, argv[0]) : 0, e = argc > 1 ? num(ctx, argv[1]) : 65537;
+			int64_t bits = argc > 0 ? num(ctx, argv[0]) : 0;
+			int64_t e = argc > 1 ? num(ctx, argv[1]) : 65537;
+
 			if(bits < 1024 || bits > 8192 || bits % 8 || e < 3 || !(e & 1) || e > 0xFFFFFFFF)
 				return fail(ctx, "OperationError", "invalid RSA parameters");
+
 			bssl::UniquePtr<RSA> rsa(RSA_new());
 			bssl::UniquePtr<BIGNUM> ev(BN_new());
 			if(!rsa || !ev || !BN_set_word(ev.get(), (BN_ULONG) e) || !RSA_generate_key_ex(rsa.get(), (int) bits, ev.get(), nullptr))
 			{
 				return fail(ctx, "OperationError", "RSA key generation failed");
 			}
+
 			return out_array(ctx, rsa_parts(rsa.get(), true));
 		}
 
@@ -641,14 +783,18 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 4) return value();
+
 			std::string scheme = str(ctx, argv[0]);
 			const EVP_MD* md = md_of(str(ctx, argv[1]));
 			bssl::UniquePtr<RSA> rsa = rsa_from(buf_array(ctx, argv[2]));
 			if(!rsa || !RSA_get0_d(rsa.get())) return fail(ctx, "DataError", "invalid RSA private key");
+
 			bytes hash;
 			if(!digest(md, buf(ctx, argv[3]), hash)) return fail(ctx, "NotSupportedError", "unknown hash");
+
 			bytes sig(RSA_size(rsa.get()));
 			bool ok;
+
 			if(scheme == "PSS")
 			{
 				int salt = argc > 4 ? (int) num(ctx, argv[4]) : (int) hash.size();
@@ -662,7 +808,9 @@ namespace yurba::html::js
 				ok = RSA_sign(EVP_MD_type(md), hash.data(), (unsigned) hash.size(), sig.data(), &len, rsa.get()) == 1;
 				sig.resize(len);
 			}
+
 			if(!ok) return fail(ctx, "OperationError", "RSA signing failed");
+
 			return out(ctx, sig);
 		}
 
@@ -670,14 +818,19 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 5) return value::boolean(false);
+
 			std::string scheme = str(ctx, argv[0]);
 			const EVP_MD* md = md_of(str(ctx, argv[1]));
 			bssl::UniquePtr<RSA> rsa = rsa_from(buf_array(ctx, argv[2]));
 			if(!rsa) return fail(ctx, "DataError", "invalid RSA public key");
-			bytes hash, sig = buf(ctx, argv[3]);
+
+			bytes hash;
+			bytes sig = buf(ctx, argv[3]);
 			if(!digest(md, buf(ctx, argv[4]), hash)) return fail(ctx, "NotSupportedError", "unknown hash");
+
 			if(sig.size() != RSA_size(rsa.get())) return value::boolean(false);
 			bool ok;
+
 			if(scheme == "PSS")
 			{
 				int salt = argc > 5 ? (int) num(ctx, argv[5]) : (int) hash.size();
@@ -687,6 +840,7 @@ namespace yurba::html::js
 			{
 				ok = RSA_verify(EVP_MD_type(md), hash.data(), hash.size(), sig.data(), sig.size(), rsa.get()) == 1;
 			}
+
 			return ctx.boolean(ok);
 		}
 
@@ -694,20 +848,27 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 4) return value();
+
 			bool enc = ctx.to_bool(argv[0]);
 			const EVP_MD* md = md_of(str(ctx, argv[1]));
 			bssl::UniquePtr<RSA> rsa = rsa_from(buf_array(ctx, argv[2]));
 			if(!rsa || (!enc && !RSA_get0_d(rsa.get()))) return fail(ctx, "DataError", "invalid RSA key");
-			bytes data = buf(ctx, argv[3]), label = argc > 4 && !argv[4].is_undefined() ? buf(ctx, argv[4]) : bytes();
+
+			bytes data = buf(ctx, argv[3]);
+			bytes label = argc > 4 && !argv[4].is_undefined() ? buf(ctx, argv[4]) : bytes();
 			if(!md) return fail(ctx, "NotSupportedError", "unknown hash");
+
 			bssl::UniquePtr<EVP_PKEY> key(EVP_PKEY_new());
 			if(!key || !EVP_PKEY_set1_RSA(key.get(), rsa.get())) return fail(ctx, "OperationError", "invalid RSA key");
+
 			bssl::UniquePtr<EVP_PKEY_CTX> pc(EVP_PKEY_CTX_new(key.get(), nullptr));
 			bytes result(RSA_size(rsa.get()));
 			size_t len = result.size();
+
 			bool ok = pc && (enc ? EVP_PKEY_encrypt_init(pc.get()) : EVP_PKEY_decrypt_init(pc.get())) == 1 &&
 			          EVP_PKEY_CTX_set_rsa_padding(pc.get(), RSA_PKCS1_OAEP_PADDING) == 1 &&
 			          EVP_PKEY_CTX_set_rsa_oaep_md(pc.get(), md) == 1 && EVP_PKEY_CTX_set_rsa_mgf1_md(pc.get(), md) == 1;
+
 			if(ok && !label.empty())
 			{
 				// the context takes the copy
@@ -715,10 +876,13 @@ namespace yurba::html::js
 				ok = l && EVP_PKEY_CTX_set0_rsa_oaep_label(pc.get(), l, label.size()) == 1;
 				if(!ok) OPENSSL_free(l);
 			}
+
 			if(ok)
 				ok = (enc ? EVP_PKEY_encrypt(pc.get(), result.data(), &len, data.data(), data.size())
 				          : EVP_PKEY_decrypt(pc.get(), result.data(), &len, data.data(), data.size())) == 1;
+
 			if(!ok) return fail(ctx, "OperationError", enc ? "RSA-OAEP encryption failed" : "the data can't be decrypted");
+
 			result.resize(len);
 			return out(ctx, result);
 		}
@@ -728,23 +892,30 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 2) return value();
+
 			bytes der = buf(ctx, argv[0]);
 			bool priv = ctx.to_bool(argv[1]);
+
 			CBS cbs;
 			CBS_init(&cbs, der.data(), der.size());
+
 			bssl::UniquePtr<EVP_PKEY> key(priv ? EVP_parse_private_key(&cbs) : EVP_parse_public_key(&cbs));
 			value result;
+
 			if(key && CBS_len(&cbs) == 0)
 			{
 				int type = EVP_PKEY_id(key.get());
+
 				if(type == EVP_PKEY_EC)
 				{
 					const EC_KEY* ec = EVP_PKEY_get0_EC_KEY(key.get());
 					const char* crv = curve_name(EC_KEY_get0_group(ec));
+
 					if(*crv)
 					{
 						std::vector<bytes> parts = {ec_public_bytes(ec)};
 						if(priv) parts.push_back(ec_private_bytes(ec));
+
 						result = ctx.object();
 						ctx.set(result, "kty", ctx.str("EC"));
 						ctx.set(result, "crv", ctx.str(crv));
@@ -753,13 +924,17 @@ namespace yurba::html::js
 				}
 				else if(type == EVP_PKEY_X25519)
 				{
-					bytes pub(32), pk(32);
-					size_t pn = 32, kn = 32;
+					bytes pub(32);
+					bytes pk(32);
+					size_t pn = 32;
+					size_t kn = 32;
+
 					if(EVP_PKEY_get_raw_public_key(key.get(), pub.data(), &pn) &&
 					   (!priv || EVP_PKEY_get_raw_private_key(key.get(), pk.data(), &kn)))
 					{
 						std::vector<bytes> parts = {pub};
 						if(priv) parts.push_back(pk);
+
 						result = ctx.object();
 						ctx.set(result, "kty", ctx.str("EC"));
 						ctx.set(result, "crv", ctx.str("X25519"));
@@ -769,6 +944,7 @@ namespace yurba::html::js
 				else if(type == EVP_PKEY_RSA)
 				{
 					std::vector<bytes> parts = rsa_parts(EVP_PKEY_get0_RSA(key.get()), priv);
+
 					if(!parts.empty())
 					{
 						result = ctx.object();
@@ -777,7 +953,9 @@ namespace yurba::html::js
 					}
 				}
 			}
+
 			if(result.is_undefined()) return fail(ctx, "DataError", "the key data can't be parsed");
+
 			return result;
 		}
 
@@ -786,11 +964,14 @@ namespace yurba::html::js
 		{
 			NATIVE_ARGS;
 			if(argc < 4) return value();
+
 			std::string kty = str(ctx, argv[0]);
 			std::string crv = str(ctx, argv[1]);
 			bool priv = ctx.to_bool(argv[2]);
 			std::vector<bytes> parts = buf_array(ctx, argv[3]);
+
 			bssl::UniquePtr<EVP_PKEY> key;
+
 			if(kty == "EC" && crv == "X25519" && parts.size() > (priv ? 1u : 0u))
 			{
 				const bytes& b = parts[priv ? 1 : 0];
@@ -811,12 +992,14 @@ namespace yurba::html::js
 				key.reset(EVP_PKEY_new());
 				if(!rsa || (priv && !RSA_get0_d(rsa.get())) || !key || !EVP_PKEY_set1_RSA(key.get(), rsa.get())) key.reset();
 			}
+
 			bytes result;
 			CBB cbb;
 			if(key && CBB_init(&cbb, 0))
 			{
 				uint8_t* data = nullptr;
 				size_t len = 0;
+
 				if((priv ? EVP_marshal_private_key(&cbb, key.get()) : EVP_marshal_public_key(&cbb, key.get())) &&
 				   CBB_finish(&cbb, &data, &len))
 				{
@@ -828,7 +1011,9 @@ namespace yurba::html::js
 					CBB_cleanup(&cbb);
 				}
 			}
+
 			if(result.empty()) return fail(ctx, "DataError", "the key can't be written");
+
 			return out(ctx, result);
 		}
 
@@ -898,9 +1083,11 @@ namespace yurba::html::js
 			                   : md_name == "SHA384" ? EVP_sha384()
 			                   : md_name == "SHA512" ? EVP_sha512()
 			                                         : nullptr;
+
 			unsigned char hash[EVP_MAX_MD_SIZE];
 			unsigned int len = 0;
 			if(!md || !EVP_Digest(text.data(), text.size(), hash, &len, md, nullptr)) return {};
+
 			return codec::base64_encode(std::string_view((const char*) hash, len));
 		}
 	} // namespace csp

@@ -22,18 +22,22 @@ namespace yurba::html::js
 			auto get = (rtl_get_version) GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
 			if(!get || get(&info) != 0) return std::string("10.0.0");
 			if(info.dwMajorVersion < 10) return std::string("0.0.0");
+
 			static const struct
 			{
 					DWORD build;
 					int contract;
 			} builds[] = {{26100, 19}, {22621, 15}, {22000, 14}, {19041, 10}, {18362, 8}, {17763, 7},
 			              {17134, 6},  {16299, 5},  {15063, 4},  {14393, 3},  {10586, 2}};
+
 			for(const auto& b : builds)
 			{
 				if(info.dwBuildNumber >= b.build) return std::to_string(b.contract) + ".0.0";
 			}
+
 			return std::string("1.0.0");
 		}();
+
 		return version;
 	}
 } // namespace yurba::html::js
@@ -64,7 +68,9 @@ static std::string installed_chrome_version(int major, const char* fallback)
 		{L"SOFTWARE\\WOW6432Node\\Google\\Update\\Clients\\{8A69D345-D564-463c-AFF1-A69D9E530F96}", L"pv"},
 		{L"SOFTWARE\\Google\\Update\\Clients\\{8A69D345-D564-463c-AFF1-A69D9E530F96}", L"pv"},
 	};
+
 	const std::string prefix = std::to_string(major) + ".";
+
 	for(auto& p : places)
 	{
 		for(HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE})
@@ -72,6 +78,7 @@ static std::string installed_chrome_version(int major, const char* fallback)
 			wchar_t buf[64] = {};
 			DWORD size = sizeof(buf);
 			if(RegGetValueW(root, p[0], p[1], RRF_RT_REG_SZ, nullptr, buf, &size) != ERROR_SUCCESS) continue;
+
 			std::string v;
 			for(const wchar_t* c = buf; *c && v.size() < 32; c++)
 			{
@@ -82,9 +89,11 @@ static std::string installed_chrome_version(int major, const char* fallback)
 				}
 				v += (char) *c;
 			}
+
 			if(v.compare(0, prefix.size(), prefix) == 0 && std::count(v.begin(), v.end(), '.') == 3) return v;
 		}
 	}
+
 	return fallback;
 }
 

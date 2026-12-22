@@ -4,7 +4,7 @@ YurbaHTML-JS is three static libraries, built with CMake and Ninja:
 
 | Target | Header | What it has |
 | --- | --- | --- |
-| `yurba-html-js` | `yurba/html/js/engine.h`, `jsb.h`, `jsb_v8.h`, `web_storage.h`, `idb_store.h`, `code_cache.h`, `cors.h`, `csp.h`, `eme.h`, `webgl.h`, `media.h` | The engine, the host interface, the V8 layer, storage, policies, media |
+| `yurba-html-js` | `yurba/html/js/engine.h`, `jsb.h`, `jsb_v8.h`, `web_storage.h`, `idb_store.h`, `lock_store.h`, `code_cache.h`, `cors.h`, `csp.h`, `eme.h`, `webgl.h`, `media.h` | The engine, the host interface, the V8 layer, storage, policies, media |
 | `ssl`, `crypto` | `third_party/boringssl/include` | [BoringSSL](https://boringssl.googlesource.com/boringssl/) commit `a0035907` (2026-11-26), API version 45: Web Crypto, storage file names, CSP hashes, TLS in YurbaHTML-Net |
 
 `yurba-html-js` brings `crypto`, YurbaHTML's `zlib` (the embedded DOM files, `CompressionStream`), YurbaHTML and YurbaDisplay's `yurba-display-d2d` with it, and links

@@ -1,6 +1,4 @@
-// Media on Windows: <video> and <audio> on the Media Foundation media engine, cameras and microphones, screen capture,
-// MediaRecorder, speech synthesis, audio output and decoding, WebCodecs. Video frames are BGRA textures on the shared
-// device of yurba::display::d2d.
+// Video frames are BGRA textures on the shared device of yurba::display::d2d.
 #pragma once
 #include <yurba/html/media.h>
 #include <cstdint>
@@ -67,9 +65,12 @@ namespace yurba::html::js::media
 			bool monitor = false;
 			bool primary = false;
 			bool minimized = false;
-			int32_t left = 0, top = 0, right = 0, bottom = 0; // screen px
-			uintptr_t icon = 0;                               // HICON, not owned
-			uint32_t process = 0;                             // the window's process id
+			int32_t left = 0; // screen px
+			int32_t top = 0;
+			int32_t right = 0;
+			int32_t bottom = 0;
+			uintptr_t icon = 0;   // HICON, not owned
+			uint32_t process = 0; // the window's process id
 	};
 
 	std::vector<display_item> display_list();

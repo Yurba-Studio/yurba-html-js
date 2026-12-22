@@ -16,7 +16,7 @@ flowchart LR
   them: Web Crypto (`js_crypto.cpp`), Web Audio rendering (`web_audio.cpp`), Clear Key EME (`eme.cpp`),
   WebGL on ANGLE (`webgl.cpp`), `Intl` data and time zones from Windows' ICU (`intl_icu.cpp`, `time_zone.cpp`),
   gamepads and the keyboard layout (`device_input.cpp`), the Chrome version (`platform_version.cpp`), storage
-  (`web_storage.cpp`, `idb_store.cpp`, `code_cache.cpp`), media on Media Foundation, WASAPI and SAPI (`src/media/`).
+  (`web_storage.cpp`, `idb_store.cpp`, `lock_store.cpp`, `code_cache.cpp`), media on Media Foundation, WASAPI and SAPI (`src/media/`).
 - **JavaScript (`src/dom/*.js`)**: the DOM and Web API classes themselves, on top of `__yh`.
 - **The V8 layer (`jsb.h`, `jsb_v8.h`, `jsb_v8.cpp`)**: values, contexts, function templates, wrappers, the startup
   snapshot, module loading and streaming compiles.
@@ -24,8 +24,8 @@ flowchart LR
 ## Source layout
 
 ```
-include/         yurba/html/js/engine.h (engine, host), jsb.h, jsb_v8.h, web_storage.h, idb_store.h, code_cache.h, cors.h, csp.h,
-                 eme.h, webgl.h, media.h
+include/         yurba/html/js/engine.h (engine, host), jsb.h, jsb_v8.h, web_storage.h, idb_store.h, lock_store.h, code_cache.h, cors.h,
+                 csp.h, eme.h, webgl.h, media.h
 src/engine/      engine::impl, its member functions spread over files by area
 src/dom/         the DOM and Web APIs in JavaScript
 src/             the V8 layer, crypto, audio, EME, WebGL, Intl, storage; webgl_gen.inc is generated
@@ -330,9 +330,20 @@ not applied when drawing.
 | --- | --- | --- |
 | `web_storage` | `localStorage` (tab 0) and `sessionStorage` (per `host::tab_id()`), shared by all threads; 5 MB per origin | `web_storage::set_directory(dir)`; empty = memory only |
 | `idb_store` | IndexedDB databases per origin, read from disk on first use; writes go to the files behind, on one thread, so transactions never wait for the disk; a generation number tells other tabs about changes | `idb_store::set_directory(dir)`; empty = memory only |
+| `lock_store` | Named locks of an origin, shared or exclusive, granted in the order of the requests, for all threads: the scopes of IndexedDB transactions and `navigator.locks` | none: a document or worker that goes away releases its locks |
 | `code_cache` | V8 bytecode for scripts, modules and the DOM files; the key hashes URL and source (XXH64), a checksum rejects damaged files; scripts under 4 KB are not cached, and a script is stored on its second sighting | `code_cache::set_directory(dir, max_bytes)`; `code_cache::clear()` |
 | `cors` | The [Fetch standard](https://fetch.spec.whatwg.org/)'s same-origin and CORS checks for script requests | none |
 | `csp` | [Content Security Policy Level 3](https://www.w3.org/TR/CSP3/) | from `host::content_security_policy()` |
+
+**IndexedDB transactions.** A transaction takes its scope from `lock_store` when it is created: its object stores shared
+(readonly) or exclusive (readwrite), and the database itself shared. An upgrade or `deleteDatabase()` takes the database
+exclusively, and `open()` takes it shared while it reads the version. The answer carries the database's generation; a
+document whose copy is older loads the database again before the first request runs. The commit writes the changed
+stores with `write_if` and then releases the locks. Two transactions on different stores can commit at the same time:
+the later one gets 0 from `write_if`, loads the other's stores and writes its own again. In the process that has the
+table a free lock is granted inside the call; elsewhere a transaction costs one message each way, and its requests
+none. An upgrade fires `versionchange` and `blocked` at the connections of its own document only, and does not wait for
+connections to close.
 
 ## WebGL
 

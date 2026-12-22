@@ -7,23 +7,29 @@ namespace yurba::html::js
 	{
 		if(threw) *threw = false;
 		if(v.is_string()) return ctx.to_string(v);
+
 		uint8_t* p = nullptr;
 		size_t size = 0;
+
 		if(v.is_array_buffer())
 		{
 			ctx.array_buffer_data(v, p, size);
 			return p ? std::string((const char*) p, size) : std::string();
 		}
+
 		if(v.is_typed_array())
 		{
 			value buf;
-			size_t offset = 0, length = 0;
+			size_t offset = 0;
+			size_t length = 0;
 			if(!ctx.typed_array_view(v, buf, offset, length)) return {};
+
 			ctx.array_buffer_data(buf, p, size);
 			std::string ret;
 			if(p && offset <= size && length <= size - offset) ret.assign((const char*) p + offset, length);
 			return ret;
 		}
+
 		if(v.is_object())
 		{
 			// DataView getters can detach the buffer: read pointer and size after them
@@ -33,9 +39,11 @@ namespace yurba::html::js
 				if(threw) *threw = true;
 				return {};
 			}
+
 			if(buf.is_array_buffer())
 			{
-				int64_t offset = 0, length = 0;
+				int64_t offset = 0;
+				int64_t length = 0;
 				value o = ctx.get(v, "byteOffset");
 				value l = o.is_exception() ? value::exception() : ctx.get(v, "byteLength");
 				if(o.is_exception() || l.is_exception() || !ctx.to_int64(offset, o) || !ctx.to_int64(length, l))
@@ -43,6 +51,7 @@ namespace yurba::html::js
 					if(threw) *threw = true;
 					return {};
 				}
+
 				ctx.array_buffer_data(buf, p, size);
 				std::string ret;
 				if(p && offset >= 0 && length >= 0 && (uint64_t) offset <= size && (uint64_t) length <= size - (size_t) offset)
@@ -50,6 +59,7 @@ namespace yurba::html::js
 				return ret;
 			}
 		}
+
 		return ctx.to_string(v);
 	}
 
@@ -57,11 +67,13 @@ namespace yurba::html::js
 	{
 		value arr = ctx.array();
 		uint32_t i = 0;
+
 		for(const auto& hdr : headers)
 		{
 			ctx.set_index(arr, i++, ctx.str(hdr.first));
 			ctx.set_index(arr, i++, ctx.str(hdr.second));
 		}
+
 		return arr;
 	}
 
@@ -84,6 +96,7 @@ namespace yurba::html::js
 	{
 		st.mode = req.mode;
 		if(st.mode.empty()) return true;
+
 		if(csp)
 		{
 			req.url = csp->upgrade(req.url);
@@ -94,11 +107,13 @@ namespace yurba::html::js
 				return false;
 			}
 		}
+
 		std::string origin = page_origin();
 		st.origin = origin;
 		st.url = req.url;
 		st.method = req.method;
 		st.redirect = req.redirect;
+
 		std::string scheme = cors::scheme_of(req.url);
 		if(scheme == "file")
 		{
@@ -115,6 +130,7 @@ namespace yurba::html::js
 			h->console_message(console_error, "Fetch API cannot load " + req.url + ". " + error);
 			return false;
 		}
+
 		if(cors::is_mixed_content(url, req.url))
 		{
 			error = "Mixed Content: The page at '" + url + "' was loaded over HTTPS, but requested an insecure resource '" + req.url +
@@ -122,27 +138,32 @@ namespace yurba::html::js
 			h->console_message(console_error, error);
 			return false;
 		}
+
 		if(st.mode == "script") return true;
 
 		std::erase_if(req.headers, [](const std::pair<std::string, std::string>& hdr)
 		              { return cors::is_forbidden_request_header(cors::lower(hdr.first)); });
+
 		st.cross = scheme != "data" && (origin == "null" || cors::origin_of(req.url) != origin);
 		st.credentials = req.credentials == "include";
 		bool cookies = st.credentials || (req.credentials == "same-origin" && !st.cross);
 		req.credentials = !cookies ? "omit" : st.credentials ? "include" : "same-origin";
 		req.origin = origin;
 		st.origin = origin == "file://" ? "null" : origin;
+
 		if(!st.cross)
 		{
 			if(req.method != "GET" && req.method != "HEAD" && scheme != "data") req.headers.emplace_back("Origin", st.origin);
 			return true;
 		}
+
 		if(st.mode == "same-origin")
 		{
 			error = "Request mode is \"same-origin\" but the URL's origin is not same as the request origin " + st.origin + ".";
 			h->console_message(console_error, "Fetch API cannot load " + req.url + ". " + error);
 			return false;
 		}
+
 		if(st.mode == "no-cors")
 		{
 			if(!cors::is_simple_method(req.method))
@@ -151,22 +172,29 @@ namespace yurba::html::js
 				h->console_message(console_error, "Fetch API cannot load " + req.url + ". " + error);
 				return false;
 			}
+
 			std::erase_if(req.headers, [](const std::pair<std::string, std::string>& hdr)
 			              { return !cors::is_safelisted_request_header(cors::lower(hdr.first), hdr.second); });
+
 			st.opaque = true;
 			return true;
 		}
+
 		std::vector<std::string> exempt = {"origin"};
 		if(st.initiator == "EventSource")
 		{
 			exempt.push_back("cache-control");
 			exempt.push_back("last-event-id");
 		}
+
 		st.unsafe = cors::unsafe_request_headers(req.headers, exempt);
 		req.headers.emplace_back("Origin", st.origin);
+
 		if(cors::is_simple_method(req.method) && st.unsafe.empty()) return true;
 		if(cors::preflight_cached(st.origin, req.url, st.credentials, req.method, st.unsafe)) return true;
+
 		st.preflight = true;
+
 		pf = fetch_request();
 		pf.url = req.url;
 		pf.method = "OPTIONS";
@@ -177,6 +205,7 @@ namespace yurba::html::js
 		pf.referrer = req.referrer;
 		pf.timeout_ms = req.timeout_ms;
 		pf.keepalive = req.keepalive;
+
 		return true;
 	}
 
@@ -187,6 +216,7 @@ namespace yurba::html::js
 			reason = "Response to preflight request doesn't pass access control check: " + error;
 		else if(cors::check_preflight(status, headers, st.origin, st.url, st.credentials, st.method, st.unsafe, reason))
 			return true;
+
 		cors_blocked(st, reason);
 		return false;
 	}
@@ -196,9 +226,11 @@ namespace yurba::html::js
 	{
 		head.type = "basic";
 		if(st.mode.empty() || st.mode == "script") return true;
+
 		std::string final_scheme = cors::scheme_of(head.final_url);
 		bool cross = st.cross || ((final_scheme == "http" || final_scheme == "https") && cors::origin_of(head.final_url) != page_origin());
 		if(!cross) return true;
+
 		if(st.redirect == "manual" && head.status >= 300 && head.status < 400)
 		{
 			head.headers.clear();
@@ -208,6 +240,7 @@ namespace yurba::html::js
 			st.opaque = true;
 			return true;
 		}
+
 		if(st.mode == "same-origin")
 		{
 			h->console_message(console_error,
@@ -216,6 +249,7 @@ namespace yurba::html::js
 			                       ".");
 			return false;
 		}
+
 		if(st.mode == "no-cors")
 		{
 			head.status = 0;
@@ -228,12 +262,14 @@ namespace yurba::html::js
 			st.opaque = true;
 			return true;
 		}
+
 		std::string reason;
 		if(!cors::check_response(head.headers, st.origin, st.credentials, reason))
 		{
 			cors_blocked(st, reason);
 			return false;
 		}
+
 		head.headers = cors::exposed_headers(head.headers, st.credentials);
 		head.type = "cors";
 		return true;
@@ -247,7 +283,9 @@ namespace yurba::html::js
 			std::lock_guard<std::mutex> guard(inbox->mutex);
 			events.swap(inbox->events);
 		}
+
 		if(events.empty()) return false;
+
 		context ctx = cx();
 		for(size_t i = 0; i < events.size(); i++)
 		{
@@ -258,7 +296,9 @@ namespace yurba::html::js
 				                     std::make_move_iterator(events.end()));
 				return true;
 			}
+
 			net_event& e = events[i];
+
 			if(e.kind == net_event::k_media)
 			{
 				media_event(e);
@@ -299,6 +339,7 @@ namespace yurba::html::js
 				rtc_event(e);
 				continue;
 			}
+
 			if(e.kind == net_event::k_speech)
 			{
 				context c = cx();
@@ -306,6 +347,7 @@ namespace yurba::html::js
 				hook("speech", 4, args);
 				continue;
 			}
+
 			if(e.kind == net_event::k_broadcast)
 			{
 				context c = cx();
@@ -313,6 +355,19 @@ namespace yurba::html::js
 				hook("broadcast", 2, args);
 				continue;
 			}
+
+			if(e.kind == net_event::k_lock)
+			{
+				// given back meanwhile
+				if(!locks.contains(e.lock)) continue;
+				if(e.code != (int) lock_store::outcome::granted) locks.erase(e.lock);
+
+				context c = cx();
+				value args[3] = {c.num((double) e.lock), c.int32(e.code), c.num((double) e.generation)};
+				hook("lock", 3, args);
+				continue;
+			}
+
 			if(e.kind == net_event::k_window)
 			{
 				context c = cx();
@@ -321,9 +376,12 @@ namespace yurba::html::js
 				hook("window", 4, args);
 				continue;
 			}
+
 			auto it = net_ops.find(e.op);
 			if(it == net_ops.end()) continue; // cancelled
+
 			cors_state* st = it->second.cors.get();
+
 			if(st && st->preflight)
 			{
 				if(e.kind == net_event::k_head)
@@ -333,7 +391,9 @@ namespace yurba::html::js
 					st->preflight_headers = std::move(e.response.headers);
 					continue;
 				}
+
 				if(e.kind == net_event::k_data) continue;
+
 				if(preflight_passed(*st, st->preflight_status, st->preflight_headers,
 				                    !e.data.empty()      ? e.data
 				                    : st->preflight_head ? ""
@@ -353,15 +413,19 @@ namespace yurba::html::js
 					e.data = "CORS preflight failed";
 				}
 			}
+
 			if(st && e.kind == net_event::k_head && !check_head(*st, e.response))
 			{
 				h->fetch_cancel(it->second.host_id);
 				e.kind = net_event::k_end;
 				e.data = "blocked by the same-origin policy";
 			}
+
 			if(st && st->opaque && e.kind == net_event::k_data) continue;
+
 			std::vector<value> args;
 			args.push_back(ctx.int32(e.op));
+
 			switch(e.kind)
 			{
 			case net_event::k_head:
@@ -412,8 +476,10 @@ namespace yurba::html::js
 				args.push_back(ctx.int32(e.code));
 				break;
 			}
+
 			hook("net", (int) args.size(), args.data());
 		}
+
 		return false;
 	}
 
@@ -423,19 +489,23 @@ namespace yurba::html::js
 		threw = false;
 		const context& ctx = in.cx;
 		const int argc = in.argc;
+
 		auto argv = [&](int i)
 		{
 			return in[i];
 		};
+
 		fetch_request req;
 		req.mode = "cors";
 		req.url = argc > 0 ? ctx.to_string(argv(0)) : "";
 		if(argc > 1 && argv(1).is_string()) req.method = ctx.to_string(argv(1));
+
 		if(argc > 2 && !argv(2).is_undefined() && !argv(2).is_null())
 		{
 			req.body = bytes_of(ctx, argv(2), &threw);
 			if(threw) return req;
 		}
+
 		if(argc > 3 && argv(3).is_array())
 		{
 			int64_t len = ctx.length(argv(3));
@@ -443,15 +513,20 @@ namespace yurba::html::js
 			{
 				value k = ctx.get_index(argv(3), (uint32_t) i);
 				value v = ctx.get_index(argv(3), (uint32_t) i + 1);
-				std::string name = ctx.to_string(k), text = ctx.to_string(v);
+
+				std::string name = ctx.to_string(k);
+				std::string text = ctx.to_string(v);
+
 				// CR/LF/NUL would let the script inject headers
 				static const char bad_name[] = {'\0', '\r', '\n', ':', '\t', ' '};
 				if(name.empty() || name.find_first_of(bad_name, 0, sizeof(bad_name)) != std::string::npos ||
 				   text.find_first_of(bad_name, 0, 3) != std::string::npos) // NUL, CR, LF
 					continue;
+
 				req.headers.emplace_back(std::move(name), std::move(text));
 			}
 		}
+
 		if(argc > 4 && argv(4).is_object())
 		{
 			auto str = [&](const char* name, std::string& out)
@@ -459,6 +534,7 @@ namespace yurba::html::js
 				value v = ctx.get(argv(4), name);
 				if(v.is_string()) out = ctx.to_string(v);
 			};
+
 			str("cache", req.cache);
 			str("redirect", req.redirect);
 			str("credentials", req.credentials);
@@ -466,13 +542,16 @@ namespace yurba::html::js
 			str("mode", req.mode);
 			str("initiator", req.initiator);
 			if(req.mode != "no-cors" && req.mode != "same-origin" && req.mode != "script") req.mode = "cors";
+
 			value t = ctx.get(argv(4), "timeout");
 			int32_t timeout = 0;
 			if(t.is_number()) ctx.to_int32(timeout, t);
 			req.timeout_ms = std::max(0, timeout);
+
 			value k = ctx.get(argv(4), "keepalive");
 			req.keepalive = ctx.to_bool(k);
 		}
+
 		return req;
 	}
 
@@ -482,6 +561,7 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(in.argc < 1) return value::boolean(true);
+
 		if(m->sandboxed(sb_scripts))
 		{
 			std::string kind = in.cx.to_string(in[0]);
@@ -494,14 +574,18 @@ namespace yurba::html::js
 				return value::boolean(false);
 			}
 		}
+
 		if(!m->csp) return value::boolean(true);
+
 		auto arg = [&](int i)
 		{
 			return in.argc > i && !in[i].is_undefined() && !in[i].is_null() ? in.cx.to_string(in[i]) : std::string();
 		};
+
 		std::string kind = arg(0);
 		std::string message;
 		bool ok = true;
+
 		if(kind == "script")
 			ok = m->csp->allows_script(arg(1), arg(2), arg(3), in.argc > 4 && in.cx.to_bool(in[4]), &message);
 		else if(kind == "attr")
@@ -514,6 +598,7 @@ namespace yurba::html::js
 			ok = m->csp->allows_url("worker-src", arg(1), false, "create a worker from", &message);
 		else if(kind == "wasm")
 			ok = m->csp->allows_wasm(&message);
+
 		if(!ok && !message.empty()) m->h->console_message(console_error, message);
 		return in.cx.boolean(ok);
 	}
@@ -521,11 +606,13 @@ namespace yurba::html::js
 	std::string engine::impl::read_initiator(const args& in)
 	{
 		std::string ret = "fetch";
+
 		if(in.argc > 4 && in[4].is_object())
 		{
 			value v = in.cx.get(in[4], "initiator");
 			if(v.is_string()) ret = in.cx.to_string(v);
 		}
+
 		return ret;
 	}
 
@@ -547,11 +634,14 @@ namespace yurba::html::js
 		bool threw = false;
 		fetch_request req = read_request(in, threw);
 		if(threw) return value::exception();
+
 		cors_state st;
 		fetch_request pf;
 		std::string error;
 		fetch_response resp;
+
 		st.initiator = read_initiator(in);
+
 		if(!m->prepare_request(req, st, pf, error))
 		{
 			resp.error = error;
@@ -561,6 +651,7 @@ namespace yurba::html::js
 			fetch_response r = m->fetch_blocking(pf);
 			if(!m->preflight_passed(st, r.status, r.headers, r.error.empty() ? "" : r.error)) resp.error = "CORS preflight failed";
 		}
+
 		if(resp.error.empty())
 		{
 			resp = m->fetch_blocking(req);
@@ -571,6 +662,7 @@ namespace yurba::html::js
 			}
 			if(st.opaque) resp.body.clear();
 		}
+
 		bool opaque = resp.type == "opaque";
 		value obj = in.cx.object();
 		in.cx.set(obj, "status", in.cx.int32(resp.status));
@@ -592,16 +684,21 @@ namespace yurba::html::js
 		bool threw = false;
 		fetch_request req = read_request(in, threw);
 		if(threw) return value::exception();
+
 		auto st = std::make_shared<cors_state>();
 		fetch_request pf;
 		std::string error;
+
 		st->initiator = read_initiator(in);
+
 		int op = m->next_net_op++;
+
 		if(!m->prepare_request(req, *st, pf, error))
 		{
 			// refused: fails in a later task, like a network error
 			m->net_ops[op] = {0, false, false, nullptr, st};
 			m->pending_fetches++;
+
 			net_event e;
 			e.op = op;
 			e.kind = net_event::k_end;
@@ -609,9 +706,11 @@ namespace yurba::html::js
 			m->inbox->push(std::move(e));
 			return in.cx.int32(op);
 		}
+
 		uint64_t id = 0;
 		if(st->preflight) st->main = req;
 		if(!m->h->fetch_start(id, st->preflight ? pf : req, std::make_shared<fetch_bridge>(m->inbox, op))) return in.cx.int32(0);
+
 		m->net_ops[op] = {id, false, req.keepalive, nullptr, st};
 		m->pending_fetches++;
 		return in.cx.int32(op);
@@ -622,6 +721,7 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		int32_t op = 0;
 		if(in.argc > 0) in.cx.to_int32(op, in[0]);
+
 		auto it = m->net_ops.find(op);
 		if(it != m->net_ops.end() && !it->second.websocket)
 		{
@@ -629,6 +729,7 @@ namespace yurba::html::js
 			m->net_ops.erase(it);
 			m->pending_fetches--;
 		}
+
 		return value();
 	}
 
@@ -636,6 +737,7 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		std::string url = in.argc > 0 ? in.cx.to_string(in[0]) : "";
+
 		std::vector<std::string> protocols;
 		if(in.argc > 1 && in[1].is_array())
 		{
@@ -646,6 +748,7 @@ namespace yurba::html::js
 				protocols.push_back(in.cx.to_string(v));
 			}
 		}
+
 		std::string error;
 		if(m->csp)
 		{
@@ -656,6 +759,7 @@ namespace yurba::html::js
 				return in.cx.int32(0);
 			}
 		}
+
 		if(cors::is_mixed_content(m->url, url))
 		{
 			m->h->console_message(console_error,
@@ -664,12 +768,14 @@ namespace yurba::html::js
 			                          "'. This request has been blocked; this endpoint must be available over WSS.");
 			return in.cx.int32(0);
 		}
+
 		int op = m->next_net_op++;
 		uint64_t id = 0;
 		if(!m->h->websocket_open(id, url, protocols, std::make_shared<websocket_bridge>(m->inbox, op)))
 		{
 			return in.cx.int32(0);
 		}
+
 		m->net_ops[op] = {id, true, false};
 		m->open_sockets++;
 		return in.cx.int32(op);
@@ -679,15 +785,21 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		int32_t op = 0;
+
 		if(in.argc < 2) return value();
+
 		in.cx.to_int32(op, in[0]);
+
 		auto it = m->net_ops.find(op);
 		if(it == m->net_ops.end() || !it->second.websocket) return value();
+
 		bool threw = false;
 		std::string data = bytes_of(in.cx, in[1], &threw);
 		if(threw) return value::exception();
+
 		it = m->net_ops.find(op);
 		if(it == m->net_ops.end() || !it->second.websocket) return value();
+
 		m->h->websocket_send(it->second.host_id, data, !in[1].is_string());
 		return value();
 	}
@@ -695,11 +807,14 @@ namespace yurba::html::js
 	value engine::impl::n_ws_close(const args& in)
 	{
 		impl* m = self(in.cx);
-		int32_t op = 0, code = 0;
+		int32_t op = 0;
+		int32_t code = 0;
 		if(in.argc > 0) in.cx.to_int32(op, in[0]);
 		if(in.argc > 1) in.cx.to_int32(code, in[1]);
+
 		auto it = m->net_ops.find(op);
 		if(it == m->net_ops.end() || !it->second.websocket) return value();
+
 		m->h->websocket_close(it->second.host_id, code, in.argc > 2 ? in.cx.to_string(in[2]) : "");
 		return value();
 	}
@@ -728,15 +843,19 @@ namespace yurba::html::js
 		std::string source = has_source ? in.cx.to_string(in[1]) : "";
 		std::string name = in.argc > 2 ? in.cx.to_string(in[2]) : "";
 		bool module = in.argc > 3 && in.cx.to_bool(in[3]);
+
 		std::shared_ptr<host> net = m->h->worker_host(url);
 		if(!net) return in.cx.int32(0);
+
 		auto link = std::make_shared<worker_link>();
 		int op = m->next_net_op++;
 		link->page = m->inbox;
 		link->op = op;
+
 		net_op entry;
 		entry.worker = link;
 		m->net_ops[op] = entry;
+
 		// default stack size: V8 derives its stack limit from it
 		try
 		{
@@ -747,6 +866,7 @@ namespace yurba::html::js
 			m->net_ops.erase(op);
 			return in.cx.int32(0);
 		}
+
 		return in.cx.int32(op);
 	}
 
@@ -756,10 +876,13 @@ namespace yurba::html::js
 		int32_t op = 0;
 		if(in.argc < 2) return value();
 		in.cx.to_int32(op, in[0]);
+
 		// before the lookup and outside the lock: getters run JS
 		std::string bytes = bytes_of(in.cx, in[1]);
+
 		auto it = m->net_ops.find(op);
 		if(it == m->net_ops.end() || !it->second.worker) return value();
+
 		worker_link& link = *it->second.worker;
 		{
 			std::lock_guard<std::mutex> guard(link.mutex);
@@ -775,8 +898,10 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		int32_t op = 0;
 		if(in.argc > 0) in.cx.to_int32(op, in[0]);
+
 		auto it = m->net_ops.find(op);
 		if(it == m->net_ops.end() || !it->second.worker) return value();
+
 		terminate_worker(*it->second.worker);
 		m->net_ops.erase(it);
 		return value();
@@ -786,9 +911,11 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->worker_self || in.argc < 1) return value();
+
 		net_event e;
 		e.kind = net_event::k_worker_message;
 		e.data = bytes_of(in.cx, in[0]);
+
 		m->worker_self->post_to_page(std::move(e));
 		return value();
 	}
@@ -797,11 +924,13 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->worker_self) return value();
+
 		net_event e;
 		e.kind = net_event::k_worker_error;
 		e.data = in.argc > 0 ? in.cx.to_string(in[0]) : "";
 		e.text = in.argc > 1 ? in.cx.to_string(in[1]) : m->url;
 		if(in.argc > 2) in.cx.to_int32(e.code, in[2]);
+
 		m->worker_self->post_to_page(std::move(e));
 		return value();
 	}
@@ -817,6 +946,7 @@ namespace yurba::html::js
 	{
 		std::string bytes;
 		if(!in.cx.serialize(in.argc > 0 ? in[0] : value(), bytes)) return value::exception();
+
 		return in.cx.array_buffer(bytes);
 	}
 
@@ -824,6 +954,7 @@ namespace yurba::html::js
 	{
 		std::string bytes = in.argc > 0 ? bytes_of(in.cx, in[0]) : std::string();
 		if(bytes.empty()) return value();
+
 		return in.cx.deserialize(bytes);
 	}
 } // namespace yurba::html::js

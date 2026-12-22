@@ -85,19 +85,21 @@ namespace yurba::html::js
 		console_debug
 	};
 
-	// Called on the engine's thread unless noted.
 	// A resource the page loaded, as performance.getEntriesByType("resource") tells of it.
 	struct resource_timing
 	{
 			std::string url;
 			// "script", "stylesheet", "image", "css-image" (an image a style asked for), "font"; empty for a request a
-			// script made; "navigation" for the document
-			// itself (its navigation timing entry)
+			// script made; "navigation" for the document itself (its navigation timing entry)
 			std::string kind;
 			double start_ago = 0; // ms from its start to the moment it is handed over
 			double duration = 0;  // ms
 			// ms each, -1 when not known
-			double dns = -1, connect = -1, tls = -1, wait = -1, receive = -1;
+			double dns = -1;
+			double connect = -1;
+			double tls = -1;
+			double wait = -1;
+			double receive = -1;
 			long long received = 0; // bytes on the wire
 			long long decoded = 0;  // bytes after Content-Encoding is undone (0: not counted, as received)
 			std::string encoding;   // its Content-Encoding ("br", "gzip"), empty for none
@@ -107,6 +109,7 @@ namespace yurba::html::js
 			bool timing_allowed = false;
 	};
 
+	// Called on the engine's thread unless noted.
 	class host
 	{
 		public:
@@ -173,6 +176,16 @@ namespace yurba::html::js
 
 			virtual void navigate(const std::string& url) = 0;
 
+			// location.replace(): the new document takes the history entry of this one, which Back then skips. Without an
+			// override it is a plain navigation, which adds an entry.
+			virtual void navigate_replace(const std::string& url) { navigate(url); }
+
+			// A page of another window or frame asked: initiator is its URL (the Referer, whether the request is same-site).
+			virtual void navigate_by(const std::string& url, const std::string& /*initiator*/, bool replace)
+			{
+				replace ? navigate_replace(url) : navigate(url);
+			}
+
 			// location.reload(): loads url again even when it has a fragment (navigate() to the shown URL with a fragment
 			// only scrolls)
 			virtual void reload(const std::string& url) { navigate(url); }
@@ -235,6 +248,10 @@ namespace yurba::html::js
 			// answer via engine::geolocation_result
 			virtual bool geolocation_request(uint64_t /*id*/, bool /*high_accuracy*/) { return false; }
 
+			// The style sheet this link last loaded came from another origin with a CORS answer that lets the page read it
+			// (a link with crossorigin, cors::check_response passed). Without that its rules are closed to scripts.
+			virtual bool stylesheet_shared(const html::element::ptr& /*link*/) { return false; }
+
 			// Web Authentication (navigator.credentials.create/get with publicKey): json is {"op", "options", "mediation",
 			// "activation"} with binary members as base64url (dom/22-webauthn.js); opaque: the document's origin is opaque
 			// (a sandboxed frame), which the host can't see. Answer via engine::webauthn_result; false = no authenticator
@@ -278,6 +295,10 @@ namespace yurba::html::js
 
 			// re-read engine::wheel_listeners
 			virtual void wheel_listeners_changed() {}
+
+			// Where the shown image of this URL came from after redirects, empty if it is not known (the engine then goes by
+			// url itself). An image from another origin makes a canvas it is drawn into unreadable.
+			virtual std::string image_final_url(const std::string& /*url*/) { return {}; }
 
 			// CSS px: monitor w, h, then work area w, h, left, top; false = use the viewport
 			virtual bool screen_info(double /*out*/[6]) { return false; }
@@ -375,6 +396,7 @@ namespace yurba::html::js
 					if(!ret.empty()) ret += "; ";
 					ret += c.first + "=" + c.second;
 				}
+
 				return ret;
 			}
 
@@ -383,11 +405,14 @@ namespace yurba::html::js
 				std::string pair = value.substr(0, value.find(';'));
 				size_t eq = pair.find('=');
 				std::string name = pair.substr(0, eq);
+
 				while(!name.empty() && name.back() == ' ')
 					name.pop_back();
 				while(!name.empty() && name.front() == ' ')
 					name.erase(0, 1);
+
 				if(name.empty()) return;
+
 				for(auto it = m_cookies.begin(); it != m_cookies.end(); ++it)
 				{
 					if(it->first == name)
@@ -396,13 +421,16 @@ namespace yurba::html::js
 						break;
 					}
 				}
+
 				// An expired cookie only deletes the existing one.
 				std::string lower = value;
 				for(auto& c : lower)
 					c = (char) tolower((unsigned char) c);
+
 				size_t max_age = lower.find("max-age=");
 				if(max_age != std::string::npos && atoi(lower.c_str() + max_age + 8) <= 0) return;
 				if(lower.contains("expires=") && lower.contains("expires=thu, 01 jan 1970")) return;
+
 				m_cookies.emplace_back(name, eq == std::string::npos ? "" : pair.substr(eq + 1));
 			}
 

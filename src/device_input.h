@@ -16,8 +16,12 @@ namespace yurba::html::js
 		{
 				uint32_t packet = 0;  // changes when the state does
 				uint16_t buttons = 0; // XINPUT_GAMEPAD_*, plus guide 0x0400 when XInputGetStateEx exists
-				uint8_t left_trigger = 0, right_trigger = 0;
-				int16_t thumb_lx = 0, thumb_ly = 0, thumb_rx = 0, thumb_ry = 0;
+				uint8_t left_trigger = 0;
+				uint8_t right_trigger = 0;
+				int16_t thumb_lx = 0;
+				int16_t thumb_ly = 0;
+				int16_t thumb_rx = 0;
+				int16_t thumb_ry = 0;
 		};
 
 		bool gamepad(int slot, gamepad_state& out);

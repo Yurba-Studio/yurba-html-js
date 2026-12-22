@@ -191,6 +191,7 @@ namespace yurba::html::js
 					api r;
 					HMODULE m = LoadLibraryExW(L"icu.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 					if(!m) return r;
+
 					bind(m, r.for_language_tag, "uloc_forLanguageTag");
 					bind(m, r.to_language_tag, "uloc_toLanguageTag");
 					bind(m, r.add_likely, "uloc_addLikelySubtags");
@@ -309,14 +310,17 @@ namespace yurba::html::js
 					bind(m, r.unum_close, "unum_close");
 					bind(m, r.unum_set_attribute, "unum_setAttribute");
 					bind(m, r.col_locale_by_type, "ucol_getLocaleByType");
+
 					if(r.get_version)
 					{
 						uint8_t v[4] = {};
 						r.get_version(v);
 						r.version = v[0];
 					}
+
 					// each feature checks its own functions
 					r.ok = r.for_language_tag && r.to_language_tag && r.enum_next && r.enum_close;
+
 					return r;
 				}();
 				return a;
@@ -343,16 +347,20 @@ namespace yurba::html::js
 				UChar buf[256];
 				UErrorCode e = 0;
 				int32_t n = call(buf, 256, &e);
+
 				if(e == 15 /* U_BUFFER_OVERFLOW_ERROR */ && n > 0)
 				{
 					std::wstring big(size_t(n) + 1, L'\0');
 					e = 0;
 					n = call(big.data(), n + 1, &e);
 					if(failed(e) || n <= 0) return false;
+
 					out = narrow(big.data(), n);
 					return true;
 				}
+
 				if(failed(e) || n <= 0) return false;
+
 				out = narrow(buf, std::min(n, 256));
 				return true;
 			}
@@ -363,7 +371,9 @@ namespace yurba::html::js
 				char buf[192];
 				UErrorCode e = 0;
 				int32_t n = call(buf, (int32_t) sizeof(buf), &e);
+
 				if(failed(e) || n <= 0 || n >= (int32_t) sizeof(buf)) return {};
+
 				return std::string(buf, n);
 			}
 
@@ -373,13 +383,17 @@ namespace yurba::html::js
 			{
 				const api& a = icu();
 				if(!a.ok || tag.empty()) return {};
+
 				thread_local std::unordered_map<std::string, std::string> known;
 				auto it = known.find(tag);
 				if(it != known.end()) return it->second;
+
 				std::string id =
 					chars([&](char* b, int32_t cap, UErrorCode* e) { return a.for_language_tag(tag.c_str(), b, cap, nullptr, e); });
+
 				if(known.size() >= 512) known.clear();
 				known.emplace(tag, id);
+
 				return id;
 			}
 
@@ -387,6 +401,7 @@ namespace yurba::html::js
 			{
 				const api& a = icu();
 				if(!a.ok) return {};
+
 				return chars([&](char* b, int32_t cap, UErrorCode* e) { return a.to_language_tag(id.c_str(), b, cap, 0, e); });
 			}
 
@@ -395,18 +410,22 @@ namespace yurba::html::js
 				const api& a = icu();
 				std::vector<std::string> out;
 				if(!en) return out;
+
 				UErrorCode e = 0;
 				int32_t len = 0;
 				while(const char* s = a.enum_next(en, &len, &e))
 				{
 					if(failed(e)) break;
+
 					std::string v(s, len);
 					if(unicode_key && a.to_unicode_type)
 					{
 						if(const char* t = a.to_unicode_type(unicode_key, v.c_str())) v = t;
 					}
+
 					out.push_back(std::move(v));
 				}
+
 				a.enum_close(en);
 				return out;
 			}
@@ -416,11 +435,13 @@ namespace yurba::html::js
 			{
 				const api& a = icu();
 				std::string mx = id;
+
 				if(likely && a.add_likely)
 				{
 					std::string r = chars([&](char* b, int32_t cap, UErrorCode* e) { return a.add_likely(id.c_str(), b, cap, e); });
 					if(!r.empty()) mx = r;
 				}
+
 				std::string base = mx.substr(0, mx.find('@'));
 				size_t p = 0;
 				std::vector<std::string> parts;
@@ -431,11 +452,13 @@ namespace yurba::html::js
 					parts.push_back(base.substr(p, q - p));
 					p = q + 1;
 				}
+
 				for(size_t i = 1; i < parts.size(); i++)
 				{
 					const std::string& s = parts[i];
 					if((s.size() == 2 && isalpha((unsigned char) s[0])) || (s.size() == 3 && isdigit((unsigned char) s[0]))) return s;
 				}
+
 				return {};
 			}
 		} // namespace
@@ -449,25 +472,33 @@ namespace yurba::html::js
 		{
 			const api& a = icu();
 			if(!a.ok) return false;
+
 			std::string loc = icu_id(locale);
+
 			if(type == 5)
 			{
 				if(!a.dtpg_open || !a.dtpg_close || !a.dtpg_field_name) return false;
+
 				UErrorCode e = 0;
 				auto* dtpg = a.dtpg_open(loc.c_str(), &e);
 				if(!dtpg || failed(e)) return false;
+
 				int field = atoi(code.c_str());
 				bool ok =
 					uchars([&](UChar* b, int32_t cap, UErrorCode* err) { return a.dtpg_field_name(dtpg, field, style, b, cap, err); }, out);
+
 				a.dtpg_close(dtpg);
 				return ok;
 			}
 			if(!a.ldn_open || !a.ldn_close) return false;
+
 			// no substitution, so the scripts pick the fallback
 			const int contexts[] = {dialect ? 1 : 0, style == 0 ? 512 : 513, 769};
+
 			UErrorCode e = 0;
 			auto* ldn = a.ldn_open(loc.c_str(), contexts, 3, &e);
 			if(!ldn || failed(e)) return false;
+
 			bool ok = false;
 			switch(type)
 			{
@@ -506,6 +537,7 @@ namespace yurba::html::js
 				}
 				break;
 			}
+
 			a.ldn_close(ldn);
 			return ok;
 		}
@@ -514,10 +546,13 @@ namespace yurba::html::js
 		{
 			const api& a = icu();
 			if(!a.ok || !a.add_likely || !a.minimize) return {};
+
 			std::string id = tag == "und" ? std::string("und") : icu_id(tag);
 			if(id.empty()) return {};
+
 			std::string r = chars([&](char* b, int32_t cap, UErrorCode* e)
 			                      { return op == 0 ? a.add_likely(id.c_str(), b, cap, e) : a.minimize(id.c_str(), b, cap, e); });
+
 			return r.empty() ? std::string() : bcp47(r);
 		}
 
@@ -526,8 +561,10 @@ namespace yurba::html::js
 			const api& a = icu();
 			std::vector<std::string> out;
 			if(!a.ok) return out;
+
 			std::string loc = icu_id(tag);
 			UErrorCode e = 0;
+
 			switch(what)
 			{
 			case 0:
@@ -542,6 +579,7 @@ namespace yurba::html::js
 				{
 					out = drain(a.col_keywords("collation", loc.c_str(), 1, &e), "co");
 				}
+
 				// "standard" and "search" aren't valid Intl collations
 				std::erase_if(out, [](const std::string& s) { return s == "standard" || s == "search"; });
 				std::sort(out.begin(), out.end());
@@ -556,6 +594,7 @@ namespace yurba::html::js
 						static const char* names[] = {"h11", "h12", "h23", "h24"};
 						if(!failed(e) && hc >= 0 && hc < 4) out.push_back(names[hc]);
 					}
+
 					if(dtpg) a.dtpg_close(dtpg);
 				}
 				break;
@@ -572,6 +611,7 @@ namespace yurba::html::js
 					{
 						if(const char* n = a.numsys_name(ns)) out.push_back(n);
 					}
+
 					if(ns) a.numsys_close(ns);
 				}
 				break;
@@ -580,6 +620,7 @@ namespace yurba::html::js
 				{
 					std::string region = tag.empty() ? std::string() : region_of(loc, false);
 					if(!tag.empty() && region.empty()) break;
+
 					// canonical location zones (UCAL_ZONE_TYPE_CANONICAL_LOCATION) in the region
 					out = drain(a.cal_zones(2, region.empty() ? nullptr : region.c_str(), nullptr, &e), nullptr);
 					std::sort(out.begin(), out.end());
@@ -591,6 +632,7 @@ namespace yurba::html::js
 				std::sort(out.begin(), out.end());
 				break;
 			}
+
 			return out;
 		}
 
@@ -598,9 +640,11 @@ namespace yurba::html::js
 		{
 			const api& a = icu();
 			if(!a.ok || !a.cal_open || !a.cal_close || !a.cal_attribute || !a.cal_day_type) return false;
+
 			std::string id = icu_id(tag);
 			std::string region = region_of(id, true);
 			std::string loc = region.empty() ? id : "und_" + region;
+
 			UErrorCode e = 0;
 			auto* cal = a.cal_open(L"UTC", 3, loc.c_str(), 1 /* UCAL_GREGORIAN */, &e);
 			if(!cal || failed(e))
@@ -608,19 +652,23 @@ namespace yurba::html::js
 				if(cal) a.cal_close(cal);
 				return false;
 			}
+
 			// ICU: 1 Sunday .. 7 Saturday; Intl: 1 Monday .. 7 Sunday
 			auto to_intl = [](int d)
 			{
 				return d == 1 ? 7 : d - 1;
 			};
+
 			first_day = to_intl(a.cal_attribute(cal, 1 /* UCAL_FIRST_DAY_OF_WEEK */));
 			minimal_days = a.cal_attribute(cal, 2 /* UCAL_MINIMAL_DAYS_IN_FIRST_WEEK */);
+
 			weekend.clear();
 			for(int d = 1; d <= 7; d++)
 			{
 				int type = a.cal_day_type(cal, d, &e);
 				if(!failed(e) && type != 0 /* UCAL_WEEKDAY */) weekend.push_back(to_intl(d));
 			}
+
 			std::sort(weekend.begin(), weekend.end());
 			a.cal_close(cal);
 			return true;
@@ -630,12 +678,15 @@ namespace yurba::html::js
 		{
 			const api& a = icu();
 			if(!a.ok || !a.is_rtl) return false;
+
 			std::string id = icu_id(tag);
+
 			if(a.add_likely)
 			{
 				std::string mx = chars([&](char* b, int32_t cap, UErrorCode* e) { return a.add_likely(id.c_str(), b, cap, e); });
 				if(!mx.empty()) id = mx;
 			}
+
 			return a.is_rtl(id.c_str()) != 0;
 		}
 
@@ -645,6 +696,7 @@ namespace yurba::html::js
 			out.clear();
 			if(!a.ok || !a.brk_open || !a.brk_close || !a.brk_first || !a.brk_next || !a.brk_status) return false;
 			if(text.size() > 0x7FFFFFFF) return false;
+
 			std::string loc = icu_id(locale);
 			UErrorCode e = 0;
 			auto* bi = a.brk_open(type, loc.c_str(), reinterpret_cast<const UChar*>(text.data()), (int32_t) text.size(), &e);
@@ -653,11 +705,13 @@ namespace yurba::html::js
 				if(bi) a.brk_close(bi);
 				return false;
 			}
+
 			for(int32_t p = a.brk_first(bi); p != -1; p = a.brk_next(bi))
 			{
 				out.push_back(p);
 				out.push_back(a.brk_status(bi));
 			}
+
 			a.brk_close(bi);
 			return true;
 		}
@@ -667,8 +721,10 @@ namespace yurba::html::js
 			const api& a = icu();
 			if(!a.ok || !a.numf_open || !a.numf_close || !a.numf_result || !a.numf_close_result || !a.numf_double || !a.numf_string)
 				return false;
+
 			std::string loc = icu_id(locale);
 			std::wstring sk = wide(skeleton);
+
 			UErrorCode e = 0;
 			auto* nf = a.numf_open(sk.c_str(), (int32_t) sk.size(), loc.c_str(), &e);
 			if(!nf || failed(e))
@@ -676,6 +732,7 @@ namespace yurba::html::js
 				if(nf) a.numf_close(nf);
 				return false;
 			}
+
 			auto* res = a.numf_result(&e);
 			bool ok = false;
 			if(res && !failed(e))
@@ -683,6 +740,7 @@ namespace yurba::html::js
 				a.numf_double(nf, value, res, &e);
 				if(!failed(e)) ok = uchars([&](UChar* b, int32_t cap, UErrorCode* err) { return a.numf_string(res, b, cap, err); }, out);
 			}
+
 			if(res) a.numf_close_result(res);
 			a.numf_close(nf);
 			return ok;
@@ -692,6 +750,7 @@ namespace yurba::html::js
 		{
 			const api& a = icu();
 			if(!a.ok || !a.list_open || !a.list_close || !a.list_format) return false;
+
 			std::string loc = icu_id(locale);
 			UErrorCode e = 0;
 			auto* lf = a.list_open(loc.c_str(), type, width, &e);
@@ -700,9 +759,11 @@ namespace yurba::html::js
 				if(lf) a.list_close(lf);
 				return false;
 			}
+
 			std::vector<std::wstring> strings;
 			std::vector<const UChar*> ptrs;
 			std::vector<int32_t> lens;
+
 			for(const auto& s : items)
 				strings.push_back(wide(s));
 			for(const auto& s : strings)
@@ -710,10 +771,12 @@ namespace yurba::html::js
 				ptrs.push_back(s.c_str());
 				lens.push_back((int32_t) s.size());
 			}
+
 			bool ok = items.empty()
 			              ? (out.clear(), true)
 			              : uchars([&](UChar* b, int32_t cap, UErrorCode* err)
 			                       { return a.list_format(lf, ptrs.data(), lens.data(), (int32_t) ptrs.size(), b, cap, err); }, out);
+
 			a.list_close(lf);
 			return ok;
 		}
@@ -722,23 +785,30 @@ namespace yurba::html::js
 		{
 			const api& a = icu();
 			if(!a.ok || !a.count_available || !a.get_available) return false;
+
 			static const std::vector<std::string> languages = [&]
 			{
 				std::vector<std::string> l;
 				int32_t n = a.count_available();
+
 				for(int32_t i = 0; i < n; i++)
 				{
 					const char* id = a.get_available(i);
 					if(!id) continue;
+
 					std::string s(id);
 					l.push_back(s.substr(0, s.find('_')));
 				}
+
 				std::sort(l.begin(), l.end());
 				l.erase(std::unique(l.begin(), l.end()), l.end());
+
 				return l;
 			}();
+
 			std::string id = icu_id(tag);
 			std::string lang = id.substr(0, id.find_first_of("_@"));
+
 			return !lang.empty() && std::binary_search(languages.begin(), languages.end(), lang);
 		}
 
@@ -772,7 +842,9 @@ namespace yurba::html::js
 					{
 						auto it = keys.find(key);
 						if(it != keys.end()) return it->second;
+
 						if(items.size() >= limit) return -1;
+
 						void* h = make();
 						int id = -1;
 						if(h)
@@ -780,6 +852,7 @@ namespace yurba::html::js
 							id = (int) items.size();
 							items.push_back(h);
 						}
+
 						if(h || keys.size() < limit * 2) keys.emplace(key, id);
 						return id;
 					}
@@ -801,23 +874,33 @@ namespace yurba::html::js
 			{
 				const api& a = icu();
 				if(failed(e) || !fv || !a.fv_string) return false;
+
 				int32_t len = 0;
 				const UChar* s = a.fv_string(fv, &len, &e);
 				if(failed(e) || !s || len < 0) return false;
+
 				out.assign(reinterpret_cast<const char16_t*>(s), size_t(len));
 				if(!fields) return true;
+
 				fields->clear();
 				if(!a.cfpos_open || !a.cfpos_close || !a.fv_next || !a.cfpos_category || !a.cfpos_field || !a.cfpos_indexes) return true;
+
 				auto* pos = a.cfpos_open(&e);
 				if(!pos || failed(e)) return true;
+
 				while(a.fv_next(fv, pos, &e) && !failed(e))
 				{
-					int32_t b = 0, l = 0;
-					int32_t cat = a.cfpos_category(pos, &e), f = a.cfpos_field(pos, &e);
+					int32_t b = 0;
+					int32_t l = 0;
+					int32_t cat = a.cfpos_category(pos, &e);
+					int32_t f = a.cfpos_field(pos, &e);
+
 					a.cfpos_indexes(pos, &b, &l, &e);
 					if(failed(e)) break;
+
 					fields->insert(fields->end(), {cat, f, b, l});
 				}
+
 				a.cfpos_close(pos);
 				return true;
 			}
@@ -857,6 +940,7 @@ namespace yurba::html::js
 						nr.r = nullptr;
 					}
 				}
+
 				return nr.r;
 			}
 
@@ -865,13 +949,16 @@ namespace yurba::html::js
 				const api& a = icu();
 				void* nf = number_formatters().at(handle);
 				if(!nf) return nullptr;
+
 				UFormattedNumber* res = number_result_of_thread();
 				if(!res) return nullptr;
+
 				UErrorCode e = 0;
 				if(!decimal.empty() && a.numf_decimal)
 					a.numf_decimal(nf, decimal.data(), (int32_t) decimal.size(), res, &e);
 				else
 					a.numf_double(nf, value, res, &e);
+
 				return failed(e) ? nullptr : res;
 			}
 		} // namespace
@@ -880,9 +967,11 @@ namespace yurba::html::js
 		{
 			const api& a = icu();
 			if(!a.ok) return -1;
+
 			if(range)
 			{
 				if(!a.numrf_open || !a.numrf_close || !a.numrf_result || !a.numrf_double || !a.numrf_as_value) return -1;
+
 				return range_formatters().get(key_of(locale, skeleton),
 				                              [&]() -> void*
 				                              {
@@ -895,10 +984,13 @@ namespace yurba::html::js
 													  a.numrf_close(f);
 													  f = nullptr;
 												  }
+
 												  return f;
 											  });
 			}
+
 			if(!a.numf_open || !a.numf_close || !a.numf_result || !a.numf_close_result || !a.numf_double || !a.numf_as_value) return -1;
+
 			return number_formatters().get(key_of(locale, skeleton),
 			                               [&]() -> void*
 			                               {
@@ -909,6 +1001,7 @@ namespace yurba::html::js
 												   a.numf_close(f);
 												   f = nullptr;
 											   }
+
 											   return f;
 										   });
 		}
@@ -917,6 +1010,7 @@ namespace yurba::html::js
 		{
 			UFormattedNumber* res = format_into(handle, value, decimal);
 			if(!res) return false;
+
 			UErrorCode e = 0;
 			auto* fv = icu().numf_as_value(res, &e);
 			return value_of(fv, e, out, fields);
@@ -943,6 +1037,7 @@ namespace yurba::html::js
 			UErrorCode e = 0;
 			if(!rr.r) rr.r = i.numrf_result(&e);
 			if(!rr.r || failed(e)) return false;
+
 			if(!da.empty() && !db.empty() && i.numrf_decimal)
 			{
 				i.numrf_decimal(nf, da.data(), (int32_t) da.size(), db.data(), (int32_t) db.size(), rr.r, &e);
@@ -951,7 +1046,9 @@ namespace yurba::html::js
 			{
 				i.numrf_double(nf, a, b, rr.r, &e);
 			}
+
 			if(failed(e)) return false;
+
 			auto* fv = i.numrf_as_value(rr.r, &e);
 			return value_of(fv, e, out, fields);
 		}
@@ -961,10 +1058,14 @@ namespace yurba::html::js
 		{
 			const api& a = icu();
 			if(!a.ok || !a.plr_open || !a.plr_close || !a.plr_select_formatted) return false;
+
 			thread_local table rules(reinterpret_cast<void(__cdecl*)(void*)>(a.plr_close), 1024);
+
 			// the last rules again without building the key (a page selects in a loop)
 			thread_local std::string last_locale;
-			thread_local int last_type = -1, last_id = -1;
+			thread_local int last_type = -1;
+			thread_local int last_id = -1;
+
 			int id = last_id >= 0 && type == last_type && locale == last_locale
 			             ? last_id
 			             : rules.get(key_of(locale, u"", type),
@@ -977,22 +1078,28 @@ namespace yurba::html::js
 											 a.plr_close(r);
 											 r = nullptr;
 										 }
+
 										 return r;
 									 });
+
 			void* r = rules.at(id);
 			if(!r) return false;
+
 			if(id != last_id)
 			{
 				last_locale = locale;
 				last_type = type;
 				last_id = id;
 			}
+
 			// -2: an integer whose formatted form is itself (no fraction or significant digits forced, no compact
 			// notation), so the plural operands are the number's own
 			if(number_handle == -2 && a.plr_select)
 				return uchars([&](UChar* b, int32_t cap, UErrorCode* err) { return a.plr_select(r, value, b, cap, err); }, out);
+
 			UFormattedNumber* res = format_into(number_handle, value, decimal);
 			if(!res) return false;
+
 			return uchars([&](UChar* b, int32_t cap, UErrorCode* err) { return a.plr_select_formatted(r, res, b, cap, err); }, out);
 		}
 
@@ -1000,6 +1107,7 @@ namespace yurba::html::js
 		{
 			const api& a = icu();
 			if(!a.ok || !a.plr_open || !a.plr_close || !a.plr_keywords) return {};
+
 			UErrorCode e = 0;
 			auto* r = a.plr_open(icu_id(locale).c_str(), type, &e);
 			if(!r || failed(e))
@@ -1007,6 +1115,7 @@ namespace yurba::html::js
 				if(r) a.plr_close(r);
 				return {};
 			}
+
 			std::vector<std::string> out = drain(a.plr_keywords(r, &e), nullptr);
 			a.plr_close(r);
 			return out;
@@ -1016,6 +1125,7 @@ namespace yurba::html::js
 		{
 			const api& a = icu();
 			if(!a.ok || !a.curr_digits || code.size() != 3) return -1;
+
 			UChar c[4] = {UChar(code[0]), UChar(code[1]), UChar(code[2]), 0};
 			UErrorCode e = 0;
 			int32_t d = a.curr_digits(c, &e);
@@ -1038,6 +1148,7 @@ namespace yurba::html::js
 										  a.dtpg_close(g);
 										  g = nullptr;
 									  }
+
 									  return g;
 								  }));
 			}
@@ -1048,16 +1159,20 @@ namespace yurba::html::js
 				UChar buf[256];
 				UErrorCode e = 0;
 				int32_t n = call(buf, 256, &e);
+
 				if(e == 15 /* U_BUFFER_OVERFLOW_ERROR */ && n > 0)
 				{
 					std::u16string big(size_t(n) + 1, u'\0');
 					e = 0;
 					n = call(reinterpret_cast<UChar*>(big.data()), n + 1, &e);
 					if(failed(e) || n <= 0) return {};
+
 					big.resize(size_t(n));
 					return big;
 				}
+
 				if(failed(e) || n <= 0) return {};
+
 				return std::u16string(reinterpret_cast<const char16_t*>(buf), size_t(std::min(n, 256)));
 			}
 		} // namespace
@@ -1066,8 +1181,10 @@ namespace yurba::html::js
 		{
 			const api& a = icu();
 			if(!a.ok || !a.dtpg_open || !a.dtpg_close || !a.dtpg_best) return {};
+
 			auto* g = generator(locale);
 			if(!g) return {};
+
 			// UDATPG_MATCH_HOUR_FIELD_LENGTH: "jj" stays a two-digit hour
 			return u16chars([&](UChar* b, int32_t cap, UErrorCode* e)
 			                { return a.dtpg_best(g, uc(skeleton), (int32_t) skeleton.size(), 1 << 11, b, cap, e); });
@@ -1077,6 +1194,7 @@ namespace yurba::html::js
 		{
 			const api& a = icu();
 			if(!a.ok || !a.dat_open || !a.dat_close || !a.dat_to_pattern) return {};
+
 			UErrorCode e = 0;
 			auto* f = a.dat_open(time_style, date_style, icu_id(locale).c_str(), L"UTC", 3, nullptr, -1, &e);
 			if(!f || failed(e))
@@ -1084,6 +1202,7 @@ namespace yurba::html::js
 				if(f) a.dat_close(f);
 				return {};
 			}
+
 			std::u16string p = u16chars([&](UChar* b, int32_t cap, UErrorCode* err) { return a.dat_to_pattern(f, 0, b, cap, err); });
 			a.dat_close(f);
 			return p;
@@ -1093,6 +1212,7 @@ namespace yurba::html::js
 		{
 			const api& a = icu();
 			if(!a.ok || !a.dtpg_skeleton) return {};
+
 			return u16chars([&](UChar* b, int32_t cap, UErrorCode* e)
 			                { return a.dtpg_skeleton(nullptr, uc(pattern), (int32_t) pattern.size(), b, cap, e); });
 		}
@@ -1122,7 +1242,8 @@ namespace yurba::html::js
 					std::vector<item> items;
 					std::vector<std::vector<std::u16string>> symbols; // by UDateFormatSymbolType
 					UCalendar* cal = nullptr;
-					double lo = 1, hi = 0; // the offset holds in [lo, hi)
+					double lo = 1; // the offset holds in [lo, hi)
+					double hi = 0;
 					double offset = 0;
 
 					~fast_date()
@@ -1231,9 +1352,11 @@ namespace yurba::html::js
 					if(!lit.empty()) items.push_back({0, 0, std::move(lit)});
 					lit.clear();
 				};
+
 				for(size_t i = 0; i < p.size();)
 				{
 					char16_t c = p[i];
+
 					if(c == u'\'')
 					{
 						if(i + 1 < p.size() && p[i + 1] == u'\'')
@@ -1242,15 +1365,18 @@ namespace yurba::html::js
 							i += 2;
 							continue;
 						}
+
 						size_t j = i + 1;
 						for(;; j++)
 						{
 							if(j >= p.size()) return false;
+
 							if(p[j] != u'\'')
 							{
 								lit += p[j];
 								continue;
 							}
+
 							if(j + 1 < p.size() && p[j + 1] == u'\'')
 							{
 								lit += u'\'';
@@ -1259,23 +1385,28 @@ namespace yurba::html::js
 							}
 							break;
 						}
+
 						i = j + 1;
 						continue;
 					}
+
 					if((c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z'))
 					{
 						int n = 1;
 						while(i + n < p.size() && p[i + n] == c)
 							n++;
 						if(!supported(c, n)) return false;
+
 						flush();
 						items.push_back({c, n, {}});
 						i += size_t(n);
 						continue;
 					}
+
 					lit += c;
 					i++;
 				}
+
 				flush();
 				return true;
 			}
@@ -1289,6 +1420,7 @@ namespace yurba::html::js
 					buf[len++] = char16_t(u'0' + v % 10);
 					v /= 10;
 				} while(v > 0);
+
 				for(int k = len; k < width; k++)
 					out += u'0';
 				while(len > 0)
@@ -1298,45 +1430,69 @@ namespace yurba::html::js
 			bool fast_offset(fast_date& fd, double ms)
 			{
 				if(ms >= fd.lo && ms < fd.hi) return true;
+
 				const api& a = icu();
 				UErrorCode e = 0;
 				a.cal_set_millis(fd.cal, ms, &e);
-				int32_t zone = a.cal_get(fd.cal, 15 /* UCAL_ZONE_OFFSET */, &e), dst = a.cal_get(fd.cal, 16 /* UCAL_DST_OFFSET */, &e);
+				int32_t zone = a.cal_get(fd.cal, 15 /* UCAL_ZONE_OFFSET */, &e);
+				int32_t dst = a.cal_get(fd.cal, 16 /* UCAL_DST_OFFSET */, &e);
+
 				if(failed(e)) return false;
 				fd.offset = double(zone) + double(dst);
+
 				// the offset holds from the last transition at or before ms up to the next one
-				double prev = 0, next = 0;
-				UErrorCode pe = 0, ne = 0;
+				double prev = 0;
+				double next = 0;
+				UErrorCode pe = 0;
+				UErrorCode ne = 0;
+
 				bool has_prev = a.cal_transition(fd.cal, 3 /* UCAL_TZ_TRANSITION_PREVIOUS_INCLUSIVE */, &prev, &pe) && !failed(pe);
 				bool has_next = a.cal_transition(fd.cal, 0 /* UCAL_TZ_TRANSITION_NEXT */, &next, &ne) && !failed(ne);
+
 				fd.lo = has_prev && prev <= ms ? prev : has_prev ? ms : -INFINITY;
 				fd.hi = has_next && next > ms ? next : has_next ? ms : INFINITY;
+
 				if(!(ms >= fd.lo && ms < fd.hi))
 				{
 					// an odd answer: this instant only
 					fd.lo = ms;
 					fd.hi = std::nextafter(ms, INFINITY);
 				}
+
 				return true;
 			}
 
 			bool fast_format(fast_date& fd, double ms, std::u16string& out, parts* fields)
 			{
 				if(!fast_offset(fd, ms)) return false;
+
 				const int64_t local = (int64_t) std::floor(ms + fd.offset);
 				int64_t days = local >= 0 ? local / 86400000 : -((-local + 86399999) / 86400000);
 				int64_t in = local - days * 86400000;
+
 				// proleptic Gregorian from days since 1970-01-01 (H. Hinnant's civil_from_days)
-				int64_t z = days + 719468, era4 = (z >= 0 ? z : z - 146096) / 146097, doe = z - era4 * 146097;
-				int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365, doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-				int64_t mp = (5 * doy + 2) / 153, day = doy - (153 * mp + 2) / 5 + 1, month = mp < 10 ? mp + 3 : mp - 9;
+				int64_t z = days + 719468;
+				int64_t era4 = (z >= 0 ? z : z - 146096) / 146097;
+				int64_t doe = z - era4 * 146097;
+				int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+				int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+				int64_t mp = (5 * doy + 2) / 153;
+				int64_t day = doy - (153 * mp + 2) / 5 + 1;
+				int64_t month = mp < 10 ? mp + 3 : mp - 9;
 				int64_t year = yoe + era4 * 400 + (month <= 2 ? 1 : 0);
+
 				int wd = int(((days % 7) + 11) % 7); // 0 Sunday
-				int64_t hour = in / 3600000, minute = in / 60000 % 60, second = in / 1000 % 60, milli = in % 1000;
+				int64_t hour = in / 3600000;
+				int64_t minute = in / 60000 % 60;
+				int64_t second = in / 1000 % 60;
+				int64_t milli = in % 1000;
+
 				const bool ad = year > 0;
 				const int64_t yoe_era = ad ? year : 1 - year;
+
 				out.clear();
 				if(fields) fields->clear();
+
 				for(const fast_date::item& it : fd.items)
 				{
 					if(!it.ch)
@@ -1344,8 +1500,10 @@ namespace yurba::html::js
 						out += it.text;
 						continue;
 					}
+
 					const int32_t begin = (int32_t) out.size();
 					const int type = symbol_type(it.ch, it.n);
+
 					if(type >= 0 && (it.ch != u'M' || it.n >= 3) && (it.ch != u'L' || it.n >= 3))
 					{
 						size_t index = it.ch == u'G'                      ? (ad ? 1 : 0)
@@ -1354,6 +1512,7 @@ namespace yurba::html::js
 						                                                  : size_t(month - 1);
 						const auto& list = fd.symbols[size_t(type)];
 						if(index >= list.size()) return false;
+
 						out += list[index];
 					}
 					else
@@ -1397,6 +1556,7 @@ namespace yurba::html::js
 							int64_t v = milli;
 							for(int k = shown; k < 3; k++)
 								v /= 10;
+
 							put_number(out, v, shown);
 							for(int k = 3; k < it.n; k++)
 								out += u'0';
@@ -1406,8 +1566,10 @@ namespace yurba::html::js
 							return false;
 						}
 					}
+
 					if(fields) fields->insert(fields->end(), {1, field_of(it.ch), begin, (int32_t) out.size()});
 				}
+
 				return true;
 			}
 
@@ -1415,9 +1577,12 @@ namespace yurba::html::js
 			double utc_ms(int64_t y, int64_t m, int64_t d, int64_t h, int64_t mi, int64_t s, int64_t ms)
 			{
 				y -= m <= 2 ? 1 : 0;
-				int64_t era = (y >= 0 ? y : y - 399) / 400, yoe = y - era * 400;
-				int64_t doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+				int64_t era = (y >= 0 ? y : y - 399) / 400;
+				int64_t yoe = y - era * 400;
+				int64_t doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+				int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
 				int64_t days = era * 146097 + doe - 719468;
+
 				return double(((days * 24 + h) * 60 + mi) * 60 + s) * 1000.0 + double(ms);
 			}
 
@@ -1427,20 +1592,27 @@ namespace yurba::html::js
 				if(!a.cal_set_millis || !a.cal_get || !a.cal_transition || !a.cal_type || !a.dat_symbols || !a.dat_get_calendar ||
 				   !a.cal_clone)
 					return nullptr;
+
 				auto fd = std::make_unique<fast_date>();
 				if(!compile_pattern(pattern, fd->items)) return nullptr;
+
 				const UCalendar* c = a.dat_get_calendar(f);
 				UErrorCode e = 0;
 				const char* t = c ? a.cal_type(c, &e) : nullptr;
 				if(!t || failed(e) || std::strcmp(t, "gregorian") != 0) return nullptr;
+
 				fd->cal = a.cal_clone(c, &e);
 				if(!fd->cal || failed(e)) return nullptr;
+
 				fd->symbols.resize(22);
+
 				for(const fast_date::item& it : fd->items)
 				{
 					int type = it.ch ? symbol_type(it.ch, it.n) : -1;
 					if(type < 0 || !fd->symbols[size_t(type)].empty()) continue;
+
 					int count = type == 5 || type == 0 || type == 7 ? 2 : (type == 3 || type == 4 || type == 9 || type >= 13) ? 8 : 12;
+
 					for(int i = 0; i < count; i++)
 					{
 						std::u16string name =
@@ -1448,6 +1620,7 @@ namespace yurba::html::js
 						fd->symbols[size_t(type)].push_back(std::move(name));
 					}
 				}
+
 				// probes: every month, seven days in a row (each weekday, hours 0, 12, 23), years needing padding, BC
 				std::vector<double> probes;
 				for(int m = 1; m <= 12; m++)
@@ -1457,31 +1630,47 @@ namespace yurba::html::js
 				probes.push_back(utc_ms(5, 3, 1, 9, 5, 5, 50));
 				probes.push_back(utc_ms(-43, 3, 15, 11, 30, 0, 0));
 				probes.push_back(utc_ms(1999, 12, 31, 23, 59, 59, 999));
-				std::u16string mine, theirs;
-				parts my_fields, their_fields;
+
+				std::u16string mine;
+				std::u16string theirs;
+				parts my_fields;
+				parts their_fields;
+
 				for(double ms : probes)
 				{
 					if(!fast_format(*fd, ms, mine, &my_fields)) return nullptr;
+
 					UErrorCode pe = 0;
 					auto* fpi = a.fpi_open(&pe);
 					if(!fpi || failed(pe)) return nullptr;
+
 					theirs = u16chars([&](UChar* b, int32_t cap, UErrorCode* err) { return a.dat_format_fields(f, ms, b, cap, fpi, err); });
 					their_fields.clear();
-					int32_t b = 0, l = 0, field;
+
+					int32_t b = 0;
+					int32_t l = 0;
+					int32_t field;
 					while((field = a.fpi_next(fpi, &b, &l)) >= 0)
 						their_fields.insert(their_fields.end(), {1, field, b, l});
 					a.fpi_close(fpi);
+
 					if(mine != theirs) return nullptr;
+
 					// ICU lists fields in its own order: compare as sets of (field, begin, end)
-					std::vector<std::array<int32_t, 3>> x, y;
+					std::vector<std::array<int32_t, 3>> x;
+					std::vector<std::array<int32_t, 3>> y;
+
 					for(size_t i = 0; i + 3 < my_fields.size(); i += 4)
 						x.push_back({my_fields[i + 1], my_fields[i + 2], my_fields[i + 3]});
 					for(size_t i = 0; i + 3 < their_fields.size(); i += 4)
 						y.push_back({their_fields[i + 1], their_fields[i + 2], their_fields[i + 3]});
+
 					std::sort(x.begin(), x.end());
 					std::sort(y.begin(), y.end());
+
 					if(x != y) return nullptr;
 				}
+
 				return fd;
 			}
 
@@ -1511,9 +1700,11 @@ namespace yurba::html::js
 		{
 			const api& a = icu();
 			if(!a.ok || !a.dat_open || !a.dat_close || !a.dat_format_fields || !a.fpi_open || !a.fpi_close || !a.fpi_next) return -1;
+
 			std::u16string k = pattern;
 			k += u'\x1f';
 			k += zone;
+
 			int id = date_formatters().get(key_of(locale, k),
 			                               [&]() -> void*
 			                               {
@@ -1526,6 +1717,7 @@ namespace yurba::html::js
 												   if(f) a.dat_close(f);
 												   return nullptr;
 											   }
+
 											   // ECMAScript dates are proleptic Gregorian: no Julian switch
 											   if(a.dat_get_calendar && a.cal_clone && a.cal_set_gregorian_change && a.dat_set_calendar &&
 				                                  a.cal_close)
@@ -1542,8 +1734,10 @@ namespace yurba::html::js
 													   if(cal) a.cal_close(cal);
 												   }
 											   }
+
 											   return f;
 										   });
+
 			// YURBA_HTML_JS_ICU_DATES=1 leaves every date to ICU (to compare)
 			static const bool icu_only = GetEnvironmentVariableA("YURBA_HTML_JS_ICU_DATES", nullptr, 0) > 0;
 			auto& fast = fast_dates();
@@ -1553,6 +1747,7 @@ namespace yurba::html::js
 				fast[size_t(id)].pattern = pattern;
 				if(icu_only) fast[size_t(id)].calls = -1;
 			}
+
 			return id;
 		}
 
@@ -1561,6 +1756,7 @@ namespace yurba::html::js
 			const api& a = icu();
 			void* f = date_formatters().at(handle);
 			if(!f) return false;
+
 			auto& fast = fast_dates();
 			if(size_t(handle) < fast.size())
 			{
@@ -1571,26 +1767,34 @@ namespace yurba::html::js
 					slot.pattern.clear();
 					slot.pattern.shrink_to_fit();
 				}
+
 				if(slot.fd && fast_format(*slot.fd, ms, out, fields)) return true;
 			}
+
 			UErrorCode e = 0;
 			if(!fields && a.dat_format)
 			{
 				out = u16chars([&](UChar* b, int32_t cap, UErrorCode* err) { return a.dat_format(f, ms, b, cap, nullptr, err); });
 				return true;
 			}
+
 			auto* fpi = fields ? a.fpi_open(&e) : nullptr;
 			if(failed(e)) return false;
+
 			out = u16chars([&](UChar* b, int32_t cap, UErrorCode* err) { return a.dat_format_fields(f, ms, b, cap, fpi, err); });
+
 			if(fpi)
 			{
 				// A retry after overflow formats again, so the iterator only has the last call's fields.
 				fields->clear();
-				int32_t b = 0, l = 0, field;
+				int32_t b = 0;
+				int32_t l = 0;
+				int32_t field;
 				while((field = a.fpi_next(fpi, &b, &l)) >= 0)
 					fields->insert(fields->end(), {1, field, b, l});
 				a.fpi_close(fpi);
 			}
+
 			return true;
 		}
 
@@ -1601,9 +1805,11 @@ namespace yurba::html::js
 			if(!a.ok || a.version < 67 || !a.dtitv_open || !a.dtitv_close || !a.dtitv_result || !a.dtitv_close_result || !a.dtitv_format ||
 			   !a.dtitv_as_value)
 				return -1;
+
 			std::u16string k = skeleton;
 			k += u'\x1f';
 			k += zone;
+
 			return interval_formatters().get(key_of(locale, k),
 			                                 [&]() -> void*
 			                                 {
@@ -1615,6 +1821,7 @@ namespace yurba::html::js
 													 a.dtitv_close(f);
 													 f = nullptr;
 												 }
+
 												 return f;
 											 });
 		}
@@ -1639,14 +1846,18 @@ namespace yurba::html::js
 			UErrorCode e = 0;
 			if(!ir.r) ir.r = a.dtitv_result(&e);
 			if(!ir.r || failed(e)) return false;
+
 			a.dtitv_format(f, from, to, ir.r, &e);
 			if(failed(e)) return false;
+
 			parts all;
 			if(!value_of(a.dtitv_as_value(ir.r, &e), e, out, &all)) return false;
+
 			// no span means both dates render the same
 			same = true;
 			for(size_t i = 0; i + 3 < all.size(); i += 4)
 				if(all[i] == 0x1005 /* UFIELD_CATEGORY_DATE_INTERVAL_SPAN */) same = false;
+
 			if(fields) *fields = std::move(all);
 			return true;
 		}
@@ -1658,11 +1869,13 @@ namespace yurba::html::js
 			if(!a.ok || !a.rel_open || !a.rel_close || !a.rel_result || !a.rel_close_result || !a.rel_numeric || !a.rel_auto ||
 			   !a.rel_as_value)
 				return false;
+
 			thread_local table t(reinterpret_cast<void(__cdecl*)(void*)>(a.rel_close), 256);
 			void* f = t.at(t.get(key_of(locale, u"", width),
 			                     [&]() -> void*
 			                     {
 									 UErrorCode e = 0;
+
 									 // UNUM_DECIMAL with auto UNUM_MINIMUM_GROUPING_DIGITS, UDISPCTX_CAPITALIZATION_NONE
 									 std::string id = icu_id(locale);
 									 void* nf = a.unum_open && a.unum_set_attribute ? a.unum_open(1, nullptr, 0, id.c_str(), nullptr, &e)
@@ -1673,13 +1886,16 @@ namespace yurba::html::js
 										 nf = nullptr;
 										 e = 0;
 									 }
+
 									 if(nf) a.unum_set_attribute(nf, 22, -2);
+
 									 auto* r = a.rel_open(id.c_str(), nf, width, 256, &e);
 									 if(r && failed(e))
 									 {
 										 a.rel_close(r);
 										 r = nullptr;
 									 }
+
 									 return r;
 								 }));
 			if(!f) return false;
@@ -1698,8 +1914,10 @@ namespace yurba::html::js
 			UErrorCode e = 0;
 			if(!rr.r) rr.r = a.rel_result(&e);
 			if(!rr.r || failed(e)) return false;
+
 			(numeric_auto ? a.rel_auto : a.rel_numeric)(f, value, unit, rr.r, &e);
 			if(failed(e)) return false;
+
 			return value_of(a.rel_as_value(rr.r, &e), e, out, fields);
 		}
 
@@ -1709,6 +1927,7 @@ namespace yurba::html::js
 			const api& a = icu();
 			if(!a.ok || !a.list_open || !a.list_close || !a.list_result || !a.list_close_result || !a.list_to_result || !a.list_as_value)
 				return false;
+
 			thread_local table t(reinterpret_cast<void(__cdecl*)(void*)>(a.list_close), 256);
 			void* f = t.at(t.get(key_of(locale, u"", type * 3 + width),
 			                     [&]() -> void*
@@ -1720,6 +1939,7 @@ namespace yurba::html::js
 										 a.list_close(l);
 										 l = nullptr;
 									 }
+
 									 return l;
 								 }));
 			if(!f) return false;
@@ -1738,15 +1958,19 @@ namespace yurba::html::js
 			UErrorCode e = 0;
 			if(!lr.r) lr.r = a.list_result(&e);
 			if(!lr.r || failed(e)) return false;
+
 			std::vector<const UChar*> ptrs;
 			std::vector<int32_t> lens;
+
 			for(const auto& s : items)
 			{
 				ptrs.push_back(uc(s));
 				lens.push_back((int32_t) s.size());
 			}
+
 			a.list_to_result(f, ptrs.data(), lens.data(), (int32_t) ptrs.size(), lr.r, &e);
 			if(failed(e)) return false;
+
 			return value_of(a.list_as_value(lr.r, &e), e, out, fields);
 		}
 
@@ -1763,8 +1987,10 @@ namespace yurba::html::js
 		{
 			const api& a = icu();
 			if(!a.ok || !a.col_open || !a.col_close || !a.col_set || !a.col_strcoll) return -1;
+
 			int options =
 				(strength + 1) | (case_level ? 8 : 0) | ((case_first + 1) << 4) | (numeric ? 64 : 0) | ((ignore_punctuation + 1) << 8);
+
 			return collators().get(key_of(locale, u"", options),
 			                       [&]() -> void*
 			                       {
@@ -1775,6 +2001,7 @@ namespace yurba::html::js
 										   if(c) a.col_close(c);
 										   return nullptr;
 									   }
+
 									   // normalization, strength, case level, case first, numeric, alternate; -1 keeps the default
 									   a.col_set(c, 4, 17, &e);
 									   if(strength >= 0) a.col_set(c, 5, strength, &e);
@@ -1782,6 +2009,7 @@ namespace yurba::html::js
 									   if(case_first >= 0) a.col_set(c, 2, case_first == 0 ? 16 : case_first == 1 ? 24 : 25, &e);
 									   if(numeric) a.col_set(c, 7, 17, &e);
 									   if(ignore_punctuation >= 0) a.col_set(c, 1, ignore_punctuation ? 20 : 21, &e);
+
 									   return c;
 								   });
 		}
@@ -1790,6 +2018,7 @@ namespace yurba::html::js
 		{
 			void* c = collators().at(handle);
 			if(!c) return 0;
+
 			return icu().col_strcoll(c, reinterpret_cast<const UChar*>(x), (int32_t) xn, reinterpret_cast<const UChar*>(y), (int32_t) yn);
 		}
 
@@ -1799,15 +2028,18 @@ namespace yurba::html::js
 			void* c = collators().at(handle);
 			out.clear();
 			if(!c || !a.col_get) return false;
+
 			UErrorCode e = 0;
 			int strength = a.col_get(c, 5, &e);
 			bool level = a.col_get(c, 3, &e) == 17;
 			int first = a.col_get(c, 2, &e);
+
 			out.push_back(a.col_get(c, 7, &e) == 17 ? "1" : "0");
 			out.push_back(first == 24 ? "lower" : first == 25 ? "upper" : "false");
 			out.push_back(strength == 0 ? (level ? "case" : "base") : strength == 1 ? "accent" : "variant");
 			out.push_back(a.col_get(c, 1, &e) == 20 ? "1" : "0");
 			if(failed(e)) return false;
+
 			// else the locale's first common collation (pinyin for zh)
 			std::string collation;
 			if(a.col_locale_by_type)
@@ -1830,6 +2062,7 @@ namespace yurba::html::js
 					if(!list.empty() && list[0] != "standard") collation = list[0];
 				}
 			}
+
 			out.push_back(collation);
 			return true;
 		}
@@ -1839,22 +2072,27 @@ namespace yurba::html::js
 			const api& a = icu();
 			auto f = upper ? a.to_upper : a.to_lower;
 			if(!a.ok || !f) return false;
+
 			if(text.empty())
 			{
 				out.clear();
 				return true;
 			}
+
 			std::string loc = icu_id(locale);
 			std::u16string r(text.size() + 16, u'\0');
 			UErrorCode e = 0;
 			int32_t n = f(reinterpret_cast<UChar*>(r.data()), (int32_t) r.size(), uc(text), (int32_t) text.size(), loc.c_str(), &e);
+
 			if(e == 15 /* U_BUFFER_OVERFLOW_ERROR */ && n > 0)
 			{
 				r.assign(size_t(n), u'\0');
 				e = 0;
 				n = f(reinterpret_cast<UChar*>(r.data()), n, uc(text), (int32_t) text.size(), loc.c_str(), &e);
 			}
+
 			if(failed(e) || n < 0) return false;
+
 			r.resize(size_t(n));
 			out = std::move(r);
 			return true;

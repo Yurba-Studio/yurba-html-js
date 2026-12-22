@@ -1,4 +1,5 @@
 #include "js_engine_impl.h"
+#include <yurba/html/json.h>
 
 namespace yurba::html::js
 {
@@ -11,12 +12,15 @@ namespace yurba::html::js
 			if(e.code == vcodec_frame) frame_store::get().drop(std::stoull(e.text));
 			return;
 		}
+
 		if(e.code == vcodec_done || e.code == vcodec_flushed) codecs[e.op]->outstanding--;
 		if(e.code == vcodec_error) codecs.erase(e.op);
+
 		value payload = e.code == vcodec_chunk   ? c.array_buffer(e.data)
 		                : e.code == vcodec_frame ? c.num(double(std::stoull(e.text)))
 		                : e.code == vcodec_error ? c.str(e.data)
 		                                         : c.int32(e.sb);
+
 		value args[5] = {c.int32(e.op), c.int32(e.code), payload, c.num(e.number), c.boolean(e.flag)};
 		hook("vcodec", 5, args);
 	}
@@ -38,6 +42,7 @@ namespace yurba::html::js
 	void engine::impl::drop_canvas_links()
 	{
 		if(canvas_links.empty()) return;
+
 		std::lock_guard<std::mutex> guard(g_canvas_links_lock);
 		for(const auto& l : canvas_links)
 			g_canvas_links.erase(l.first);
@@ -47,26 +52,40 @@ namespace yurba::html::js
 	// the worker's pixels replace the element's canvas, at the worker's size
 	void engine::impl::canvas_commit_event(net_event& e)
 	{
-		auto it = canvas_links.find(e.op);
+		auto it = canvas_links.find(int_of<uint64_t>(e.number));
 		if(it == canvas_links.end() || !doc) return;
+
 		auto el = it->second.el.lock();
 		el_canvas* cv = el ? canvas_of(el) : nullptr;
-		int w = e.code, h = e.sb;
+		int w = e.code;
+		int h = e.sb;
 		if(!cv || w <= 0 || h <= 0 || (!e.canvas && e.data.size() < size_t(w) * size_t(h) * 4)) return;
+
 		document_container* container = doc->container();
 		if(!cv->canvas() || it->second.width != w || it->second.height != h)
 		{
 			uint_ptr id = container->canvas_create(w, h);
 			if(!id) return;
-			if(cv->canvas()) container->canvas_destroy(cv->canvas());
+			if(cv->canvas())
+			{
+				root_frame->tainted_canvases.erase({container, cv->canvas()});
+				container->canvas_destroy(cv->canvas());
+			}
 			cv->set_canvas(id);
 			it->second.width = w;
 			it->second.height = h;
 		}
+
 		if(e.canvas)
 			container->canvas_take(cv->canvas(), e.canvas);
 		else
 			container->canvas_write(cv->canvas(), 0, 0, w, h, reinterpret_cast<const unsigned char*>(e.data.data()));
+
+		if(e.flag)
+			taint_canvas(cv->canvas());
+		else
+			root_frame->tainted_canvases.erase({container, cv->canvas()});
+
 		changed(false);
 	}
 
@@ -76,14 +95,16 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		element::ptr el = in.argc > 0 ? arg_node(in.cx, in[0]) : nullptr;
 		if(!el || !canvas_of(el)) return in.cx.int32(0);
-		int id;
+		uint64_t id = secret_id();
 		{
 			std::lock_guard<std::mutex> guard(g_canvas_links_lock);
-			id = g_canvas_links_next++;
+			while(g_canvas_links.contains(id))
+				id = secret_id();
 			g_canvas_links[id] = m->inbox;
 		}
+
 		m->canvas_links[id] = {el, int_arg(in, 1), int_arg(in, 2)};
-		return in.cx.int32(id);
+		return in.cx.num(double(id));
 	}
 
 	// canvasHandle(element): the canvas behind a <canvas>, which a worker may have replaced
@@ -95,7 +116,7 @@ namespace yurba::html::js
 	}
 
 	// the page that shows a transferred canvas, null once it's gone
-	std::shared_ptr<net_inbox> engine::impl::canvas_link_inbox(int link)
+	std::shared_ptr<net_inbox> engine::impl::canvas_link_inbox(uint64_t link)
 	{
 		std::lock_guard<std::mutex> guard(g_canvas_links_lock);
 		auto it = g_canvas_links.find(link);
@@ -104,22 +125,26 @@ namespace yurba::html::js
 
 	// premultiplied BGRA pixels of a worker's canvas to the element it was transferred from
 	// canvas: the worker's, which has these pixels; pixels null: they are read from it if they are needed
-	bool engine::impl::push_canvas_commit(int link, uint_ptr canvas, int w, int h, const std::vector<unsigned char>* pixels)
+	bool engine::impl::push_canvas_commit(uint64_t link, uint_ptr canvas, int w, int h, const std::vector<unsigned char>* pixels)
 	{
 		std::shared_ptr<net_inbox> target = canvas_link_inbox(link);
 		if(!target) return false;
+
 		net_event e;
 		e.kind = net_event::k_canvas_commit;
-		e.op = link;
+		e.number = double(link);
 		e.code = w;
 		e.sb = h;
+		e.flag = canvas_tainted(canvas);
 		e.canvas = doc->container()->canvas_share(canvas, w, h);
+
 		std::vector<unsigned char> read;
 		if(!e.canvas && !pixels)
 		{
 			if(!doc->container()->canvas_read(canvas, 0, 0, w, h, read)) return false;
 			pixels = &read;
 		}
+
 		if(!e.canvas) e.data.assign(reinterpret_cast<const char*>(pixels->data()), pixels->size());
 		target->push(std::move(e));
 		return true;
@@ -129,9 +154,12 @@ namespace yurba::html::js
 	value engine::impl::n_canvas_commit(const args& in)
 	{
 		impl* m = self(in.cx);
-		int32_t link = int_arg(in, 0), w = int_arg(in, 2), h = int_arg(in, 3);
+		uint64_t link = int_of<uint64_t>(num_arg(in, 0));
+		int32_t w = int_arg(in, 2);
+		int32_t h = int_arg(in, 3);
 		int64_t id = 0;
 		if(in.argc > 1) in.cx.to_int64(id, in[1]);
+
 		if(!m->doc || w <= 0 || h <= 0) return value::boolean(false);
 		return value::boolean(m->push_canvas_commit(link, static_cast<uint_ptr>(id), w, h, nullptr));
 	}
@@ -148,21 +176,26 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		int64_t id = 0;
-		int32_t w = 0, h = 0;
+		int32_t w = 0;
+		int32_t h = 0;
 		if(in.argc > 0) in.cx.to_int64(id, in[0]);
 		if(in.argc > 1) in.cx.to_int32(w, in[1]);
 		if(in.argc > 2) in.cx.to_int32(h, in[2]);
+
 		if(!m->doc || w <= 0 || h <= 0) return in.cx.int32(0);
 		if(m->canvas_tainted(static_cast<uint_ptr>(id))) return value::boolean(false);
+
 		std::vector<unsigned char> pixels;
 		if(!m->doc->container()->canvas_read(static_cast<uint_ptr>(id), 0, 0, w, h, pixels) || pixels.size() < size_t(w) * size_t(h) * 4)
 		{
 			return in.cx.int32(0);
 		}
+
 		html::video_picture p;
 		p.width = w;
 		p.height = h;
 		p.pixels = std::make_shared<const std::vector<uint8_t>>(std::move(pixels));
+
 		return frame_value(in.cx, frame_store::get().put(std::move(p)));
 	}
 
@@ -170,28 +203,50 @@ namespace yurba::html::js
 	value engine::impl::n_vf_from_bytes(const args& in)
 	{
 		if(in.argc < 4) return in.cx.int32(0);
+
 		std::string data = bytes_of(in.cx, in[0]);
 		std::string format = in.cx.to_string(in[1]);
-		int32_t w = 0, h = 0;
+		int32_t w = 0;
+		int32_t h = 0;
 		in.cx.to_int32(w, in[2]);
 		in.cx.to_int32(h, in[3]);
 		if(w <= 0 || h <= 0 || int64_t(w) * h > int64_t(16384) * 16384) return in.cx.int32(0);
+
 		auto out = std::make_shared<std::vector<uint8_t>>(size_t(w) * size_t(h) * 4);
 		uint8_t* o = out->data();
 		const uint8_t* s = reinterpret_cast<const uint8_t*>(data.data());
 		size_t n = size_t(w) * size_t(h);
+		std::shared_ptr<std::vector<uint8_t>> straight;
+
 		auto clamp8 = [](int v)
 		{
 			return uint8_t(v < 0 ? 0 : v > 255 ? 255 : v);
 		};
+
 		if(format == "RGBA" || format == "RGBX" || format == "BGRA" || format == "BGRX")
 		{
 			if(data.size() < n * 4) return in.cx.int32(0);
-			bool rgb = format[0] == 'R', alpha = format[3] == 'A';
+
+			bool rgb = format[0] == 'R';
+			bool alpha = format[3] == 'A';
+			for(size_t i = 0; alpha && !straight && i < n; i++)
+			{
+				if(s[i * 4 + 3] != 255) straight = std::make_shared<std::vector<uint8_t>>(s, s + n * 4);
+			}
+
+			if(straight && rgb)
+			{
+				for(size_t i = 0; i < n; i++)
+					std::swap((*straight)[i * 4], (*straight)[i * 4 + 2]);
+			}
+
 			for(size_t i = 0; i < n; i++, s += 4, o += 4)
 			{
 				uint8_t a = alpha ? s[3] : 255;
-				uint8_t r = rgb ? s[0] : s[2], g = s[1], b = rgb ? s[2] : s[0];
+				uint8_t r = rgb ? s[0] : s[2];
+				uint8_t g = s[1];
+				uint8_t b = rgb ? s[2] : s[0];
+
 				o[0] = uint8_t(b * a / 255);
 				o[1] = uint8_t(g * a / 255);
 				o[2] = uint8_t(r * a / 255);
@@ -200,12 +255,15 @@ namespace yurba::html::js
 		}
 		else if(format == "I420" || format == "NV12")
 		{
-			int cw = (w + 1) / 2, ch = (h + 1) / 2;
+			int cw = (w + 1) / 2;
+			int ch = (h + 1) / 2;
 			if(data.size() < n + size_t(cw) * ch * 2) return in.cx.int32(0);
+
 			const uint8_t* yp = s;
 			const uint8_t* up = s + n;
 			const uint8_t* vp = up + size_t(cw) * ch;
 			bool nv12 = format == "NV12";
+
 			for(int y = 0; y < h; y++)
 			{
 				for(int x = 0; x < w; x++, o += 4)
@@ -214,6 +272,7 @@ namespace yurba::html::js
 					int c = (yp[size_t(y) * w + x] - 16) * 298;
 					int d = (nv12 ? up[ci * 2] : up[ci]) - 128;
 					int e = (nv12 ? up[ci * 2 + 1] : vp[ci]) - 128;
+
 					o[0] = clamp8((c + 516 * d + 128) >> 8);
 					o[1] = clamp8((c - 100 * d - 208 * e + 128) >> 8);
 					o[2] = clamp8((c + 409 * e + 128) >> 8);
@@ -225,10 +284,12 @@ namespace yurba::html::js
 		{
 			return in.cx.int32(0);
 		}
+
 		html::video_picture p;
 		p.width = w;
 		p.height = h;
 		p.pixels = std::move(out);
+		p.straight = std::move(straight);
 		return frame_value(in.cx, frame_store::get().put(std::move(p)));
 	}
 
@@ -240,15 +301,20 @@ namespace yurba::html::js
 		double last = 0;
 		if(in.argc > 0) in.cx.to_int32(track, in[0]);
 		if(in.argc > 1) in.cx.to_number(last, in[1]);
+
 		auto it = m->tracks.find(track);
 		if(it == m->tracks.end()) return value::null();
+
 		html::capture_frame f = it->second.src->frame();
 		if(!f.seq || !f.pixels || double(f.seq) == last || f.width <= 0 || f.height <= 0) return value::null();
+
 		html::video_picture p;
 		p.width = f.width;
 		p.height = f.height;
 		p.pixels = f.pixels;
+
 		uint64_t id = frame_store::get().put(std::move(p));
+
 		value a = in.cx.array();
 		in.cx.set_index(a, 0, frame_value(in.cx, id));
 		in.cx.set_index(a, 1, in.cx.num(double(f.seq)));
@@ -262,18 +328,26 @@ namespace yurba::html::js
 	{
 		html::video_picture p;
 		if(in.argc < 5 || !frame_store::get().find(frame_arg(in, 0), p) || !p.pixels) return in.cx.int32(0);
-		int32_t x = int_arg(in, 1), y = int_arg(in, 2), w = int_arg(in, 3), h = int_arg(in, 4);
-		if(x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > p.width || y + h > p.height) return in.cx.int32(0);
-		auto out = std::make_shared<std::vector<uint8_t>>(size_t(w) * size_t(h) * 4);
-		const uint8_t* src = p.pixels->data();
-		for(int row = 0; row < h; row++)
+
+		int32_t x = int_arg(in, 1);
+		int32_t y = int_arg(in, 2);
+		int32_t w = int_arg(in, 3);
+		int32_t h = int_arg(in, 4);
+		if(x < 0 || y < 0 || w <= 0 || h <= 0 || w > p.width - x || h > p.height - y) return in.cx.int32(0);
+
+		auto cut = [&](const std::vector<uint8_t>& from)
 		{
-			std::memcpy(out->data() + size_t(row) * w * 4, src + (size_t(y + row) * p.width + x) * 4, size_t(w) * 4);
-		}
+			auto out = std::make_shared<std::vector<uint8_t>>(size_t(w) * size_t(h) * 4);
+			for(int row = 0; row < h; row++)
+				std::memcpy(out->data() + size_t(row) * w * 4, from.data() + (size_t(y + row) * p.width + x) * 4, size_t(w) * 4);
+			return out;
+		};
+
 		html::video_picture c;
 		c.width = w;
 		c.height = h;
-		c.pixels = std::move(out);
+		c.pixels = cut(*p.pixels);
+		if(p.straight) c.straight = cut(*p.straight);
 		c.timestamp = p.timestamp;
 		return frame_value(in.cx, frame_store::get().put(std::move(c)));
 	}
@@ -289,6 +363,7 @@ namespace yurba::html::js
 	{
 		html::video_picture p;
 		if(!frame_store::get().find(frame_arg(in, 0), p)) return value::null();
+
 		value a = in.cx.array();
 		in.cx.set_index(a, 0, in.cx.int32(p.width));
 		in.cx.set_index(a, 1, in.cx.int32(p.height));
@@ -300,23 +375,34 @@ namespace yurba::html::js
 	{
 		html::video_picture p;
 		if(in.argc < 6 || !frame_store::get().find(frame_arg(in, 0), p) || !p.pixels) return value::null();
+
 		std::string format = in.cx.to_string(in[1]);
-		int32_t x = 0, y = 0, w = 0, h = 0;
+		int32_t x = 0;
+		int32_t y = 0;
+		int32_t w = 0;
+		int32_t h = 0;
 		in.cx.to_int32(x, in[2]);
 		in.cx.to_int32(y, in[3]);
 		in.cx.to_int32(w, in[4]);
 		in.cx.to_int32(h, in[5]);
-		if(x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > p.width || y + h > p.height) return value::null();
+
+		if(x < 0 || y < 0 || w <= 0 || h <= 0 || w > p.width - x || h > p.height - y) return value::null();
+
 		const uint8_t* src = p.pixels->data();
+
 		auto px = [&](int xx, int yy)
 		{
 			return src + (size_t(y + yy) * p.width + (x + xx)) * 4;
 		};
+
 		std::vector<uint8_t> out;
 		if(format == "RGBA" || format == "RGBX" || format == "BGRA" || format == "BGRX")
 		{
 			out.resize(size_t(w) * h * 4);
 			bool rgb = format[0] == 'R';
+			const bool straight = p.straight != nullptr;
+			if(straight) src = p.straight->data();
+
 			for(int yy = 0; yy < h; yy++)
 			{
 				for(int xx = 0; xx < w; xx++)
@@ -324,10 +410,11 @@ namespace yurba::html::js
 					const uint8_t* s = px(xx, yy);
 					uint8_t* o = &out[(size_t(yy) * w + xx) * 4];
 					uint8_t a = s[3];
-					auto un = [a](uint8_t v)
+					auto un = [a, straight](uint8_t v)
 					{
-						return a == 255 || a == 0 ? v : uint8_t(std::min(255, v * 255 / a));
+						return straight || a == 255 || a == 0 ? v : uint8_t(std::min(255, v * 255 / a));
 					};
+
 					o[0] = un(rgb ? s[2] : s[0]);
 					o[1] = un(s[1]);
 					o[2] = un(rgb ? s[0] : s[2]);
@@ -337,15 +424,19 @@ namespace yurba::html::js
 		}
 		else if(format == "I420" || format == "NV12")
 		{
-			int cw = (w + 1) / 2, ch = (h + 1) / 2;
+			int cw = (w + 1) / 2;
+			int ch = (h + 1) / 2;
 			out.resize(size_t(w) * h + size_t(cw) * ch * 2);
+
 			uint8_t* yp = out.data();
 			uint8_t* up = yp + size_t(w) * h;
 			uint8_t* vp = up + size_t(cw) * ch;
+
 			auto clamp8 = [](int v)
 			{
 				return uint8_t(v < 0 ? 0 : v > 255 ? 255 : v);
 			};
+
 			for(int yy = 0; yy < h; yy++)
 			{
 				for(int xx = 0; xx < w; xx++)
@@ -354,6 +445,7 @@ namespace yurba::html::js
 					yp[size_t(yy) * w + xx] = clamp8(((66 * s[2] + 129 * s[1] + 25 * s[0] + 128) >> 8) + 16);
 				}
 			}
+
 			bool nv12 = format == "NV12";
 			for(int cy = 0; cy < ch; cy++)
 			{
@@ -363,6 +455,7 @@ namespace yurba::html::js
 					uint8_t u = clamp8(((-38 * s[2] - 74 * s[1] + 112 * s[0] + 128) >> 8) + 128);
 					uint8_t v = clamp8(((112 * s[2] - 94 * s[1] - 18 * s[0] + 128) >> 8) + 128);
 					size_t i = size_t(cy) * cw + cx;
+
 					if(nv12)
 					{
 						up[i * 2] = u;
@@ -380,6 +473,7 @@ namespace yurba::html::js
 		{
 			return value::null();
 		}
+
 		return in.cx.array_buffer(out.data(), out.size());
 	}
 
@@ -389,8 +483,10 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		html::video_picture p;
 		if(!m->doc || !frame_store::get().find(frame_arg(in, 0), p) || !p.pixels) return in.cx.int32(0);
+
 		uint_ptr id = m->doc->container()->canvas_create(p.width, p.height);
 		if(!id) return in.cx.int32(0);
+
 		m->detached_canvases.insert(id);
 		m->doc->container()->canvas_write(id, 0, 0, p.width, p.height, p.pixels->data());
 		return in.cx.int64(static_cast<int64_t>(id));
@@ -400,12 +496,17 @@ namespace yurba::html::js
 	{
 		html::video_codec_config c;
 		if(in.argc > at) c.codec = in.cx.to_string(in[at]);
-		int32_t w = 0, h = 0;
-		double bitrate = 0, fps = 0;
+
+		int32_t w = 0;
+		int32_t h = 0;
+		double bitrate = 0;
+		double fps = 0;
+
 		if(in.argc > at + 1) in.cx.to_int32(w, in[at + 1]);
 		if(in.argc > at + 2) in.cx.to_int32(h, in[at + 2]);
 		if(in.argc > at + 3) in.cx.to_number(bitrate, in[at + 3]);
 		if(in.argc > at + 4) in.cx.to_number(fps, in[at + 4]);
+
 		c.width = w;
 		c.height = h;
 		c.bitrate = bitrate > 0 && bitrate < 4e9 ? uint32_t(bitrate) : 0;
@@ -426,12 +527,14 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!g_video_codecs || in.argc < 2) return in.cx.int32(0);
+
 		auto r = std::make_shared<codec_runner>();
 		r->id = m->next_codec++;
 		r->encoder = in.cx.to_bool(in[0]);
 		r->config = codec_config(in, 1);
 		r->codecs = g_video_codecs;
 		r->inbox = m->inbox;
+
 		m->codecs[r->id] = r;
 		std::thread(codec_runner::run, r).detach();
 		return in.cx.int32(r->id);
@@ -441,6 +544,7 @@ namespace yurba::html::js
 	{
 		int32_t id = 0;
 		if(in.argc > 0) in.cx.to_int32(id, in[0]);
+
 		auto& all = self(in.cx)->codecs;
 		auto it = all.find(id);
 		return it == all.end() ? nullptr : it->second;
@@ -451,12 +555,15 @@ namespace yurba::html::js
 	{
 		auto r = runner_arg(in);
 		if(!r || !r->encoder || in.argc < 4) return value::boolean(false);
+
 		codec_runner::job j;
 		if(!frame_store::get().find(frame_arg(in, 1), j.picture)) return value::boolean(false);
+
 		double ts = 0;
 		in.cx.to_number(ts, in[2]);
 		j.picture.timestamp = int_of<int64_t>(ts);
 		j.key = in.cx.to_bool(in[3]);
+
 		r->outstanding++;
 		r->push(std::move(j));
 		return value::boolean(true);
@@ -467,12 +574,15 @@ namespace yurba::html::js
 	{
 		auto r = runner_arg(in);
 		if(!r || r->encoder || in.argc < 4) return value::boolean(false);
+
 		codec_runner::job j;
 		j.chunk.data = bytes_of(in.cx, in[1]);
+
 		double ts = 0;
 		in.cx.to_number(ts, in[2]);
 		j.chunk.timestamp = int_of<int64_t>(ts);
 		j.chunk.key = in.cx.to_bool(in[3]);
+
 		r->outstanding++;
 		r->push(std::move(j));
 		return value::boolean(true);
@@ -483,11 +593,14 @@ namespace yurba::html::js
 	{
 		auto r = runner_arg(in);
 		if(!r) return value::boolean(false);
+
 		codec_runner::job j;
 		j.kind = 1;
+
 		int32_t token = 0;
 		if(in.argc > 1) in.cx.to_int32(token, in[1]);
 		j.token = token;
+
 		r->outstanding++;
 		r->push(std::move(j));
 		return value::boolean(true);
@@ -497,6 +610,7 @@ namespace yurba::html::js
 	{
 		auto r = runner_arg(in);
 		if(!r) return value();
+
 		r->close();
 		self(in.cx)->codecs.erase(r->id);
 		return value();
@@ -504,7 +618,10 @@ namespace yurba::html::js
 
 	void engine::impl::capture_report()
 	{
-		bool cam = false, mic = false, screen = false;
+		bool cam = false;
+		bool mic = false;
+		bool screen = false;
+
 		for(auto& t : tracks)
 		{
 			if(t.second.remote || t.second.src->ended()) continue;
@@ -515,7 +632,9 @@ namespace yurba::html::js
 			else
 				screen = true;
 		}
+
 		if(cam == capture_camera && mic == capture_mic && screen == capture_screen) return;
+
 		capture_camera = cam;
 		capture_mic = mic;
 		capture_screen = screen;
@@ -532,6 +651,7 @@ namespace yurba::html::js
 			tracks[id] = {std::make_shared<track_source>(e.capture), e.capture->kind()};
 			capture_report();
 		}
+
 		value args[4] = {c.str("open"), c.int32(e.op), c.int32(id), c.str(e.data)};
 		hook("capture", 4, args);
 	}
@@ -542,11 +662,39 @@ namespace yurba::html::js
 		return it == rtc_peers.end() ? nullptr : it->second.get();
 	}
 
+	// getStats without the addresses of this machine's interfaces, as Chrome gives it where the candidates have mDNS names
+	static std::string mask_host_candidates(const std::string& text)
+	{
+		json::value answer = json::parse(text);
+		for(auto& [key, stats] : answer.members)
+		{
+			if(key != "stats") continue;
+
+			for(json::value& s : stats.items)
+			{
+				if(s["type"].str() != "local-candidate" || s["candidateType"].str() != "host") continue;
+
+				for(auto& [name, v] : s.members)
+					if((name == "address" || name == "ip") && v.is_string()) v.s.clear();
+			}
+		}
+
+		return json::stringify(answer);
+	}
+
 	void engine::impl::rtc_event(net_event& e)
 	{
 		if(!rtc_peers.contains(e.op)) return; // closed: nothing reaches the page after close()
+
+		if(e.text == "done")
+		{
+			auto masked = rtc_masked.find(e.op);
+			if(masked != rtc_masked.end() && masked->second.erase(e.code)) e.data = mask_host_candidates(e.data);
+		}
+
 		rtc_activity = std::chrono::steady_clock::now();
 		context c = cx();
+
 		bool raw = e.text == "dcmessage" || e.text == "frame";
 		value data = !raw ? c.str(e.data) : e.flag ? c.array_buffer(e.data) : c.str(e.data);
 		value args[7] = {c.int32(e.op), c.str(e.text), c.int32(e.code), c.int32(e.sb), data, c.num(e.number), c.str(e.json)};
@@ -557,6 +705,8 @@ namespace yurba::html::js
 	{
 		auto peers = std::move(rtc_peers);
 		rtc_peers.clear();
+		rtc_masked.clear();
+
 		for(auto& p : peers)
 			p.second->close();
 	}
@@ -567,24 +717,29 @@ namespace yurba::html::js
 		if(audio_jobs > 0 || codecs_busy()) return true;
 		if(!rtc_peers.empty() && std::chrono::steady_clock::now() - rtc_activity < std::chrono::milliseconds(1500)) return true;
 		if(media.empty()) return false;
+
 		for(auto& r : media)
 		{
 			if(r.second.running) return true;
 		}
+
 		return std::chrono::steady_clock::now() - media_activity < std::chrono::milliseconds(1500);
 	}
 
 	auto engine::impl::media_of(int id) -> media_rec*
 	{
 		media_activity = std::chrono::steady_clock::now();
+
 		auto it = media.find(id);
 		if(it == media.end()) return nullptr;
+
 		if(it->second.player.expired())
 		{
 			if(it->second.loader) it->second.loader->cancel(h);
 			media.erase(it);
 			return nullptr;
 		}
+
 		return &it->second;
 	}
 
@@ -603,17 +758,20 @@ namespace yurba::html::js
 	bool engine::impl::media_animating()
 	{
 		double t = -1;
+
 		for(auto& r : media)
 		{
 			auto el = r.second.el.lock();
 			if(el && (el->composited() || el->pip())) continue;
 			if(r.second.running) return true;
+
 			if(r.second.live_until > 0)
 			{
 				if(t < 0) t = now();
 				if(r.second.live_until > t) return true;
 			}
 		}
+
 		return false;
 	}
 
@@ -621,6 +779,7 @@ namespace yurba::html::js
 	{
 		bool repaint = false;
 		double t = now();
+
 		for(auto it = media.begin(); it != media.end();)
 		{
 			media_rec& r = it->second;
@@ -629,6 +788,7 @@ namespace yurba::html::js
 				++it;
 				continue;
 			}
+
 			auto player = r.player.lock();
 			auto el = r.el.lock();
 			if(!player || !el)
@@ -637,28 +797,34 @@ namespace yurba::html::js
 				it = media.erase(it);
 				continue;
 			}
+
 			if(el->composited() || el->pip())
 			{
 				++it;
 				continue;
 			}
+
 			if(player->next_frame() && doc)
 			{
 				doc->repaint_element(el);
 				repaint = true;
 			}
+
 			++it;
 		}
+
 		if(repaint && !loading) h->content_changed(false);
 	}
 
 	void engine::impl::media_unlinked(const element::ptr& el)
 	{
 		if(media.empty() || !el || el->is_text()) return;
+
 		if(auto me = std::dynamic_pointer_cast<el_media>(el))
 		{
 			if(me->player()) media_removed.push_back(el);
 		}
+
 		for(const auto& c : el->children())
 			media_unlinked(c);
 	}
@@ -667,6 +833,7 @@ namespace yurba::html::js
 	{
 		auto removed = std::move(media_removed);
 		media_removed.clear();
+
 		for(auto& w : removed)
 		{
 			auto el = std::dynamic_pointer_cast<el_media>(w.lock());
@@ -678,16 +845,26 @@ namespace yurba::html::js
 	{
 		media_rec* r = media_of(e.op); // media_activity
 		if(!r) return;
+
 		if(e.code == media_ev_volumechange && r->quiet_volume > 0)
 		{
 			r->quiet_volume--;
 			update_audible();
 			return;
 		}
+
 		if(e.code == media_ev_play || e.code == media_ev_playing)
 			r->idle_since = 0;
 		else if(!r->running || e.code == media_ev_pause || e.code == media_ev_ended)
 			media_idle(*r);
+
+		// the new source has its own data now
+		if(e.code == media_ev_loadedmetadata && r->stale && r->sourced)
+		{
+			r->stale = false;
+			r->update_silence();
+		}
+
 		switch(e.code)
 		{
 		case media_ev_play:
@@ -713,10 +890,12 @@ namespace yurba::html::js
 			media_live(*r, 1500);
 			break;
 		}
+
 		if(e.code == media_ev_play || e.code == media_ev_playing || e.code == media_ev_pause || e.code == media_ev_ended ||
 		   e.code == media_ev_emptied || e.code == media_ev_error || e.code == media_ev_abort || e.code == media_ev_volumechange ||
 		   e.code == media_ev_loadedmetadata)
 			update_audible();
+
 		if(e.code == media_ev_loadedmetadata || e.code == media_ev_format_change || e.code == media_ev_frame_ready ||
 		   e.code == media_ev_emptied)
 		{
@@ -733,6 +912,7 @@ namespace yurba::html::js
 				}
 			}
 		}
+
 		if(e.sb < 0 && doc)
 		{
 			auto el = r->el.lock();
@@ -742,6 +922,7 @@ namespace yurba::html::js
 				changed(false, true);
 			}
 		}
+
 		context ctx = cx();
 		value args[4] = {ctx.int32(e.op), ctx.int32(e.code), ctx.int32(e.sb), ctx.num(e.number)};
 		hook("media", 4, args);
@@ -755,9 +936,12 @@ namespace yurba::html::js
 			update_audible();
 			return;
 		}
+
 		if((e.code == 3 || e.code == 4) && audio_jobs > 0) audio_jobs--;
+
 		context ctx = cx();
 		std::vector<value> args = {ctx.int32(e.op), ctx.int32(e.code), ctx.int32(e.sb)};
+
 		if(e.code == 2 || e.code == 3 || e.code == 4)
 		{
 			if(!e.text.empty())
@@ -766,13 +950,42 @@ namespace yurba::html::js
 			{
 				size_t n = size_t(e.number);
 				size_t per = n ? e.data.size() / sizeof(float) / n : 0;
+
 				value arr = ctx.array();
 				for(uint32_t c = 0; c < n; c++)
 					ctx.set_index(arr, c, ctx.array_buffer(e.data.data() + c * per * sizeof(float), per * sizeof(float)));
 				args.push_back(arr);
 			}
 		}
+
 		hook("audio", int(args.size()), args.data());
+	}
+
+	// the player's source is on its way out, but the player may show its data until the next one has loaded
+	void engine::impl::media_rec::drop_source()
+	{
+		if(tainted) stale = true;
+		tainted = false;
+		sourced = false;
+		update_silence();
+	}
+
+	// before the player gets the source
+	void engine::impl::media_rec::set_source(bool foreign)
+	{
+		tainted = foreign;
+		sourced = true;
+		update_silence();
+	}
+
+	void engine::impl::media_rec::update_silence()
+	{
+		if(silent) *silent = tainted || stale;
+	}
+
+	void engine::impl::report_silent_media(const std::string& url)
+	{
+		h->console_message(console_info, "MediaElementAudioSource outputs zeroes due to CORS access restrictions for " + url);
 	}
 
 	void engine::impl::media_loader_event(const net_event& e)
@@ -780,23 +993,45 @@ namespace yurba::html::js
 		for(auto& r : media)
 		{
 			if(!r.second.loader || r.second.loader->id != e.op) continue;
+
 			if(e.kind == net_event::k_media_fetch)
 			{
+				if(!r.second.loader->has_access())
+				{
+					auto el = r.second.el.lock();
+					r.second.loader->set_access(page_origin(), el ? el->get_attr("crossorigin") : nullptr);
+				}
 				r.second.loader->start(h);
 				return;
 			}
+
 			auto player = r.second.player.lock();
 			if(!player) return;
+
 			if(r.second.loader->head_ok())
 			{
+				r.second.set_source(r.second.loader->tainted());
+				if(r.second.silent && r.second.tainted) report_silent_media(r.second.loader->url);
 				player->load(r.second.loader, r.second.loader->url);
 			}
 			else
 			{
+				std::string refused = r.second.loader->refused();
+				if(!refused.empty())
+				{
+					auto el = r.second.el.lock();
+					cors_state st;
+					st.initiator = el && !el->is_video() ? "audio" : "video";
+					st.url = r.second.loader->url;
+					st.origin = r.second.loader->request_origin();
+					cors_blocked(st, refused);
+				}
+
 				context ctx = cx();
 				value args[4] = {ctx.int32(r.first), ctx.int32(99), ctx.int32(-1), ctx.num(0)};
 				hook("media", 4, args);
 			}
+
 			return;
 		}
 	}
@@ -808,47 +1043,61 @@ namespace yurba::html::js
 			if(r.second.loader) r.second.loader->cancel(h);
 			if(auto el = r.second.el.lock()) el->set_player(nullptr);
 		}
+
 		media.clear();
 		media_removed.clear();
 		audio.clear();
+
 		if(root_frame && root_frame != this && root_frame->alive()) root_frame->update_audible();
 	}
 
 	void engine::impl::close_network()
 	{
 		close_media();
+
 		webgl.clear();
+
 		if(speech)
 		{
 			speech->cancel();
 			speech.reset();
 		}
+
 		if(doc)
 		{
 			for(auto id : detached_canvases)
 				doc->container()->canvas_destroy(id);
 		}
+
 		detached_canvases.clear();
 		close_codecs();
 		close_peers();
 		drop_canvas_links();
 		recorders.clear();
+
 		if(!broadcast_ids.empty())
 		{
 			std::lock_guard<std::mutex> guard(g_broadcast_lock);
 			std::erase_if(g_broadcast, [&](const broadcast_entry& b) { return broadcast_ids.contains(b.id); });
 			broadcast_ids.clear();
 		}
+
+		for(uint64_t ticket : locks)
+			lock_store::release(ticket);
+		locks.clear();
+
 		if(!tracks.empty())
 		{
 			tracks.clear();
 			capture_report();
 		}
+
 		{
 			std::lock_guard<std::mutex> guard(inbox->mutex);
 			inbox->alive = false;
 			inbox->events.clear();
 		}
+
 		for(auto& op : net_ops)
 		{
 			if(op.second.worker)
@@ -858,6 +1107,7 @@ namespace yurba::html::js
 			else if(!op.second.keepalive)
 				h->fetch_cancel(op.second.host_id);
 		}
+
 		net_ops.clear();
 		pending_fetches = 0;
 		open_sockets = 0;
@@ -865,6 +1115,10 @@ namespace yurba::html::js
 
 	bool engine::impl::dispatch(const value& target, const char* type, const value& init)
 	{
+		// the same types as activationTypes in 01-core.js
+		static constexpr std::string_view activating[] = {"click", "mousedown", "mouseup", "keydown", "touchend"};
+		if(std::ranges::contains(activating, std::string_view(type))) user_active = now();
+
 		bool prevented = false;
 		context c = cx();
 		value fn = dispatch_fn.get(c);
@@ -885,17 +1139,20 @@ namespace yurba::html::js
 			}
 			end_task();
 		}
+
 		return prevented;
 	}
 
 	double engine::impl::next_timer_due() const
 	{
 		if(focus_fixup_due) return now();
+
 		double ret = media_idle_due;
 		for(const auto& t : timers)
 		{
 			if(ret < 0 || t.due < ret) ret = t.due;
 		}
+
 		return ret;
 	}
 
@@ -910,7 +1167,9 @@ namespace yurba::html::js
 	void engine::impl::media_idle(media_rec& r)
 	{
 		if(frozen) return;
+
 		r.idle_since = now();
+
 		double due = r.idle_since + media_idle_ms();
 		if(media_idle_due < 0 || due < media_idle_due)
 		{
@@ -922,7 +1181,9 @@ namespace yurba::html::js
 	void engine::impl::media_hidden(media_rec& r)
 	{
 		if(frozen) return;
+
 		r.hidden_since = now();
+
 		double due = r.hidden_since + media_hidden_ms();
 		if(media_idle_due < 0 || due < media_idle_due)
 		{
@@ -935,6 +1196,7 @@ namespace yurba::html::js
 	{
 		double t = now();
 		media_idle_due = -1;
+
 		for(auto& [id, r] : media)
 		{
 			if(r.hidden_since > 0)
@@ -950,25 +1212,30 @@ namespace yurba::html::js
 					else
 						r.hidden_since = t;
 				}
+
 				if(r.hidden_since > 0)
 				{
 					double due = r.hidden_since + media_hidden_ms();
 					if(media_idle_due < 0 || due < media_idle_due) media_idle_due = due;
 				}
 			}
+
 			if(r.idle_since <= 0 || r.running) continue;
 			if(t - r.idle_since >= media_idle_ms())
 			{
 				auto player = r.player.lock();
 				if(!player) continue;
+
 				media_status st = player->status();
 				if(!st.paused && !st.ended) continue;
+
 				// not now (still loading, stream source): retried later
 				if(player->suspend())
 					r.idle_since = 0;
 				else
 					r.idle_since = t;
 			}
+
 			if(r.idle_since > 0)
 			{
 				double due = r.idle_since + media_idle_ms();
@@ -995,21 +1262,27 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		value r = in.cx.array();
 		std::shared_ptr<html::rtc_engine> eng = g_rtc_engine ? g_rtc_engine() : nullptr;
-		std::string name, message;
+		std::string name;
+		std::string message;
 		int id = 0;
+
 		if(eng && m->doc)
 		{
 			std::string json = rtc_str(in, 0);
+
 			// as Chrome: a page that may use the camera or microphone sees real addresses, others mDNS names
-			if(m->h->permission("camera", false) == 1 || m->h->permission("microphone", false) == 1)
-				json = json.size() > 2 ? "{\"exposeAddresses\":true," + json.substr(1) : "{\"exposeAddresses\":true}";
+			const bool exposed = m->h->permission("camera", false) == 1 || m->h->permission("microphone", false) == 1;
+			if(exposed) json = json.size() > 2 ? "{\"exposeAddresses\":true," + json.substr(1) : "{\"exposeAddresses\":true}";
+
 			auto link = std::make_shared<impl::rtc_link>();
 			link->inbox = m->inbox;
 			link->peer = m->next_rtc++;
+
 			auto peer = eng->create_peer(json, link, name, message);
 			if(peer)
 			{
 				m->rtc_peers[link->peer] = std::move(peer);
+				if(!exposed) m->rtc_masked.try_emplace(link->peer);
 				id = link->peer;
 			}
 		}
@@ -1018,12 +1291,14 @@ namespace yurba::html::js
 			name = "NotSupportedError";
 			message = "WebRTC is not available.";
 		}
+
 		in.cx.set_index(r, 0, in.cx.int32(id));
 		if(!id)
 		{
 			in.cx.set_index(r, 1, in.cx.str(name));
 			in.cx.set_index(r, 2, in.cx.str(message));
 		}
+
 		return r;
 	}
 
@@ -1034,7 +1309,12 @@ namespace yurba::html::js
 		if(auto* p = m->rtc_peer_of(in))
 		{
 			m->rtc_activity = std::chrono::steady_clock::now();
-			p->call(int_arg(in, 1), rtc_str(in, 2), rtc_str(in, 3));
+			std::string method = rtc_str(in, 2);
+
+			auto masked = m->rtc_masked.find(int_arg(in, 0));
+			if(masked != m->rtc_masked.end() && method == "getStats") masked->second.insert(int_arg(in, 1));
+
+			p->call(int_arg(in, 1), method, rtc_str(in, 3));
 		}
 		return value();
 	}
@@ -1051,9 +1331,11 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		auto* p = m->rtc_peer_of(in);
 		if(!p) return value::null();
+
 		std::shared_ptr<html::capture_source> src;
 		auto it = m->tracks.find(int_arg(in, 3));
 		if(it != m->tracks.end()) src = it->second.src;
+
 		return in.cx.str(p->track_call(rtc_str(in, 1), rtc_str(in, 2), std::move(src)));
 	}
 
@@ -1064,6 +1346,7 @@ namespace yurba::html::js
 		auto* p = m->rtc_peer_of(in);
 		auto src = p ? p->receiver_source(int_arg(in, 1)) : nullptr;
 		if(!src) return in.cx.int32(0);
+
 		int id = m->next_track++;
 		m->tracks[id] = {std::make_shared<track_source>(src), src->kind(), true};
 		return in.cx.int32(id);
@@ -1082,6 +1365,7 @@ namespace yurba::html::js
 		std::string out;
 		int id = p ? p->open_channel(rtc_str(in, 1), out) : 0;
 		if(!p) out = "{\"error\":{\"name\":\"InvalidStateError\",\"message\":\"The RTCPeerConnection's signalingState is 'closed'.\"}}";
+
 		value r = in.cx.array();
 		in.cx.set_index(r, 0, in.cx.int32(id));
 		in.cx.set_index(r, 1, in.cx.str(out));
@@ -1093,6 +1377,7 @@ namespace yurba::html::js
 	{
 		auto* p = self(in.cx)->rtc_peer_of(in);
 		if(!p || in.argc < 3) return value::boolean(false);
+
 		bool binary = in.argc > 3 && in.cx.to_bool(in[3]);
 		return value::boolean(p->send(int_arg(in, 1), binary ? bytes_of(in.cx, in[2]) : in.cx.to_string(in[2]), binary));
 	}
@@ -1116,8 +1401,11 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		auto it = m->rtc_peers.find(int_arg(in, 0));
 		if(it == m->rtc_peers.end()) return value();
+
 		auto peer = std::move(it->second);
+		m->rtc_masked.erase(it->first);
 		m->rtc_peers.erase(it);
+
 		peer->close();
 		return value();
 	}
@@ -1140,22 +1428,34 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		int id = media_id(in);
-		int video = int_arg(in, 1), audio = int_arg(in, 2);
+		int video = int_arg(in, 1);
+		int audio = int_arg(in, 2);
+
 		impl::media_rec* r = m->media_of(id);
 		if(!r || !m->doc) return value::boolean(false);
+
 		auto me = r->el.lock();
 		if(!me) return value::boolean(false);
+
 		auto track = [&](int k) -> std::shared_ptr<html::capture_source>
 		{
 			auto it = m->tracks.find(k);
 			return it == m->tracks.end() ? nullptr : it->second.src;
 		};
+
 		auto player = media::create_stream_player(std::make_shared<media_link>(m->inbox, id), track(video), track(audio));
 		if(!player) return value::boolean(false);
+
 		if(r->loader) r->loader->cancel(m->h);
 		r->loader.reset();
+
 		me->set_player(player);
 		r->player = player;
+
+		// a player of its own: nothing of the old source is left
+		r->stale = false;
+		r->set_source(false);
+
 		impl* root = m->root_frame ? m->root_frame : m;
 		if(root->audio_muted) player->set_output_muted(true);
 		return value::boolean(true);
@@ -1172,20 +1472,25 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->doc) return in.cx.int32(0);
+
 		auto track = [&](int k) -> std::shared_ptr<html::capture_source>
 		{
 			auto it = m->tracks.find(int_arg(in, k));
 			return it == m->tracks.end() ? nullptr : it->second.src;
 		};
+
 		html::recorder_options o;
 		o.mime_type = in.argc > 2 && in[2].is_string() ? in.cx.to_string(in[2]) : std::string();
 		o.video_bits = int_of<uint32_t>(num_arg(in, 3, 2500000));
 		o.audio_bits = int_of<uint32_t>(num_arg(in, 4, 128000));
+
 		auto link = std::make_shared<impl::recorder_link>();
 		link->inbox = m->inbox;
 		link->id = m->next_recorder++;
+
 		auto rec = media::recorder_create(track(0), track(1), o, link);
 		if(!rec) return in.cx.int32(0);
+
 		m->recorders[link->id] = rec;
 		return in.cx.int32(link->id);
 	}
@@ -1193,9 +1498,12 @@ namespace yurba::html::js
 	value engine::impl::n_recorder_call(const args& in)
 	{
 		impl* m = self(in.cx);
-		int id = int_arg(in, 0), op = int_arg(in, 1);
+		int id = int_arg(in, 0);
+		int op = int_arg(in, 1);
+
 		auto it = m->recorders.find(id);
 		if(it == m->recorders.end()) return value::boolean(false);
+
 		switch(op)
 		{
 		case 0:
@@ -1216,19 +1524,65 @@ namespace yurba::html::js
 		return value::boolean(true);
 	}
 
+	namespace
+	{
+		// a media element's sound for Web Audio: silence while the page may not read what the element plays
+		class media_tap : public html::audio_capture_reader
+		{
+				std::shared_ptr<html::audio_capture_reader> m_reader;
+				std::shared_ptr<std::atomic<bool>> m_silent;
+				mutable int m_channels = 1; // as the consumer last heard it
+
+			public:
+				media_tap(std::shared_ptr<html::audio_capture_reader> reader, std::shared_ptr<std::atomic<bool>> silent)
+					: m_reader(std::move(reader)), m_silent(std::move(silent))
+				{
+				}
+
+				int sample_rate() const override { return m_reader->sample_rate(); }
+
+				int channels() const override
+				{
+					m_channels = m_reader->channels();
+					return m_channels;
+				}
+
+				bool live() const override { return m_reader->live(); }
+
+				size_t available() const override { return m_reader->available(); }
+
+				int read(float* out, int frames) override
+				{
+					int n = m_reader->read(out, frames);
+					if(*m_silent && n > 0) std::fill(out, out + size_t(n) * m_channels, 0.0f);
+					return n;
+				}
+		};
+	} // namespace
+
 	// false: the player can't hand over its sound and keeps playing it
 	value engine::impl::n_wa_media(const args& in)
 	{
 		impl* m = self(in.cx);
-		int32_t ctx = int_arg(in, 0), node = int_arg(in, 1), media = int_arg(in, 2);
+		int32_t ctx = int_arg(in, 0);
+		int32_t node = int_arg(in, 1);
+		int32_t media = int_arg(in, 2);
+
 		impl::audio_ctx* a = audio_by_id(m, ctx);
 		impl::media_rec* r = m->media_of(media);
 		if(!a || !r) return value::boolean(false);
+
 		auto player = r->player.lock();
 		if(!player) return value::boolean(false);
+
 		auto reader = player->audio_tap();
 		if(!reader) return value::boolean(false);
-		a->g->set_stream(node, reader);
+
+		r->silent = std::make_shared<std::atomic<bool>>(false);
+		r->update_silence();
+
+		if(r->tainted && r->loader) m->report_silent_media(r->loader->url);
+		a->g->set_stream(node, std::make_shared<media_tap>(reader, r->silent));
 		return value::boolean(true);
 	}
 
@@ -1238,12 +1592,15 @@ namespace yurba::html::js
 		impl::audio_ctx* a = audio_of(m, in);
 		if(!a) return in.cx.int32(0);
 		if(a->worklet_op) return in.cx.int32(a->worklet_op);
+
 		std::shared_ptr<host> net = m->h->worker_host(m->url);
 		if(!net) return in.cx.int32(0);
+
 		auto link = std::make_shared<worker_link>();
 		int op = m->next_net_op++;
 		link->page = m->inbox;
 		link->op = op;
+
 		auto pipe = std::make_shared<webaudio::worklet_pipe>();
 		pipe->realtime = !a->offline;
 		std::weak_ptr<worker_link> weak = link;
@@ -1251,11 +1608,14 @@ namespace yurba::html::js
 		{
 			if(auto l = weak.lock()) l->notify();
 		};
+
 		net_op entry;
 		entry.worker = link;
 		m->net_ops[op] = entry;
+
 		// the worklet scope reads its sample rate from this name
 		std::string name = std::string(1, '\x01') + "audioworklet:" + std::to_string(a->g->sample_rate());
+
 		try
 		{
 			std::thread(run_worker, link, net, m->url, std::string(), true, name, false, pipe).detach();
@@ -1265,6 +1625,7 @@ namespace yurba::html::js
 			m->net_ops.erase(op);
 			return in.cx.int32(0);
 		}
+
 		a->worklet = pipe;
 		a->worklet_link = link;
 		a->worklet_op = op;
@@ -1274,21 +1635,28 @@ namespace yurba::html::js
 
 	value engine::impl::n_wa_param(const args& in)
 	{
-		int32_t ctx = int_arg(in, 0), node = int_arg(in, 1);
-		double def = num_arg(in, 2), lo = num_arg(in, 3), hi = num_arg(in, 4);
+		int32_t ctx = int_arg(in, 0);
+		int32_t node = int_arg(in, 1);
+		double def = num_arg(in, 2);
+		double lo = num_arg(in, 3);
+		double hi = num_arg(in, 4);
 		bool arate = in.argc > 5 && in.cx.to_bool(in[5]);
+
 		if(impl::audio_ctx* a = audio_by_id(self(in.cx), ctx)) a->g->add_param(node, def, lo, hi, arate);
 		return value();
 	}
 
 	value engine::impl::n_wa_outputs(const args& in)
 	{
-		int32_t ctx = int_arg(in, 0), node = int_arg(in, 1);
+		int32_t ctx = int_arg(in, 0);
+		int32_t node = int_arg(in, 1);
 		if(in.argc < 3 || !in[2].is_array()) return value();
+
 		std::vector<int> ch;
 		int64_t n = std::min<int64_t>(64, in.cx.length(in[2]));
 		for(uint32_t i = 0; i < (uint32_t) n; i++)
 			ch.push_back(std::clamp(in.cx.to_int32(in.cx.get_index(in[2], i)), 1, 32));
+
 		if(impl::audio_ctx* a = audio_by_id(self(in.cx), ctx)) a->g->set_output_channels(node, ch);
 		return value();
 	}
@@ -1296,12 +1664,17 @@ namespace yurba::html::js
 	value engine::impl::n_wa_stream(const args& in)
 	{
 		impl* m = self(in.cx);
-		int32_t ctx = int_arg(in, 0), node = int_arg(in, 1), track = int_arg(in, 2);
+		int32_t ctx = int_arg(in, 0);
+		int32_t node = int_arg(in, 1);
+		int32_t track = int_arg(in, 2);
+
 		impl::audio_ctx* a = audio_by_id(m, ctx);
 		auto it = m->tracks.find(track);
 		if(!a || it == m->tracks.end()) return value::boolean(false);
+
 		auto reader = it->second.src->audio_reader();
 		if(!reader) return value::boolean(false);
+
 		a->g->set_stream(node, reader);
 		return value::boolean(true);
 	}
@@ -1312,9 +1685,12 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		impl::audio_ctx* a = audio_by_id(m, int_arg(in, 0));
 		if(!a) return in.cx.int32(0);
+
 		auto sink = std::make_shared<webaudio::stream_sink>();
 		a->g->set_sink(int_arg(in, 1), sink);
+
 		auto src = std::make_shared<fed_source>(in.argc > 2 ? in.cx.to_string(in[2]) : std::string(), sink, a->g->sample_rate());
+
 		int id = m->next_track++;
 		m->tracks[id] = {std::make_shared<track_source>(src), html::capture_audio, true, src};
 		return in.cx.int32(id);
@@ -1326,15 +1702,29 @@ namespace yurba::html::js
 		NODE_ARG(el, 0);
 		auto me = std::dynamic_pointer_cast<el_media>(el);
 		if(!me || !m->doc) return in.cx.int32(0);
+
 		int id = m->next_media++;
 		auto player = media::create_player(std::make_shared<media_link>(m->inbox, id), me->is_video());
 		if(!player) return in.cx.int32(0);
+
 		me->set_player(player);
+
+		// the elements the page dropped, with the data they had loaded
+		std::erase_if(m->media,
+		              [m](const auto& rec)
+		              {
+						  if(!rec.second.el.expired()) return false;
+						  if(rec.second.loader) rec.second.loader->cancel(m->h);
+						  return true;
+					  });
+
 		impl::media_rec r;
 		r.el = me;
 		r.player = player;
+
 		impl* root = m->root_frame ? m->root_frame : m;
 		if(root->audio_muted && player->set_output_muted(true)) r.quiet_volume++;
+
 		m->media[id] = r;
 		return in.cx.int32(id);
 	}
@@ -1345,25 +1735,37 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		int id = media_id(in);
 		if(in.argc < 2) return value::boolean(false);
+
 		std::string url = in.cx.to_string(in[1]);
 		std::string type = in.argc > 3 ? in.cx.to_string(in[3]) : std::string();
+
 		impl::media_rec* r = m->media_of(id);
 		if(!r) return value::boolean(false);
+
 		if(r->loader) r->loader->cancel(m->h);
+
 		auto loader = std::make_shared<media_loader>(m->next_loader++, url);
 		loader->m_inbox = m->inbox;
 		r->loader = loader;
+		r->drop_source();
+
 		uint8_t* data = nullptr;
 		size_t size = 0;
 		if(in.argc > 2 && in[2].is_array_buffer() && in.cx.array_buffer_data(in[2], data, size))
 		{
 			loader->set_bytes(std::string(reinterpret_cast<const char*>(data), size), type);
+			r->set_source(false);
 			if(auto player = r->player.lock()) player->load(loader, loader->url);
 		}
 		else
 		{
-			loader->start(m->h);
+			// after this script, which may still set crossorigin (Chrome selects the source in a task too)
+			net_event e;
+			e.op = loader->id;
+			e.kind = net_event::k_media_fetch;
+			m->inbox->push(std::move(e));
 		}
+
 		return value::boolean(true);
 	}
 
@@ -1372,8 +1774,12 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		impl::media_rec* r = m->media_of(media_id(in));
 		if(!r) return value::boolean(false);
+
 		if(r->loader) r->loader->cancel(m->h);
 		r->loader.reset();
+		r->drop_source();
+		r->set_source(false); // the page brings the data itself
+
 		auto player = r->player.lock();
 		return value::boolean(player && player->attach_source());
 	}
@@ -1383,9 +1789,12 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		impl::media_rec* r = m->media_of(media_id(in));
 		if(!r) return value();
+
 		if(r->loader) r->loader->cancel(m->h);
 		r->loader.reset();
+		r->drop_source();
 		r->running = false;
+
 		if(auto player = r->player.lock()) player->unload();
 		return value();
 	}
@@ -1396,7 +1805,10 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		auto player = m->player_of(media_id(in));
 		if(!player) return value();
-		double a = num_arg(in, 2), b = num_arg(in, 3);
+
+		double a = num_arg(in, 2);
+		double b = num_arg(in, 3);
+
 		switch(int_arg(in, 1, -1))
 		{
 		case 0:
@@ -1435,6 +1847,7 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		auto player = m->player_of(media_id(in));
 		if(!player) return value::null();
+
 		media_status st = player->status();
 		value arr = in.cx.array();
 		uint32_t i = 0;
@@ -1442,6 +1855,7 @@ namespace yurba::html::js
 		    {st.current_time, st.duration, st.paused ? 1.0 : 0.0, st.ended ? 1.0 : 0.0, st.seeking ? 1.0 : 0.0, double(st.ready_state),
 		     double(st.network_state), double(st.error), double(st.video_width), double(st.video_height)})
 			in.cx.set_index(arr, i++, in.cx.num(v));
+
 		time_ranges(in.cx, st.buffered, arr, i);
 		time_ranges(in.cx, st.seekable, arr, i);
 		return arr;
@@ -1460,6 +1874,7 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		auto player = m->player_of(media_id(in));
 		if(!player || in.argc < 2) return in.cx.str("InvalidStateError");
+
 		std::string error;
 		int sb = player->add_source_buffer(in.cx.to_string(in[1]), error);
 		return sb >= 0 ? in.cx.int32(sb) : in.cx.str(error);
@@ -1472,8 +1887,11 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		auto player = m->player_of(media_id(in));
 		if(!player) return value();
+
 		int sb = int_arg(in, 1, -1);
-		double a = num_arg(in, 3), b = num_arg(in, 4);
+		double a = num_arg(in, 3);
+		double b = num_arg(in, 4);
+
 		switch(int_arg(in, 2, -1))
 		{
 		case 0:
@@ -1511,13 +1929,18 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		auto player = m->player_of(media_id(in));
 		if(!player || in.argc < 3) return value::boolean(false);
+
 		uint8_t* data = nullptr;
 		size_t size = 0;
+
 		// Convert numbers first; valueOf could detach the buffer.
-		double off = num_arg(in, 3), len = num_arg(in, 4, -1);
+		double off = num_arg(in, 3);
+		double len = num_arg(in, 4, -1);
+
 		if(!in[2].is_array_buffer() || !in.cx.array_buffer_data(in[2], data, size)) return value::boolean(false);
 		if(in.argc <= 4) len = double(size);
 		if(!(off >= 0) || !(len >= 0) || off + len > double(size)) return value::boolean(false);
+
 		std::string bytes(reinterpret_cast<const char*>(data) + static_cast<size_t>(off), static_cast<size_t>(len));
 		return value::boolean(player->append(int_arg(in, 1, -1), std::move(bytes)));
 	}
@@ -1529,34 +1952,48 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		int id = media_id(in);
 		auto player = m->player_of(id);
+
 		value arr = in.cx.array();
+
 		auto put = [&](int status, const std::string& init)
 		{
 			in.cx.set_index(arr, 0, in.cx.int32(status));
 			in.cx.set_index(arr, 1, init.empty() ? value::null() : in.cx.array_buffer(init));
 			return arr;
 		};
+
 		if(!player) return put(3, {});
+
 		int sb = int_arg(in, 1, -1);
 		int keys_id = int_arg(in, 2, 0);
+
 		std::string bytes;
 		if(in.argc > 3)
 		{
 			uint8_t* data = nullptr;
 			size_t size = 0;
+
 			// Convert numbers first; valueOf could detach the buffer.
-			double off = num_arg(in, 4), len = num_arg(in, 5);
+			double off = num_arg(in, 4);
+			double len = num_arg(in, 5);
+
 			if(!in[3].is_array_buffer() || !in.cx.array_buffer_data(in[3], data, size)) return put(3, {});
 			if(in.argc <= 5) len = double(size);
 			if(!(off >= 0) || !(len >= 0) || off + len > double(size)) return put(3, {});
+
 			bytes.assign(reinterpret_cast<const char*>(data) + static_cast<size_t>(off), static_cast<size_t>(len));
 		}
+
 		auto& stream = m->eme_streams[{id, sb}];
 		if(!stream) stream = std::make_unique<eme::cenc_stream>();
+
 		auto kit = m->eme_keys.find(keys_id);
 		const eme::key_store* keys = kit == m->eme_keys.end() ? nullptr : &kit->second;
-		std::string out, init;
+
+		std::string out;
+		std::string init;
 		eme::key_id missing{};
+
 		switch(stream->feed(std::move(bytes), keys, out, init, missing))
 		{
 		case eme::cenc_stream::appended:
@@ -1582,22 +2019,30 @@ namespace yurba::html::js
 		}
 		// read the array first: its getters could drop this key store
 		std::vector<std::pair<eme::key_id, eme::key>> found;
+
 		int64_t len = 0;
 		in.cx.to_int64(len, in.cx.get(in[1], "length"));
+
 		for(int64_t i = 0; i + 1 < len; i += 2)
 		{
-			value k = in.cx.get_index(in[1], uint32_t(i)), v = in.cx.get_index(in[1], uint32_t(i + 1));
+			value k = in.cx.get_index(in[1], uint32_t(i));
+			value v = in.cx.get_index(in[1], uint32_t(i + 1));
 			if(k.is_exception() || v.is_exception()) break;
-			uint8_t *kd = nullptr, *vd = nullptr;
-			size_t ks = 0, vs = 0;
+
+			uint8_t* kd = nullptr;
+			uint8_t* vd = nullptr;
+			size_t ks = 0;
+			size_t vs = 0;
 			if(!k.is_array_buffer() || !v.is_array_buffer() || !in.cx.array_buffer_data(k, kd, ks) || !in.cx.array_buffer_data(v, vd, vs) ||
 			   ks != 16 || vs != 16)
 				continue;
+
 			std::pair<eme::key_id, eme::key> kv;
 			memcpy(kv.first.data(), kd, 16);
 			memcpy(kv.second.data(), vd, 16);
 			found.push_back(kv);
 		}
+
 		auto& store = m->eme_keys[id];
 		for(const auto& kv : found)
 			store.keys[kv.first] = kv.second;
@@ -1616,6 +2061,7 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		auto player = m->player_of(media_id(in));
+
 		value arr = in.cx.array();
 		uint32_t i = 0;
 		time_ranges(in.cx, player ? player->buffered(int_arg(in, 1, -1)) : std::vector<media_time_range>(), arr, i);
@@ -1638,6 +2084,7 @@ namespace yurba::html::js
 		uint8_t* data = nullptr;
 		size_t size = 0;
 		if(in.argc <= index || !in[index].is_array_buffer() || !in.cx.array_buffer_data(in[index], data, size)) return false;
+
 		out.assign(reinterpret_cast<const float*>(data), reinterpret_cast<const float*>(data) + size / sizeof(float));
 		return true;
 	}
@@ -1656,13 +2103,16 @@ namespace yurba::html::js
 		bool offline = in.argc > 0 && in.cx.to_bool(in[0]);
 		int32_t channels = int_arg(in, 1, 2);
 		double rate = num_arg(in, 3, 0);
+
 		impl::audio_ctx ctx;
 		ctx.offline = offline;
 		if(!offline && m->doc) ctx.dev = media::audio_open();
 		if(!offline) rate = ctx.dev ? ctx.dev->sample_rate() : (rate > 0 ? rate : 48000);
 		if(!(rate >= 3000 && rate <= 768000)) return in.cx.throw_range_error("the sample rate is not supported");
+
 		int id = m->next_audio++;
 		ctx.g = std::make_shared<webaudio::graph>(rate, std::clamp<int32_t>(channels, 1, webaudio::max_channels), offline);
+
 		std::shared_ptr<net_inbox> inbox = m->inbox;
 		auto push = [inbox, id](int code, int node, std::string&& data, double number, bool flag)
 		{
@@ -1676,20 +2126,25 @@ namespace yurba::html::js
 			e.flag = flag;
 			inbox->push(std::move(e));
 		};
+
 		ctx.g->on_ended = [push](int node)
 		{
 			push(1, node, {}, 0, false);
 		};
+
 		ctx.g->on_script = [push](int node, std::vector<std::vector<float>>&& data)
 		{
 			push(2, node, planar(data), double(data.size()), false);
 		};
+
 		ctx.g->on_audible = [push](bool on)
 		{
 			push(5, 0, {}, 0, on);
 		};
+
 		impl* root = m->root_frame ? m->root_frame : m;
 		if(root->audio_muted) ctx.g->set_muted(true);
+
 		double latency = ctx.dev ? ctx.dev->latency() : 0;
 		if(ctx.dev)
 		{
@@ -1704,7 +2159,9 @@ namespace yurba::html::js
 			r->g = ctx.g;
 			ctx.dev->start(r);
 		}
+
 		m->audio[id] = std::move(ctx);
+
 		value arr = in.cx.array();
 		in.cx.set_index(arr, 0, in.cx.int32(id));
 		in.cx.set_index(arr, 1, in.cx.num(rate));
@@ -1718,14 +2175,17 @@ namespace yurba::html::js
 		int32_t ctx_id = int_arg(in, 0);
 		auto found = m->audio.find(ctx_id);
 		if(found == m->audio.end()) return value();
+
 		// argument conversion can run JS that closes the context; look the record up again
 		std::shared_ptr<webaudio::graph> keep = found->second.g;
 		webaudio::graph& g = *keep;
+
 		auto rec = [&]() -> impl::audio_ctx*
 		{
 			auto it = m->audio.find(ctx_id);
 			return it == m->audio.end() ? nullptr : &it->second;
 		};
+
 		int op = int_arg(in, 1, -1);
 		auto i = [&](int k, int32_t def = 0)
 		{
@@ -1735,6 +2195,7 @@ namespace yurba::html::js
 		{
 			return num_arg(in, k, def);
 		};
+
 		switch(op)
 		{
 		case 0:
@@ -1797,9 +2258,11 @@ namespace yurba::html::js
 		}
 		case 15:
 		{
-			int node = i(2), buffer = i(3);
+			int node = i(2);
+			int buffer = i(3);
 			impl::audio_ctx* a = rec();
 			if(!a) break;
+
 			auto it = a->buffers.find(buffer);
 			g.set_buffer(node, it == a->buffers.end() ? nullptr : it->second);
 			break;
@@ -1814,25 +2277,31 @@ namespace yurba::html::js
 		{
 			auto data = std::make_shared<webaudio::buffer_data>();
 			data->sample_rate = d(2, g.sample_rate());
+
 			if(in.argc > 3 && in[3].is_array())
 			{
 				value len_v = in.cx.get(in[3], "length");
 				int64_t n = 0;
 				in.cx.to_int64(n, len_v);
+
 				for(int64_t c = 0; c < std::min<int64_t>(n, webaudio::max_channels); c++)
 				{
 					value ab = in.cx.get_index(in[3], uint32_t(c));
 					uint8_t* p = nullptr;
 					size_t size = 0;
 					std::vector<float> ch;
+
 					if(ab.is_array_buffer() && in.cx.array_buffer_data(ab, p, size))
 						ch.assign(reinterpret_cast<const float*>(p), reinterpret_cast<const float*>(p) + size / sizeof(float));
+
 					data->length = c == 0 ? ch.size() : std::min(data->length, ch.size());
 					data->channels.push_back(std::move(ch));
 				}
 			}
+
 			impl::audio_ctx* a = rec();
 			if(data->channels.empty() || !a) return in.cx.int32(0);
+
 			int id = a->next_buffer++;
 			a->buffers[id] = data;
 			return in.cx.int32(id);
@@ -1846,7 +2315,8 @@ namespace yurba::html::js
 		}
 		case 17:
 		{
-			std::vector<float> re, im;
+			std::vector<float> re;
+			std::vector<float> im;
 			floats_of(in, 3, re);
 			floats_of(in, 4, im);
 			g.set_periodic_wave(i(2), std::move(re), std::move(im), i(5, 1) != 0);
@@ -1854,7 +2324,8 @@ namespace yurba::html::js
 		}
 		case 18:
 		{
-			std::vector<float> ff, fb;
+			std::vector<float> ff;
+			std::vector<float> fb;
 			floats_of(in, 3, ff);
 			floats_of(in, 4, fb);
 			g.set_iir(i(2), std::vector<double>(ff.begin(), ff.end()), std::vector<double>(fb.begin(), fb.end()));
@@ -1865,11 +2336,14 @@ namespace yurba::html::js
 			auto s = g.shared(i(2));
 			uint8_t* p = nullptr;
 			size_t size = 0;
+
 			// Convert numbers first; valueOf could detach the buffer.
 			int32_t kind = i(3);
 			size_t fft = size_t(std::clamp<int32_t>(i(5, 2048), 32, 32768));
 			double smoothing = std::clamp(d(6, 0.8), 0.0, 1.0);
+
 			if(!s || in.argc < 5 || !in[4].is_array_buffer() || !in.cx.array_buffer_data(in[4], p, size)) break;
+
 			size_t n = size / sizeof(float);
 			if(kind == 0)
 				webaudio::graph::analyser_time(*s, reinterpret_cast<float*>(p), std::min(n, fft));
@@ -1885,6 +2359,7 @@ namespace yurba::html::js
 		case 21:
 		{
 			std::vector<std::vector<float>> data;
+
 			if(in.argc > 3 && in[3].is_array())
 			{
 				value len_v = in.cx.get(in[3], "length");
@@ -1899,6 +2374,7 @@ namespace yurba::html::js
 						data.emplace_back(reinterpret_cast<const float*>(p), reinterpret_cast<const float*>(p) + size / sizeof(float));
 				}
 			}
+
 			g.script_output(i(2), std::move(data));
 			break;
 		}
@@ -1908,7 +2384,9 @@ namespace yurba::html::js
 			size_t length = size_t(std::max(0.0, d(2)));
 			auto inbox = m->inbox;
 			int id = ctx_id;
+
 			m->audio_jobs++;
+
 			std::thread(
 				[graph, length, inbox, id]
 				{
@@ -1934,6 +2412,7 @@ namespace yurba::html::js
 						e.number = 0;
 						e.data.clear();
 					}
+
 					inbox->push(std::move(e));
 				})
 				.detach();
@@ -1948,13 +2427,16 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		uint8_t* data = nullptr;
 		size_t size = 0;
+
 		// Convert numbers first; valueOf could detach the buffer.
 		double rate = num_arg(in, 1, 48000);
 		if(in.argc < 1 || !in[0].is_array_buffer() || !in.cx.array_buffer_data(in[0], data, size) || !m->doc) return in.cx.int32(0);
+
 		int job = m->next_audio++;
 		std::string bytes(reinterpret_cast<const char*>(data), size);
 		auto inbox = m->inbox;
 		m->audio_jobs++;
+
 		// the decoder is stateless, so any thread may call it
 		std::thread(
 			[bytes = std::move(bytes), rate, inbox, job]
@@ -1963,10 +2445,12 @@ namespace yurba::html::js
 				e.op = job;
 				e.kind = net_event::k_audio;
 				e.code = 4;
+
 				webaudio::buffer_data b;
 				std::string error;
 				double file_rate = 0;
 				bool ok = false;
+
 				try
 				{
 					ok = media::audio_decode(bytes, file_rate, b.channels, error);
@@ -1975,6 +2459,7 @@ namespace yurba::html::js
 				{
 					ok = false;
 				}
+
 				try
 				{
 					if(ok && file_rate > 0)
@@ -1996,23 +2481,37 @@ namespace yurba::html::js
 					e.data.clear();
 					e.text = "Unable to decode audio data";
 				}
+
 				inbox->push(std::move(e));
 			})
 			.detach();
+
 		return in.cx.int32(job);
 	}
 
 	value engine::impl::n_wa_biquad_response(const args& in)
 	{
-		uint8_t *f = nullptr, *mg = nullptr, *ph = nullptr;
-		size_t fs = 0, ms = 0, ps = 0;
+		uint8_t* f = nullptr;
+		uint8_t* mg = nullptr;
+		uint8_t* ph = nullptr;
+		size_t fs = 0;
+		size_t ms = 0;
+		size_t ps = 0;
+
 		if(in.argc < 9) return value();
+
 		// Convert numbers first; valueOf could detach the buffers.
 		int32_t type = int_arg(in, 1);
-		double rate = num_arg(in, 0, 48000), freq = num_arg(in, 2), detune = num_arg(in, 3), q = num_arg(in, 4), gain = num_arg(in, 5);
+		double rate = num_arg(in, 0, 48000);
+		double freq = num_arg(in, 2);
+		double detune = num_arg(in, 3);
+		double q = num_arg(in, 4);
+		double gain = num_arg(in, 5);
+
 		if(!in[6].is_array_buffer() || !in[7].is_array_buffer() || !in[8].is_array_buffer() || !in.cx.array_buffer_data(in[6], f, fs) ||
 		   !in.cx.array_buffer_data(in[7], mg, ms) || !in.cx.array_buffer_data(in[8], ph, ps))
 			return value();
+
 		size_t n = std::min({fs, ms, ps}) / sizeof(float);
 		webaudio::graph::biquad_response(type, rate, freq, detune, q, gain, reinterpret_cast<const float*>(f), reinterpret_cast<float*>(mg),
 		                                 reinterpret_cast<float*>(ph), n);

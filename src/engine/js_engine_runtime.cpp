@@ -19,15 +19,19 @@ namespace yurba::html::js
 		impl* root = root_frame ? root_frame : this;
 		impl* old = root->focus_frame;
 		if(old == to) return;
+
 		if(old && old->alive() && !old->window_detached && old->doc && old->doc->focused())
 		{
 			auto scope = old->enter();
 			old->script_focus(nullptr);
 			if(root->focus_frame != old) return; // a handler moved it
 		}
+
 		root->focus_frame = to;
 		if(to && to->h) to->h->frame_focused();
+
 		if(!root->view_focused) return;
+
 		if(old) old->frame_window(false);
 		if(to) to->frame_window(true);
 	}
@@ -35,6 +39,7 @@ namespace yurba::html::js
 	void engine::impl::frame_window(bool on)
 	{
 		if(!alive() || window_detached) return;
+
 		auto scope = enter();
 		value arg = cx().boolean(on);
 		hook("framewindow", 1, &arg);
@@ -48,6 +53,7 @@ namespace yurba::html::js
 	bool engine::impl::forms_blocked() const
 	{
 		if(!sandboxed(sb_forms)) return false;
+
 		h->console_message(console_error, "Blocked form submission in '" + url +
 		                                      "' because the form's frame is sandboxed and the 'allow-forms' permission is not set.");
 		return true;
@@ -56,19 +62,24 @@ namespace yurba::html::js
 	int engine::impl::parse_sandbox(const char* attr)
 	{
 		if(!attr) return 0;
+
 		int flags = sb_on;
 		std::string s = attr;
 		for(auto& c : s)
 			c = (char) tolower((unsigned char) c);
+
 		size_t i = 0;
 		while(i < s.size())
 		{
 			while(i < s.size() && isspace((unsigned char) s[i]))
 				i++;
+
 			size_t j = i;
 			while(j < s.size() && !isspace((unsigned char) s[j]))
 				j++;
+
 			std::string t = s.substr(i, j - i);
+
 			if(t == "allow-same-origin")
 				flags |= sb_same_origin;
 			else if(t == "allow-scripts")
@@ -83,6 +94,7 @@ namespace yurba::html::js
 				flags |= sb_modals;
 			else if(t == "allow-downloads")
 				flags |= sb_downloads;
+
 			i = j;
 		}
 		return flags;
@@ -98,10 +110,22 @@ namespace yurba::html::js
 		return root_frame->tainted_canvases.contains({doc->container(), id});
 	}
 
+	bool engine::impl::image_clean(const std::string& image_url) const
+	{
+		if(cors::scheme_of(image_url) == "data") return true;
+
+		const std::string origin = page_origin();
+		if(origin == "null" || cors::origin_of(image_url) != origin) return false;
+
+		const std::string from = h->image_final_url(image_url);
+		return from.empty() || cors::origin_of(from) == origin;
+	}
+
 	const css_selector::vector& engine::impl::selector(const std::string& text)
 	{
 		auto it = selectors.find(text);
 		if(it != selectors.end()) return it->second;
+
 		if(selectors.size() > 2000) selectors.clear();
 		return selectors[text] = parse_selector_list(normalize(text, f_componentize), strict_mode, doc->mode());
 	}
@@ -118,8 +142,8 @@ namespace yurba::html::js
 
 	void engine::impl::attr_of_image(const element::ptr& el, const std::string& name)
 	{
-		// srcset and sizes choose the URL too (lh.imageCurrent)
-		// only <img> is an el_image (document::create_element): a tag test, not a cast per attribute write
+		// srcset and sizes choose the URL too (lh.imageCurrent); only <img> is an el_image (document::create_element),
+		// so a tag test instead of a cast per attribute write
 		if(el->tag() == _img_ && (name == "src" || name == "srcset" || name == "sizes")) img_generation++;
 	}
 
@@ -143,12 +167,14 @@ namespace yurba::html::js
 	void engine::impl::note_tree(const element::ptr& root)
 	{
 		if(named_generation == UINT32_MAX || named_pending_overflow || !root) return;
+
 		if(named_pending.size() >= 512)
 		{
 			named_pending_overflow = true;
 			named_pending.clear();
 			return;
 		}
+
 		named_pending.push_back(root);
 	}
 
@@ -163,14 +189,18 @@ namespace yurba::html::js
 				n++;
 			return n;
 		};
+
 		const element* x = a.get();
 		const element* y = b.get();
-		int dx = depth(x), dy = depth(y);
+		int dx = depth(x);
+		int dy = depth(y);
+
 		if(!dx || !dy) return false;
 		for(; dx > dy + 1; dx--)
 			x = x->parent_ptr();
 		for(; dy > dx + 1; dy--)
 			y = y->parent_ptr();
+
 		// one level apart at most: is one an ancestor of the other?
 		if(dx == dy + 1)
 		{
@@ -184,15 +214,19 @@ namespace yurba::html::js
 			y = y->parent_ptr();
 			dy--;
 		}
+
 		if(x == y) return true; // a == b
+
 		while(x->parent_ptr() != y->parent_ptr())
 		{
 			x = x->parent_ptr();
 			y = y->parent_ptr();
 			if(!x || !y) return false; // not in the same tree
 		}
+
 		const element* common = x->parent_ptr();
 		if(!common) return false;
+
 		for(const auto& c : common->children())
 		{
 			if(c.get() == x) return true;
@@ -204,11 +238,14 @@ namespace yurba::html::js
 	bool engine::impl::has_key(const element::ptr& el, const std::string& key, bool named)
 	{
 		if(!el || !connected(el)) return false;
+
 		const char* id = el->get_attr("id");
 		if(id && key == id) return true;
 		if(!named) return false;
+
 		string_id t = el->tag();
 		if(t != _form_ && t != _img_ && t != _embed_ && t != _object_ && t != _iframe_) return false;
+
 		const char* n = el->get_attr("name");
 		return n && key == n;
 	}
@@ -218,12 +255,14 @@ namespace yurba::html::js
 	{
 		auto ins = index.emplace(key, el);
 		if(ins.second) return;
+
 		element::ptr old = ins.first->second.lock();
 		if(old == el)
 		{
 			if(incremental && named_duplicates.contains(key)) named_pending_overflow = true;
 			return;
 		}
+
 		named_duplicates.insert(key);
 		if(incremental && (!has_key(old, key, named) || precedes(el, old))) ins.first->second = el;
 	}
@@ -246,11 +285,13 @@ namespace yurba::html::js
 						index_key(id_index, id, el, incremental, false);
 					}
 				}
+
 				string_id t = el->tag();
 				if(t == _form_ || t == _img_ || t == _embed_ || t == _object_ || t == _iframe_)
 				{
 					const char* n = el->get_attr("name");
 					const char* id = el->get_attr("id");
+
 					// an object (and an image with a name) is also document.<id>
 					if(id && *id && (t == _object_ || (t == _img_ && n && *n))) doc_items_seen.push_back(id);
 					if(n && *n)
@@ -262,6 +303,7 @@ namespace yurba::html::js
 					if(id && *id) note_document_named(id);
 				}
 			}
+
 			const auto& children = el->children();
 			for(auto it = children.rbegin(); it != children.rend(); ++it)
 				stack.push_back(*it);
@@ -271,6 +313,7 @@ namespace yurba::html::js
 	void engine::impl::update_named_index(bool full)
 	{
 		if(!full && named_generation == tree_generation) return;
+
 		if(!full && named_generation != UINT32_MAX && !named_pending_overflow)
 		{
 			std::vector<element::ptr> pending;
@@ -285,6 +328,7 @@ namespace yurba::html::js
 				return;
 			}
 		}
+
 		named_index.clear();
 		id_index.clear();
 		named_duplicates.clear();
@@ -293,13 +337,16 @@ namespace yurba::html::js
 		named_pending_overflow = false;
 		named_generation = tree_generation;
 		doc_items_check = true;
+
 		index_subtree(doc->root(), false);
 	}
 
 	element::ptr engine::impl::named_lookup(const std::string& key, bool named)
 	{
 		auto& index = named ? named_index : id_index;
+
 		update_named_index();
+
 		auto it = index.find(key);
 		element::ptr el = it != index.end() ? it->second.lock() : nullptr;
 		if(it != index.end() && !has_key(el, key, named))
@@ -308,6 +355,7 @@ namespace yurba::html::js
 			it = index.find(key);
 			el = it != index.end() ? it->second.lock() : nullptr;
 		}
+
 		return el;
 	}
 
@@ -315,8 +363,10 @@ namespace yurba::html::js
 	{
 		load_report = false;
 		if(!parent_frame || !parent_frame->alive()) return;
+
 		auto el = frame_element.lock();
 		if(!el) return;
+
 		context pc = parent_frame->cx();
 		post_hook_task(parent_frame, {pc.str("frameloadevent"), parent_frame->wrap(el)});
 	}
@@ -344,6 +394,7 @@ namespace yurba::html::js
 	element::ptr engine::impl::frame_at(uint32_t index)
 	{
 		if(!doc || !doc->root()) return nullptr;
+
 		element::ptr found;
 		std::function<bool(const element::ptr&)> walk = [&](const element::ptr& el)
 		{
@@ -355,11 +406,13 @@ namespace yurba::html::js
 					found = c;
 					return true;
 				}
+
 				// the content of a <template> is inert: its iframes are no frames
 				if(c->tag() != _template_ && walk(c)) return true;
 			}
 			return false;
 		};
+
 		walk(doc->root());
 		return found;
 	}
@@ -369,20 +422,26 @@ namespace yurba::html::js
 	element::ptr engine::impl::document_named(const std::string& key)
 	{
 		if(!doc || !doc->root() || key.empty()) return nullptr;
+
 		auto fits = [&](const element::ptr& el)
 		{
 			string_id t = el->tag();
 			if(t != _form_ && t != _img_ && t != _embed_ && t != _object_ && t != _iframe_) return false;
+
 			const char* n = el->get_attr("name");
 			if(n && key == n) return true;
+
 			const char* id = el->get_attr("id");
 			return id && key == id && (t == _object_ || (t == _img_ && n && *n));
 		};
+
 		element::ptr el = named_lookup(key, true);
 		if(!el) return nullptr;
 		if(fits(el)) return el;
+
 		// the index keeps the first element of a name; a later one may be what the document gives
 		if(!named_duplicates.contains(key)) return nullptr;
+
 		std::vector<element::ptr> stack{doc->root()};
 		while(!stack.empty())
 		{
@@ -390,6 +449,7 @@ namespace yurba::html::js
 			stack.pop_back();
 			if(el->is_text() || el->is_comment()) continue;
 			if(!hidden(el) && fits(el)) return el;
+
 			const auto& children = el->children();
 			for(auto it = children.rbegin(); it != children.rend(); ++it)
 				stack.push_back(*it);
@@ -423,26 +483,32 @@ namespace yurba::html::js
 	bool engine::impl::is_custom_element_name(const char* name)
 	{
 		if(!name || name[0] < 'a' || name[0] > 'z' || !strchr(name, '-')) return false;
+
 		for(const char* p = name; *p; p++)
 			if(*p >= 'A' && *p <= 'Z') return false;
+
 		static const char* const reserved[] = {"annotation-xml", "color-profile",    "font-face",      "font-face-src",
 		                                       "font-face-uri",  "font-face-format", "font-face-name", "missing-glyph"};
 		for(const char* r : reserved)
 			if(!strcmp(name, r)) return false;
+
 		return true;
 	}
 
 	value engine::impl::proto_for(const element::ptr& el)
 	{
 		const char* name = el->is_comment() ? "#comment" : el->is_text() ? "#text" : el->get_tagName();
+
 		auto it = protos.find(name);
 		// a valid custom element name is an HTMLElement before (or without) its definition, as in Chrome
 		if(it == protos.end() && !el->is_text() && !el->is_comment() && is_custom_element_name(name)) it = protos.find("*-");
+
 		if(it == protos.end())
 		{
 			it = protos.find(el->is_text() || el->is_comment() ? "#text" : "*");
 			if(it == protos.end()) return value();
 		}
+
 		return it->second.get(cx());
 	}
 
@@ -450,7 +516,9 @@ namespace yurba::html::js
 	{
 		const int key = el->is_comment() ? -2 : el->is_text() ? -1 : (int) el->tag();
 		v8::Isolate* iso = rt->isolate();
+
 		if(key == last_ctor_key && last_ctor) return last_ctor->Get(iso);
+
 		auto it = proto_ctors.find(key);
 		if(it != proto_ctors.end())
 		{
@@ -458,8 +526,10 @@ namespace yurba::html::js
 			last_ctor = &it->second;
 			return it->second.Get(iso);
 		}
+
 		context c = cx();
 		value proto = proto_for(el);
+
 		v8::Local<v8::ObjectTemplate> tmpl;
 		for(const auto& [p, t] : ctor_by_proto)
 		{
@@ -469,12 +539,14 @@ namespace yurba::html::js
 				break;
 			}
 		}
+
 		if(tmpl.IsEmpty())
 		{
 			tmpl = nodes->make_instance_template(c, proto);
 			if(tmpl.IsEmpty()) return tmpl;
 			ctor_by_proto.emplace_back(global(c, proto), v8::Global<v8::ObjectTemplate>(iso, tmpl));
 		}
+
 		proto_ctors.emplace(key, v8::Global<v8::ObjectTemplate>(iso, tmpl));
 		return tmpl;
 	}
@@ -483,8 +555,10 @@ namespace yurba::html::js
 	{
 		auto* root = static_cast<impl*>(data);
 		const int64_t reported = root->dom_reported;
+
 		root->dom_reported = 0;
 		root->dom_made_at_gc = html::cell_cache::made_bytes();
+
 		if(reported) iso->AdjustAmountOfExternalAllocatedMemory(-reported);
 	}
 
@@ -495,12 +569,17 @@ namespace yurba::html::js
 			const char* v = getenv("YURBA_HTML_JS_DOM_MEMORY");
 			return v && v[0] == '0';
 		}();
+
 		const uint64_t made = html::cell_cache::made_bytes();
 		if(made - t_dom_seen < (1u << 20) || off) return;
+
 		t_dom_seen = made;
+
 		impl* root = root_frame ? root_frame : this;
 		if(!root->own_rt) return;
+
 		v8::Isolate* iso = root->own_rt->isolate();
+
 		if(!root->dom_gc_hook)
 		{
 			root->dom_gc_hook = true;
@@ -508,16 +587,21 @@ namespace yurba::html::js
 			iso->AddGCPrologueCallback(dom_gc_prologue, root, v8::kGCTypeMarkSweepCompact);
 			return;
 		}
+
 		const int64_t since = (int64_t) (made - root->dom_made_at_gc);
 		const int64_t kept = std::max<int64_t>(0, html::cell_cache::live_bytes() - since);
+
 		static const int64_t base = []
 		{
 			const char* v = getenv("YURBA_HTML_JS_DOM_BUDGET_MB");
 			return (int64_t) (v ? atoi(v) : 64) << 20;
 		}();
+
 		const int64_t budget = std::max<int64_t>(base, kept);
+
 		// once past the budget, and again for each further budget's worth if V8 hasn't collected yet
 		if(since < root->dom_reported + budget) return;
+
 		// the count first: past V8's limit the call itself collects, and gc_prologue takes it back in there
 		const int64_t change = since - root->dom_reported;
 		root->dom_reported = since;
@@ -527,16 +611,20 @@ namespace yurba::html::js
 	value engine::impl::wrap(const element::ptr& el)
 	{
 		if(!el) return value::null();
+
 		context c = cx();
 		if(node_data* nd = data_of(el)) return jsb::wrapper_class::object(c, nd);
+
 		report_dom_memory();
 		// ancestors first, so the wrapper is reachable from the root
 		if(auto parent = el->parent())
 		{
 			wrap(parent);
 		}
+
 		v8::Local<v8::ObjectTemplate> tmpl = ctor_for(el);
 		if(tmpl.IsEmpty()) return value::exception();
+
 		auto* nd = new node_data(el);
 		value obj = nodes->create_from(c, tmpl, nd);
 		if(obj.is_exception())
@@ -544,15 +632,19 @@ namespace yurba::html::js
 			delete nd;
 			return obj;
 		}
+
 		el->set_script_data(nd);
+
 		if(auto parent = el->parent())
 		{
 			link(parent, el);
 		}
+
 		for(const auto& child : el->children())
 		{
 			if(child->script_data()) link(el, child);
 		}
+
 		return obj;
 	}
 
@@ -578,10 +670,12 @@ namespace yurba::html::js
 		for(auto* c : frames)
 		{
 			if(!c->alive() || c->window_detached) continue;
+
 			auto el = c->frame_element.lock();
 			element::ptr p = el;
 			while(p && p != root)
 				p = p->parent();
+
 			if(!p) continue;
 			c->detach_window();
 		}
@@ -590,11 +684,14 @@ namespace yurba::html::js
 	void engine::impl::detach_window()
 	{
 		if(window_detached || !alive()) return;
+
 		// the page's focus was in here: none has it now (no events, as in Chrome)
 		if(root_frame && contains_frame(root_frame->focus_frame)) root_frame->focus_frame = nullptr;
+
 		window_detached = true;
 		for(auto* c : child_frames)
 			c->detach_window();
+
 		auto scope = enter();
 		hook("detach");
 	}
@@ -609,10 +706,12 @@ namespace yurba::html::js
 	void engine::impl::node_links(jsb::wrapper_base* d, void (*fn)(jsb::wrapper_base* other, void* arg), void* arg)
 	{
 		element* el = static_cast<node_data*>(d)->el.get();
+
 		if(auto parent = el->parent())
 		{
 			if(node_data* p = data_of(parent)) fn(p, arg);
 		}
+
 		for(const auto& child : el->children())
 		{
 			if(node_data* c = data_of(child)) fn(c, arg);
@@ -629,6 +728,7 @@ namespace yurba::html::js
 	{
 		std::vector<element::ptr> ret;
 		bool in_run = false;
+
 		for(const auto& child : parent->children())
 		{
 			if(hidden(child))
@@ -645,8 +745,10 @@ namespace yurba::html::js
 			{
 				in_run = false;
 			}
+
 			ret.push_back(child);
 		}
+
 		return ret;
 	}
 
@@ -655,13 +757,16 @@ namespace yurba::html::js
 		std::vector<element::ptr> ret{first};
 		auto parent = first->parent();
 		if(!parent) return ret;
+
 		auto it = find_child(parent->children(), first);
 		if(it == parent->children().end()) return ret;
+
 		for(++it; it != parent->children().end(); ++it)
 		{
 			if(!is_piece(*it) || (*it)->script_data()) break;
 			ret.push_back(*it);
 		}
+
 		return ret;
 	}
 
@@ -679,13 +784,16 @@ namespace yurba::html::js
 	void engine::impl::set_script_text(const element::ptr& el, el_script* script, const std::string& text)
 	{
 		items_sync sync{this};
+
 		dom_generation++;
 		child_generation++;
 		tree_generation++;
 		doc_items_check = true;
+
 		remove_all_children(el);
 		if(!text.empty()) el->appendChild(make_element<el_text>(text, doc));
 		script->text_changed();
+
 		if(connected(el)) doc->child_list_changed(el, nullptr, nullptr);
 	}
 
@@ -722,10 +830,12 @@ namespace yurba::html::js
 	{
 		auto svg = svg_of(el);
 		if(!svg) return;
+
 		for(const auto& d : dirty_svgs)
 		{
 			if(d.lock() == svg) return;
 		}
+
 		dirty_svgs.push_back(svg);
 		changed(true, true);
 	}
@@ -740,10 +850,12 @@ namespace yurba::html::js
 			{
 				auto svg = d.lock();
 				if(!svg) continue;
+
 				svg->update_source();
+
 				if(connected(svg))
 				{
-					svg->attributes_changed();
+					if(svg->attributes_changed()) doc->mark_layout_dirty(svg);
 					doc->refresh_style(svg, true);
 					doc->repaint_element(svg);
 					changed(true, true);
@@ -770,8 +882,11 @@ namespace yurba::html::js
 	void engine::impl::connect_frames(const element::ptr& root)
 	{
 		if(!root || root->is_text()) return;
-		std::vector<element::ptr> found, players;
+
+		std::vector<element::ptr> found;
+		std::vector<element::ptr> players;
 		bool plugins = false;
+
 		std::function<void(const element::ptr&)> walk = [&](const element::ptr& e)
 		{
 			if(e->tag() == _iframe_)
@@ -780,35 +895,45 @@ namespace yurba::html::js
 				plugins = true;
 			else if(e->tag() == _video_ || e->tag() == _audio_)
 				players.push_back(e);
+
 			for(const auto& c : e->children())
 			{
 				if(!c->is_text()) walk(c);
 			}
 		};
+
 		walk(root);
+
 		// a <source> put into a player that has nothing loaded starts its resource selection (squarespace.com adds
 		// the next hero slide's sources seconds before play(): the slide stayed black while it loaded then)
 		if(root->tag() == _source_)
 		{
 			if(auto p = root->parent(); p && (p->tag() == _video_ || p->tag() == _audio_)) players.push_back(p);
 		}
+
 		// frames and players expect styled elements with parsed attributes (styling is deferred by queue_inserted)
 		if((!found.empty() || !players.empty()) && doc) doc->flush_inserted();
+
 		// an <embed> or <object> may be a frame (a PDF): the host looks at them
 		if(plugins) h->frames_changed();
+
 		for(const auto& el : players)
 		{
 			value node = wrap(el);
 			hook("mediaconnected", 1, &node);
 		}
+
 		for(const auto& el : found)
 		{
 			if(frame_of(el)) continue;
 			if(h->frame_connected(el)) continue;
 			if(!owner || !doc) continue;
+
 			std::erase_if(blank_frames, [&](const auto& b) { return b.first.expired() || b.first.lock() == el; });
+
 			auto blank = document::parse("<html><head></head><body></body></html>", doc->container());
 			if(!blank) continue;
+
 			auto e = std::make_unique<engine>(blank, h, "about:blank", *owner, el);
 			e->document_loaded();
 			blank_frames.emplace_back(el, std::move(e));
@@ -819,19 +944,24 @@ namespace yurba::html::js
 	void engine::impl::begin_task()
 	{
 		if(depth == 0 && doc_items_generation != tree_generation) sync_document_items();
+
 		if(depth++ == 0)
 		{
 			if(doc) doc->begin_style_cache_task();
 			style_tasks.push_back(doc);
+
 			// counted across frames, so a nested frame task can't stop the watchdog
 			bool first = root_frame && root_frame->tasks++ == 0;
 			if(first && root_frame->rt) root_frame->rt->task_started();
+
 			query_cache.clear();
+
 			if(first || root_frame != this)
 			{
 				task_start = std::chrono::steady_clock::now();
 				interrupt_reported = false;
 			}
+
 			if(first && root_frame != this)
 			{
 				root_frame->task_start = task_start;
@@ -849,11 +979,13 @@ namespace yurba::html::js
 	{
 		auto list = std::move(detached_images);
 		detached_images.clear();
+
 		std::set<element*> seen;
 		for(const auto& weak : list)
 		{
 			auto el = weak.lock();
 			if(!el || !seen.insert(el.get()).second || connected(el)) continue;
+
 			el->parse_attributes();
 			const std::string& src = std::static_pointer_cast<el_image>(el)->get_src();
 			if(!src.empty()) h->preload_image(src);
@@ -863,11 +995,15 @@ namespace yurba::html::js
 	void engine::impl::end_task()
 	{
 		if(--depth > 0) return;
+
 		report_dom_memory();
 		run_jobs();
+
 		if(!detached_images.empty()) load_detached_images();
 		if(!media_removed.empty()) pause_removed_media();
+
 		if(root_frame && --root_frame->tasks == 0 && root_frame->rt) root_frame->rt->task_ended();
+
 		// YURBA_HTML_JS_SPARES_REFILL: the next iframes' contexts (~4 MB each) made again once the page is idle (no timer due
 		// within 100 ms, no animation frame asked for)
 		if(k_spare_refill && !loading && !parent_frame && !worker_self && own_rt && own_rt->spare_contexts() < k_spare_contexts &&
@@ -875,21 +1011,27 @@ namespace yurba::html::js
 		{
 			own_rt->prewarm_context(k_spare_contexts);
 		}
+
 		if(!rejections.empty()) report_rejections();
+
 		// paint-only style writes: before an inline SVG is rebuilt from its styles, and their damage boxes before
 		// the host repaints
 		if(doc) doc->flush_paint_styles();
 		flush_svgs();
 		if(!webgl.empty()) flush_webgl();
+
 		if(changed_layout || changed_paint)
 		{
 			bool layout = changed_layout;
 			changed_layout = changed_paint = false;
 			if(!loading) h->content_changed(layout);
 		}
+
 		if(!loading && !rafs.empty()) h->animation_frames_requested();
 		if(!loading && next_timer_due() >= 0 && !frozen) h->schedule(std::max(0.0, next_timer_due() - now()));
+
 		if(root_frame && (!child_frames.empty() || parent_frame)) root_frame->flush_frames(this);
+
 		if(!style_tasks.empty())
 		{
 			if(style_tasks.back()) style_tasks.back()->end_style_cache_task();
@@ -900,12 +1042,14 @@ namespace yurba::html::js
 	void engine::impl::flush_frames(impl* except)
 	{
 		if(this != except && depth == 0) flush_svgs();
+
 		if(this != except && depth == 0 && (changed_layout || changed_paint))
 		{
 			bool layout = changed_layout;
 			changed_layout = changed_paint = false;
 			if(!loading) h->content_changed(layout);
 		}
+
 		for(auto* c : child_frames)
 			c->flush_frames(except);
 	}
@@ -919,9 +1063,29 @@ namespace yurba::html::js
 		return nullptr;
 	}
 
+	auto engine::impl::tree_frame_of(const element::ptr& el) const -> impl*
+	{
+		if(impl* own = frame_of(el)) return own;
+
+		auto find = [&](auto& find, const impl* in_tree) -> impl*
+		{
+			for(auto* c : in_tree->child_frames)
+			{
+				if(impl* f = c->frame_of(el)) return f;
+				if(impl* f = find(find, c)) return f;
+			}
+			return nullptr;
+		};
+
+		const impl* root = root_frame ? root_frame : this;
+		if(impl* f = root->frame_of(el)) return f;
+		return find(find, root);
+	}
+
 	auto engine::impl::impl_of(const document::ptr& d) -> impl*
 	{
 		if(doc == d) return this;
+
 		for(auto* c : child_frames)
 		{
 			if(impl* f = c->impl_of(d)) return f;
@@ -942,9 +1106,11 @@ namespace yurba::html::js
 	std::string engine::impl::exception_text(const value& exc)
 	{
 		context c = cx();
+
 		// A throwing toString or stack getter must not leave an exception pending.
 		try_catch inner(c);
 		std::string msg = c.to_string(exc);
+
 		if(exc.is_object())
 		{
 			value stack = c.get(exc, "stack");
@@ -954,6 +1120,7 @@ namespace yurba::html::js
 				if(!s.empty()) msg = s.compare(0, msg.size(), msg) == 0 ? s : msg + "\n" + s;
 			}
 		}
+
 		return msg;
 	}
 
@@ -961,6 +1128,7 @@ namespace yurba::html::js
 	{
 		std::string msg = exception_text(exc);
 		h->console_message(console_error, "Uncaught " + msg);
+
 		if(worker_self && !worker_self->terminated)
 		{
 			net_event e;
@@ -974,6 +1142,7 @@ namespace yurba::html::js
 	void engine::impl::report_exception(const try_catch& tc)
 	{
 		if(tc.terminated() || !tc.has_caught()) return;
+
 		report_exception(tc.exception());
 	}
 
@@ -994,7 +1163,9 @@ namespace yurba::html::js
 		context c = cx();
 		value fn = frame_window_fn.get(c);
 		if(!c.is_function(fn)) return value();
+
 		value args[2] = {iframe, c.boolean(indexed)};
+
 		try_catch tc(c);
 		value w = c.call(fn, value(), 2, args);
 		return w.is_exception() ? value() : w;
@@ -1005,10 +1176,12 @@ namespace yurba::html::js
 		context c = cx();
 		value fn = hook_fn.get(c);
 		if(!c.is_function(fn)) return value();
+
 		std::vector<value> args;
 		args.push_back(c.str(name));
 		for(int i = 0; i < argc; i++)
 			args.push_back(argv[i]);
+
 		begin_task();
 		value ret;
 		{
@@ -1029,8 +1202,10 @@ namespace yurba::html::js
 		impl* root = root_frame ? root_frame : this;
 		context dc = dst->cx();
 		int64_t n = sc.length(ports);
+
 		dst_ports = dc.array();
 		ids = sc.array();
+
 		for(uint32_t i = 0; i < n && i < 16; i++)
 		{
 			uint32_t id = root->next_bridge++;
@@ -1044,6 +1219,7 @@ namespace yurba::html::js
 	{
 		bool found = false;
 		each_frame(root_frame ? root_frame : this, [&](impl* c) { found = found || c == f; });
+
 		return found && f->alive() && !f->detached;
 	}
 
@@ -1056,8 +1232,10 @@ namespace yurba::html::js
 		t.interval = 0;
 		t.repeat = false;
 		t.fn.reset(dc, dst->hook_fn.get(dc));
+
 		for(const value& a : args)
 			t.args.emplace_back(dc, a);
+
 		dst->timers.push_back(std::move(t));
 		dst->h->schedule(0);
 	}
@@ -1066,6 +1244,7 @@ namespace yurba::html::js
 	{
 		impl* root = root_frame ? root_frame : this;
 		bool any = false;
+
 		each_frame(root,
 		           [&](impl* f)
 		           {
@@ -1075,11 +1254,13 @@ namespace yurba::html::js
 						   auto player = r.second.player.lock();
 						   if(player && player->audible()) any = true;
 					   }
+
 					   for(auto& a : f->audio)
 					   {
 						   if(a.second.g->audible()) any = true;
 					   }
 				   });
+
 		if(any == root->audible) return;
 		root->audible = any;
 		if(root->alive() && !root->detached) root->h->audible_changed(any);
@@ -1093,6 +1274,7 @@ namespace yurba::html::js
 			link->inbox = inbox;
 			speech = media::speech_create(link);
 		}
+
 		return speech.get();
 	}
 
@@ -1100,6 +1282,7 @@ namespace yurba::html::js
 	{
 		context c = cx();
 		if(e.code == 2) recorders.erase(e.op);
+
 		value data = e.code == 1 ? c.array_buffer(e.data) : c.str(e.data);
 		value args[3] = {c.str(e.code == 1 ? "data" : "end"), c.int32(e.op), data};
 		hook("recorder", 3, args);
@@ -1117,6 +1300,7 @@ namespace yurba::html::js
 		if(g_js_profiler.enabled) g_js_profiler.sample(cx());
 		if(h->interrupted()) return true;
 		if(!every_call && (++interrupt_counter & 1023) != 0) return false;
+
 		double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - task_start).count();
 		if(ms > task_limit_ms && tasks > 0)
 		{
@@ -1124,6 +1308,7 @@ namespace yurba::html::js
 			interrupt_reported = true;
 			return true;
 		}
+
 		return false;
 	}
 
@@ -1132,7 +1317,9 @@ namespace yurba::html::js
 	{
 		auto start = std::chrono::steady_clock::now();
 		auto resp = h->fetch(req);
+
 		auto waited = std::chrono::steady_clock::now() - start;
+
 		code_cache::t_timing.wait_ms += std::chrono::duration<double, std::milli>(waited).count();
 		task_start += waited;
 		if(root_frame && root_frame != this) root_frame->task_start += waited;
@@ -1143,6 +1330,7 @@ namespace yurba::html::js
 	void engine::impl::promise_rejected(const value& promise, const value& reason, bool handled)
 	{
 		context c = cx();
+
 		if(handled)
 		{
 			for(auto it = rejections.begin(); it != rejections.end(); ++it)
@@ -1155,6 +1343,7 @@ namespace yurba::html::js
 			}
 			return;
 		}
+
 		rejections.emplace_back(global(c, promise), global(c, reason));
 	}
 
@@ -1163,6 +1352,7 @@ namespace yurba::html::js
 		auto list = std::move(rejections);
 		rejections.clear();
 		context c = cx();
+
 		for(auto& r : list)
 		{
 			// the page hears of it first: unhandledrejection, which can take the report off the console
@@ -1180,6 +1370,7 @@ namespace yurba::html::js
 	std::string engine::impl::module_resolve(const char* base, const char* name) const
 	{
 		std::string ret;
+
 		auto mapped = import_map.find(name);
 		if(mapped != import_map.end())
 		{
@@ -1187,15 +1378,17 @@ namespace yurba::html::js
 		}
 		else if(!import_map.empty())
 		{
-			for(const auto& entry : import_map)
+			// backwards: of the matching prefixes, the longest comes first
+			for(auto entry = import_map.rbegin(); entry != import_map.rend(); ++entry)
 			{
-				if(!entry.first.empty() && entry.first.back() == '/' && !strncmp(name, entry.first.c_str(), entry.first.size()))
+				if(!entry->first.empty() && entry->first.back() == '/' && !strncmp(name, entry->first.c_str(), entry->first.size()))
 				{
-					ret = entry.second + (name + entry.first.size());
+					ret = entry->second + (name + entry->first.size());
 					break;
 				}
 			}
 		}
+
 		if(ret.empty()) ret = resolve_url(base ? base : "", name);
 		return ret;
 	}
@@ -1210,32 +1403,41 @@ namespace yurba::html::js
 			c.throw_reference_error("could not load module '%s'", module_url.c_str());
 			return false;
 		}
+
 		// a blob: URL names bytes the page holds itself (bing.com imports its cached modules this way)
 		if(module_url.starts_with("blob:"))
 		{
 			value arg = c.str(module_url);
 			value ret = hook("blob", 1, &arg);
-			value bytes = ret.is_array() ? c.get_index(ret, 0) : value(), buffer;
-			size_t offset = 0, length = 0, size = 0;
+			value bytes = ret.is_array() ? c.get_index(ret, 0) : value();
+			value buffer;
+			size_t offset = 0;
+			size_t length = 0;
+			size_t size = 0;
 			uint8_t* p = nullptr;
+
 			if(!ret.is_array() || !c.typed_array_view(bytes, buffer, offset, length) || !c.array_buffer_data(buffer, p, size) ||
 			   offset + length > size)
 			{
 				c.throw_reference_error("could not load module '%s'", module_url.c_str());
 				return false;
 			}
+
 			source.assign((const char*) p + offset, length);
 			return true;
 		}
+
 		fetch_request req;
 		req.url = module_url;
 		req.initiator = "script";
+
 		auto resp = fetch_blocking(req);
 		if(!resp.ok())
 		{
 			c.throw_reference_error("could not load module '%s'", module_url.c_str());
 			return false;
 		}
+
 		source = std::move(resp.body);
 		return true;
 	}

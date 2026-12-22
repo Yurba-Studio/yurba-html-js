@@ -31,7 +31,8 @@ namespace yurba::html::js
 				bool protected_ = false;
 				uint8_t iv_size = 0;
 				key_id kid{};
-				uint8_t crypt_blocks = 0, skip_blocks = 0;
+				uint8_t crypt_blocks = 0;
+				uint8_t skip_blocks = 0;
 				std::vector<uint8_t> constant_iv;
 		};
 

@@ -37,8 +37,11 @@ namespace yurba::html::js
 
 			// XXH64: key and checksum hash megabytes per page load (SHA-256 took ~50 ms on YouTube). Not cryptographic,
 			// but the key includes the URL, so only that server could make its own sources collide.
-			constexpr uint64_t P1 = 0x9E3779B185EBCA87ull, P2 = 0xC2B2AE3D27D4EB4Full, P3 = 0x165667B19E3779F9ull,
-							   P4 = 0x85EBCA77C2B2AE63ull, P5 = 0x27D4EB2F165667C5ull;
+			constexpr uint64_t P1 = 0x9E3779B185EBCA87ull;
+			constexpr uint64_t P2 = 0xC2B2AE3D27D4EB4Full;
+			constexpr uint64_t P3 = 0x165667B19E3779F9ull;
+			constexpr uint64_t P4 = 0x85EBCA77C2B2AE63ull;
+			constexpr uint64_t P5 = 0x27D4EB2F165667C5ull;
 
 			inline uint64_t rotl(uint64_t x, int r)
 			{
@@ -74,9 +77,14 @@ namespace yurba::html::js
 				const unsigned char* p = (const unsigned char*) data;
 				const unsigned char* end = p + len;
 				uint64_t h;
+
 				if(len >= 32)
 				{
-					uint64_t v1 = seed + P1 + P2, v2 = seed + P2, v3 = seed, v4 = seed - P1;
+					uint64_t v1 = seed + P1 + P2;
+					uint64_t v2 = seed + P2;
+					uint64_t v3 = seed;
+					uint64_t v4 = seed - P1;
+
 					for(const unsigned char* limit = end - 32; p <= limit; p += 32)
 					{
 						v1 = xround(v1, read64(p));
@@ -84,6 +92,7 @@ namespace yurba::html::js
 						v3 = xround(v3, read64(p + 16));
 						v4 = xround(v4, read64(p + 24));
 					}
+
 					h = rotl(v1, 1) + rotl(v2, 7) + rotl(v3, 12) + rotl(v4, 18);
 					h = xmerge(xmerge(xmerge(xmerge(h, v1), v2), v3), v4);
 				}
@@ -91,21 +100,26 @@ namespace yurba::html::js
 				{
 					h = seed + P5;
 				}
+
 				h += (uint64_t) len;
 				for(; p + 8 <= end; p += 8)
 					h = rotl(h ^ xround(0, read64(p)), 27) * P1 + P4;
+
 				if(p + 4 <= end)
 				{
 					h = rotl(h ^ ((uint64_t) read32(p) * P1), 23) * P2 + P3;
 					p += 4;
 				}
+
 				for(; p < end; p++)
 					h = rotl(h ^ (*p * P5), 11) * P1;
+
 				h ^= h >> 33;
 				h *= P2;
 				h ^= h >> 29;
 				h *= P3;
 				h ^= h >> 32;
+
 				return h;
 			}
 
@@ -119,7 +133,9 @@ namespace yurba::html::js
 					bool worker = false;
 					std::deque<std::pair<std::string, std::string>> queue; // key, bytecode
 					std::atomic<bool> enabled{false};
-					std::atomic<unsigned> hits{0}, misses{0}, stored{0};
+					std::atomic<unsigned> hits{0};
+					std::atomic<unsigned> misses{0};
+					std::atomic<unsigned> stored{0};
 					// set_in_memory: the files' contents by name (key + extension), oldest use first when trimming
 					bool memory = false;
 
@@ -149,14 +165,17 @@ namespace yurba::html::js
 			void trim_memory(state& s)
 			{
 				if(s.total <= s.max_bytes) return;
+
 				std::vector<std::pair<uint64_t, std::string>> order;
 				order.reserve(s.mem.size());
 				for(const auto& [key, e] : s.mem)
 					order.emplace_back(e.use, key);
 				std::sort(order.begin(), order.end());
+
 				for(const auto& o : order)
 				{
 					if(s.total <= s.max_bytes / 4 * 3) break;
+
 					auto it = s.mem.find(o.second);
 					s.total -= std::min<uint64_t>(s.total, it->second.bytes.size());
 					s.mem.erase(it);
@@ -181,16 +200,20 @@ namespace yurba::html::js
 
 				std::vector<entry> files;
 				uint64_t total = 0;
+
 				for(auto it = fs::directory_iterator(dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec))
 				{
 					if(it->path().extension() != ".qbc" && it->path().extension() != ".seen") continue;
+
 					std::error_code e2;
 					uint64_t size = it->file_size(e2);
 					auto time = it->last_write_time(e2);
 					if(e2) continue;
+
 					files.push_back({it->path(), time, size});
 					total += size;
 				}
+
 				if(total > max_bytes)
 				{
 					std::sort(files.begin(), files.end(), [](const entry& a, const entry& b) { return a.time < b.time; });
@@ -200,6 +223,7 @@ namespace yurba::html::js
 						if(fs::remove(f.path, ec)) total -= f.size;
 					}
 				}
+
 				std::lock_guard<std::mutex> guard(s.mutex);
 				s.total = total;
 			}
@@ -214,7 +238,9 @@ namespace yurba::html::js
 					start_dir = s.dir;
 					start_max = s.max_bytes;
 				}
+
 				trim(s, start_dir, start_max);
+
 				for(;;)
 				{
 					std::pair<std::string, std::string> item;
@@ -228,39 +254,48 @@ namespace yurba::html::js
 						dir = s.dir;
 						max_bytes = s.max_bytes;
 					}
+
 					header h;
 					memcpy(h.magic, magic, 4);
 					h.version = format_version;
 					h.size = item.second.size();
 					h.checksum = checksum(item.second);
+
 					// temp file and rename, so readers never see a partial file
 					fs::path path = file_of(dir, item.first);
 					fs::path temp = path;
 					temp += ".tmp";
+
 					FILE* f = nullptr;
 					if(_wfopen_s(&f, temp.c_str(), L"wb") != 0 || !f) continue;
+
 					bool ok =
 						fwrite(&h, sizeof(h), 1, f) == 1 && fwrite(item.second.data(), 1, item.second.size(), f) == item.second.size();
 					ok = fclose(f) == 0 && ok;
+
 					std::error_code ec;
 					if(!ok)
 					{
 						fs::remove(temp, ec);
 						continue;
 					}
+
 					fs::rename(temp, path, ec);
 					if(ec)
 					{
 						fs::remove(temp, ec);
 						continue;
 					}
+
 					s.stored++;
+
 					bool over;
 					{
 						std::lock_guard<std::mutex> guard(s.mutex);
 						s.total += sizeof(h) + item.second.size();
 						over = s.total > max_bytes;
 					}
+
 					if(over) trim(s, dir, max_bytes);
 				}
 			}
@@ -281,6 +316,7 @@ namespace yurba::html::js
 		void set_backend(std::shared_ptr<backend> b)
 		{
 			st().enabled = b != nullptr;
+
 			std::lock_guard<std::mutex> guard(g_remote_lock);
 			g_remote = std::move(b);
 		}
@@ -293,9 +329,11 @@ namespace yurba::html::js
 				s.enabled = false;
 				return;
 			}
+
 			std::error_code ec;
 			fs::create_directories(dir, ec);
 			if(!fs::is_directory(dir, ec)) return;
+
 			{
 				std::lock_guard<std::mutex> guard(s.mutex);
 				s.dir = dir;
@@ -306,6 +344,7 @@ namespace yurba::html::js
 					std::thread(writer).detach();
 				}
 			}
+
 			s.enabled = true;
 		}
 
@@ -313,6 +352,7 @@ namespace yurba::html::js
 		{
 			state& s = st();
 			std::lock_guard<std::mutex> guard(s.mutex);
+
 			s.memory = true;
 			s.max_bytes = max_bytes;
 			s.enabled = true;
@@ -327,14 +367,17 @@ namespace yurba::html::js
 		{
 			state& s = st();
 			std::lock_guard<std::mutex> guard(s.mutex);
+
 			return s.memory ? s.total : 0;
 		}
 
 		void clear()
 		{
 			if(auto b = remote()) return b->clear();
+
 			state& s = st();
 			if(!s.enabled) return;
+
 			if(s.memory)
 			{
 				std::lock_guard<std::mutex> guard(s.mutex);
@@ -343,6 +386,7 @@ namespace yurba::html::js
 				s.total = 0;
 				return;
 			}
+
 			fs::path dir;
 			uint64_t max_bytes;
 			{
@@ -351,6 +395,7 @@ namespace yurba::html::js
 				max_bytes = s.max_bytes;
 				s.queue.clear();
 			}
+
 			std::vector<fs::path> files;
 			std::error_code ec;
 			for(auto it = fs::directory_iterator(dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec))
@@ -358,8 +403,10 @@ namespace yurba::html::js
 				const fs::path ext = it->path().extension();
 				if(ext == ".qbc" || ext == ".seen" || ext == ".url" || ext == ".tmp") files.push_back(it->path());
 			}
+
 			for(const auto& file : files)
 				fs::remove(file, ec);
+
 			// counts again: a file being read right now stays
 			trim(s, dir, max_bytes);
 		}
@@ -368,6 +415,7 @@ namespace yurba::html::js
 		{
 			char version[96];
 			snprintf(version, sizeof(version), "v8 %s f%u p%u %s", V8_VERSION_STRING, format_version, (unsigned) sizeof(void*), kind);
+
 			// the prefix (length-prefixed version and URL) seeds two passes over the source: 128 bits
 			std::string prefix;
 			auto part = [&](const char* data, size_t len)
@@ -376,17 +424,22 @@ namespace yurba::html::js
 				prefix.append((const char*) &n, sizeof(n));
 				prefix.append(data, len);
 			};
+
 			part(version, strlen(version));
 			part(url.data(), url.size());
+
 			uint64_t seed = xxh64(prefix.data(), prefix.size(), source.size());
 			uint64_t h[2] = {xxh64(source.data(), source.size(), seed), xxh64(source.data(), source.size(), seed ^ P3)};
+
 			static const char hex[] = "0123456789abcdef";
 			std::string ret;
+
 			for(uint64_t v : h)
 			{
 				for(int i = 60; i >= 0; i -= 4)
 					ret += hex[(v >> i) & 15];
 			}
+
 			return ret;
 		}
 
@@ -394,8 +447,10 @@ namespace yurba::html::js
 		{
 			state& s = st();
 			if(!s.enabled) return {};
+
 			std::string k = key((std::string(kind) + " url").c_str(), url, std::string());
 			std::lock_guard<std::mutex> guard(s.mutex);
+
 			return s.dir / (k + ".url");
 		}
 
@@ -409,13 +464,16 @@ namespace yurba::html::js
 		bool url_cached(const char* kind, const std::string& url)
 		{
 			if(auto b = remote()) return b->url_cached(kind, url);
+
 			state& s = st();
 			if(s.memory)
 			{
 				std::string name = memory_marker(kind, url);
 				std::lock_guard<std::mutex> guard(s.mutex);
+
 				return !name.empty() && s.mem_marks.contains(name);
 			}
+
 			fs::path path = url_marker(kind, url);
 			std::error_code ec;
 			return !path.empty() && fs::exists(path, ec);
@@ -424,17 +482,21 @@ namespace yurba::html::js
 		void mark_url(const char* kind, const std::string& url)
 		{
 			if(auto b = remote()) return b->mark_url(kind, url);
+
 			state& s = st();
 			if(s.memory)
 			{
 				std::string name = memory_marker(kind, url);
 				std::lock_guard<std::mutex> guard(s.mutex);
+
 				if(!name.empty()) s.mem_marks.insert(name);
 				return;
 			}
+
 			fs::path path = url_marker(kind, url);
 			std::error_code ec;
 			if(path.empty() || fs::exists(path, ec)) return;
+
 			FILE* f = nullptr;
 			if(_wfopen_s(&f, path.c_str(), L"wb") == 0 && f) fclose(f);
 		}
@@ -442,42 +504,53 @@ namespace yurba::html::js
 		bool load(const std::string& key, std::string& bytecode)
 		{
 			if(auto b = remote()) return b->load(key, bytecode);
+
 			state& s = st();
 			if(!s.enabled) return false;
+
 			if(s.memory)
 			{
 				std::lock_guard<std::mutex> guard(s.mutex);
+
 				auto it = s.mem.find(key);
+
 				if(it == s.mem.end())
 				{
 					s.misses++;
 					return false;
 				}
+
 				it->second.use = ++s.mem_use;
 				bytecode = it->second.bytes;
 				s.hits++;
 				return true;
 			}
+
 			fs::path path;
 			{
 				std::lock_guard<std::mutex> guard(s.mutex);
 				path = file_of(s.dir, key);
 			}
+
 			FILE* f = nullptr;
 			if(_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f)
 			{
 				s.misses++;
 				return false;
 			}
+
 			header h;
 			bool ok = fread(&h, sizeof(h), 1, f) == 1 && !memcmp(h.magic, magic, 4) && h.version == format_version &&
 			          h.size < (1ull << 31) && (long long) h.size == _filelengthi64(_fileno(f)) - (long long) sizeof(h);
+
 			if(ok)
 			{
 				bytecode.resize((size_t) h.size);
 				ok = fread(&bytecode[0], 1, bytecode.size(), f) == bytecode.size() && checksum(bytecode) == h.checksum;
 			}
+
 			fclose(f);
+
 			if(!ok)
 			{
 				std::error_code ec;
@@ -486,6 +559,7 @@ namespace yurba::html::js
 				s.misses++;
 				return false;
 			}
+
 			std::error_code ec;
 			fs::last_write_time(path, fs::file_time_type::clock::now(), ec);
 			s.hits++;
@@ -495,12 +569,15 @@ namespace yurba::html::js
 		void store(const std::string& key, std::string&& bytecode)
 		{
 			if(auto b = remote()) return b->store(key, std::move(bytecode));
+
 			state& s = st();
 			if(!s.enabled) return;
+
 			{
 				std::lock_guard<std::mutex> guard(s.mutex);
 				// a huge bytecode would evict the rest of the cache
 				if(s.queue.size() > 64 || bytecode.size() > s.max_bytes / 3) return;
+
 				if(s.memory)
 				{
 					auto& e = s.mem[key];
@@ -512,39 +589,49 @@ namespace yurba::html::js
 					trim_memory(s);
 					return;
 				}
+
 				s.queue.emplace_back(key, std::move(bytecode));
 			}
+
 			s.cv.notify_one();
 		}
 
 		bool seen(const std::string& key)
 		{
 			if(auto b = remote()) return b->seen(key);
+
 			state& s = st();
 			if(!s.enabled) return false;
+
 			if(s.memory)
 			{
 				std::lock_guard<std::mutex> guard(s.mutex);
+
 				// markers are small, but a site that changes its scripts every load makes new ones each time
 				if(s.mem_marks.size() > 20000) s.mem_marks.clear();
+
 				auto [it, added] = s.mem_marks.insert(key + ".seen");
 				if(added) return false;
 				s.mem_marks.erase(it);
 				return true;
 			}
+
 			fs::path path;
 			{
 				std::lock_guard<std::mutex> guard(s.mutex);
 				path = s.dir / (key + ".seen");
 			}
+
 			std::error_code ec;
 			if(fs::exists(path, ec))
 			{
 				fs::remove(path, ec);
 				return true;
 			}
+
 			FILE* f = nullptr;
 			if(_wfopen_s(&f, path.c_str(), L"wb") == 0 && f) fclose(f);
+
 			return false;
 		}
 

@@ -8,19 +8,24 @@ namespace yurba::html::js
 		double v[4] = {0, 0, 0, 0};
 		for(int i = 0; i < 4 && i < in.argc; i++)
 			in.cx.to_number(v[i], in[i]);
+
 		m->ensure_layout();
 		auto root = m->doc->root_render();
 		if(!root) return value::null();
+
 		// even a box transformed out there isn't hit outside the viewport
 		{
 			position vp;
 			m->doc->container()->get_viewport(vp);
 			if(v[2] < 0 || v[3] < 0 || v[2] >= (float) vp.width || v[3] >= (float) vp.height) return value::null();
 		}
+
 		auto el =
 			root->get_element_by_point(pixel_t((float) v[0]), pixel_t((float) v[1]), pixel_t((float) v[2]), pixel_t((float) v[3]), nullptr);
+
 		while(el && (hidden(el) || el->is_text()))
 			el = el->parent();
+
 		// a viewport point below the content belongs to the root element
 		if(!el)
 		{
@@ -28,6 +33,7 @@ namespace yurba::html::js
 			m->doc->container()->get_viewport(vp);
 			if(v[2] >= 0 && v[3] >= 0 && v[2] < (float) vp.width && v[3] < (float) vp.height) el = m->doc->root();
 		}
+
 		return m->wrap(el);
 	}
 
@@ -38,6 +44,7 @@ namespace yurba::html::js
 		doc->container()->get_viewport(vp);
 		const auto& dm = doc->media();
 		const auto now = std::chrono::steady_clock::now();
+
 		if(c.width != (float) vp.width || c.height != (float) vp.height || c.doc_width != dm.width.value() ||
 		   c.doc_height != dm.height.value() || c.resolution != dm.resolution.value() || c.type != (int) dm.type ||
 		   now - c.taken > std::chrono::seconds(1))
@@ -51,6 +58,7 @@ namespace yurba::html::js
 			c.type = (int) dm.type;
 			c.taken = now;
 		}
+
 		return c.features;
 	}
 
@@ -58,18 +66,23 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		std::string query = in.argc > 0 ? in.cx.to_string(in[0]) : "";
+
 		auto& cache = m->media_matches.queries;
 		auto it = cache.find(query);
+
 		if(it == cache.end())
 		{
 			std::string text = query;
 			if(trim(text).empty()) return value::boolean(true);
+
 			// pages build queries from numbers (widths of their own): the set stays small, but not bounded
 			if(cache.size() >= 256) cache.clear();
+
 			media_query_list_list list;
 			list.add(parse_media_query_list(text, m->doc));
 			it = cache.emplace(query, std::move(list)).first;
 		}
+
 		it->second.apply_media_features(m->match_features());
 		return in.cx.boolean(it->second.is_used());
 	}
@@ -88,11 +101,15 @@ namespace yurba::html::js
 		std::string syntax = in.argc > 1 ? in.cx.to_string(in[1]) : "*";
 		bool inherit = in.argc > 2 && in.cx.to_bool(in[2]);
 		bool has_initial = in.argc > 3 && !in[3].is_undefined();
+
 		if(name.size() < 3 || !name.starts_with("--")) return in.cx.str("SyntaxError");
+
 		registered_property prop;
 		prop.inherits = inherit;
+
 		if(!parse_property_syntax(syntax, prop.kind)) return in.cx.str("SyntaxError");
 		if(has_initial) prop.initial = normalize(in.cx.to_string(in[3]), f_componentize | f_remove_whitespace);
+
 		if(prop.kind != registered_property::k_any)
 		{
 			typed_value v;
@@ -101,7 +118,9 @@ namespace yurba::html::js
 				return in.cx.str("SyntaxError");
 			}
 		}
+
 		if(!m->doc->register_property(_id(name), prop, false)) return in.cx.str("InvalidModificationError");
+
 		if(auto root = m->doc->root()) m->doc->refresh_style(root, true);
 		m->changed(true);
 		return in.cx.str("");
@@ -117,12 +136,17 @@ namespace yurba::html::js
 	value engine::impl::n_viewport(const args& in)
 	{
 		impl* m = self(in.cx);
+
 		// scroll anchoring adjusts the scroll position during layout
 		if(in.argc < 1 || in.cx.to_bool(in[0])) m->ensure_layout();
+
 		position vp;
 		m->doc->container()->get_viewport(vp);
-		double sx = 0, sy = 0;
+
+		double sx = 0;
+		double sy = 0;
 		m->h->get_scroll(sx, sy);
+
 		const auto& mf = m->doc->media();
 		double v[9] = {(float) vp.width,
 		               (float) vp.height,
@@ -133,6 +157,7 @@ namespace yurba::html::js
 		               (float) m->doc->height(),
 		               (float) (vp.width + mf.scrollbar_width),
 		               (float) (vp.height + mf.scrollbar_height)};
+
 		value arr = in.cx.array();
 		for(uint32_t i = 0; i < 9; i++)
 			in.cx.set_index(arr, i, in.cx.num(v[i]));
@@ -146,9 +171,11 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		int32_t axis = 0;
 		if(in.argc > 0) in.cx.to_int32(axis, in[0]);
+
 		position vp;
 		m->doc->container()->get_viewport(vp);
 		const auto& mf = m->doc->media();
+
 		return in.cx.num(std::floor(axis ? (float) (vp.height + mf.scrollbar_height) : (float) (vp.width + mf.scrollbar_width)));
 	}
 
@@ -157,6 +184,7 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		double v[6] = {};
 		if(!m->h->screen_info(v)) return value::null();
+
 		value arr = in.cx.array();
 		for(uint32_t i = 0; i < 6; i++)
 			in.cx.set_index(arr, i, in.cx.num(v[i]));
@@ -168,6 +196,7 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		double v[6] = {};
 		if(!m->h->window_rect(v)) return value::null();
+
 		value arr = in.cx.array();
 		for(uint32_t i = 0; i < 6; i++)
 			in.cx.set_index(arr, i, in.cx.num(v[i]));
@@ -179,6 +208,7 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		std::string name = in.argc > 0 ? in.cx.to_string(in[0]) : "";
 		bool request = in.argc > 1 && in.cx.to_bool(in[1]);
+
 		if(m->page_origin() == "null") return in.cx.int32(2);
 		return in.cx.int32(m->h->permission(name, request));
 	}
@@ -191,17 +221,22 @@ namespace yurba::html::js
 		double id = 0;
 		if(in.argc > 0) in.cx.to_int32(op, in[0]);
 		if(in.argc > 1) in.cx.to_number(id, in[1]);
+
 		if(op == 0)
 			m->h->notification_show(int_of<uint64_t>(id), in.argc > 2 ? in.cx.to_string(in[2]) : "",
 			                        in.argc > 3 ? in.cx.to_string(in[3]) : "");
 		else
 			m->h->notification_close(int_of<uint64_t>(id));
+
 		return value();
 	}
 
 	value engine::impl::n_geolocation(const args& in)
 	{
 		impl* m = self(in.cx);
+		// asked here again: a page can replace the promise methods the script side waits for the permission with
+		if(m->page_origin() == "null" || m->h->permission("geolocation", false) != 1) return value::boolean(false);
+
 		double id = 0;
 		if(in.argc > 0) in.cx.to_number(id, in[0]);
 		return in.cx.boolean(m->h->geolocation_request(int_of<uint64_t>(id), in.argc > 1 && in.cx.to_bool(in[1])));
@@ -216,21 +251,27 @@ namespace yurba::html::js
 		double id = 0;
 		if(in.argc > 0) in.cx.to_int32(op, in[0]);
 		if(in.argc > 1) in.cx.to_number(id, in[1]);
+
 		uint64_t key = int_of<uint64_t>(id);
+
 		if(op == 1)
 		{
 			if(m->webauthn_pending.erase(key)) m->h->webauthn_cancel(key);
 			return value();
 		}
+
 		if(op == 2)
 		{
 			NODE_ARG(el, 2);
 			if(!m->webauthn_pending.contains(key)) return value();
+
 			double r[4];
 			element_rect(m, el, false, r);
+
 			m->h->webauthn_pick(key, r[0], r[1], r[2], r[3]);
 			return value();
 		}
+
 		std::string json = in.argc > 2 ? in.cx.to_string(in[2]) : std::string();
 		// the host can't see a sandboxed frame's opaque origin
 		bool ok = m->h->webauthn_request(key, json, m->page_origin() == "null");
@@ -245,6 +286,7 @@ namespace yurba::html::js
 		double ms = 0;
 		if(in.argc > 0) in.cx.to_int32(op, in[0]);
 		if(in.argc > 1) in.cx.to_number(ms, in[1]);
+
 		if(op == 1) m->ensure_layout();
 		m->h->view_transition(op, ms);
 		return value();
@@ -253,9 +295,11 @@ namespace yurba::html::js
 	value engine::impl::n_scroll_to(const args& in)
 	{
 		impl* m = self(in.cx);
-		double x = 0, y = 0;
+		double x = 0;
+		double y = 0;
 		if(in.argc > 0) in.cx.to_number(x, in[0]);
 		if(in.argc > 1) in.cx.to_number(y, in[1]);
+
 		m->h->scroll_to(x, y);
 		return value();
 	}
@@ -265,7 +309,9 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		int32_t level = 0;
 		if(in.argc > 0) in.cx.to_int32(level, in[0]);
+
 		std::string text = in.argc > 1 ? in.cx.to_string(in[1]) : "";
+
 		if(in.argc > 2 && in[2].is_string())
 		{
 			m->h->console_message_ex((console_level) std::clamp(level, 0, 4), text, in.cx.to_string(in[2]));
@@ -274,6 +320,7 @@ namespace yurba::html::js
 		{
 			m->h->console_message((console_level) std::clamp(level, 0, 4), text);
 		}
+
 		return value();
 	}
 
@@ -289,6 +336,7 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		int32_t id = 0;
 		if(in.argc > 0) in.cx.to_int32(id, in[0]);
+
 		element::ptr el = id ? m->h->devtools_node(id) : nullptr;
 		return el ? m->wrap(el) : value::null();
 	}
@@ -301,21 +349,26 @@ namespace yurba::html::js
 		return self(in.cx)->rt->eval_console(in.cx, code, async);
 	}
 
-	// op: 0 load parts, 1 write (parts, removed), 2 delete, 3 names, 4 generation, 5 load one part (name)
+	// op: 0 load parts, 1 write (parts, removed, generation), 2 delete, 3 names, 4 generation, 5 load one part (name).
+	// A write that names the generation its caller read answers the new one, or 0 if that one is outdated.
 	value engine::impl::n_idb(const args& in)
 	{
 		impl* m = self(in.cx);
 		int32_t op = 0;
 		if(in.argc > 0) in.cx.to_int32(op, in[0]);
+
 		std::string origin = m->page_origin();
 		if(origin == "null") return in.cx.throw_type_error("The document has an opaque origin: no IndexedDB");
+
 		std::string db = in.argc > 1 ? in.cx.to_string(in[1]) : "";
+
 		switch(op)
 		{
 		case 0:
 		{
 			std::map<std::string, std::string> parts;
 			if(!idb_store::load(origin, db, parts)) return value::null();
+
 			value obj = in.cx.object();
 			for(const auto& [name, data] : parts)
 			{
@@ -338,12 +391,14 @@ namespace yurba::html::js
 					{
 						value v = in.cx.get(obj, key.c_str());
 						if(v.is_exception()) return v;
+
 						bool threw = false;
 						parts[key] = bytes_of(in.cx, v, &threw);
 						if(threw) return value::exception();
 					}
 				}
 			}
+
 			if(in.argc > 3 && in[3].is_array())
 			{
 				int64_t len = in.cx.length(in[3]);
@@ -353,6 +408,13 @@ namespace yurba::html::js
 					removed.push_back(in.cx.to_string(v));
 				}
 			}
+
+			if(in.argc > 4 && in[4].is_number())
+			{
+				const uint64_t expected = int_of<uint64_t>(num_arg(in, 4));
+				return in.cx.num((double) idb_store::write_if(origin, db, parts, removed, expected));
+			}
+
 			idb_store::write(origin, db, parts, removed);
 			return value();
 		}
@@ -378,6 +440,87 @@ namespace yurba::html::js
 		}
 	}
 
+	// lockAcquire(db, items, flags, client): a database's name for a scope of it, null for navigator.locks; items: "s"
+	// (shared) or "x" (exclusive) and the name; flags: 1 if available, 2 steal. [ticket, outcome, generation]; an outcome
+	// of 0 comes later as the "lock" hook.
+	value engine::impl::n_lock_acquire(const args& in)
+	{
+		impl* m = self(in.cx);
+
+		lock_store::request r;
+		r.origin = m->page_origin();
+		if(r.origin == "null") return in.cx.throw_type_error("The document has an opaque origin: no locks");
+		// nobody would give them back
+		if(m->detached) return in.cx.throw_type_error("The document is not active: no locks");
+
+		r.idb = in.argc > 0 && in[0].is_string();
+		if(r.idb) r.db = in.cx.to_string(in[0]);
+
+		const int64_t n = in.argc > 1 && in[1].is_array() ? in.cx.length(in[1]) : 0;
+		for(int64_t i = 0; i < n; i++)
+		{
+			const std::string item = in.cx.to_string(in.cx.get_index(in[1], (uint32_t) i));
+			if(!item.empty()) r.items[item.substr(1)] = item[0] == 'x';
+		}
+
+		const int32_t flags = int_arg(in, 2);
+		r.if_available = (flags & 1) != 0;
+		r.steal = (flags & 2) != 0;
+		if(in.argc > 3 && in[3].is_string()) r.client = in.cx.to_string(in[3]);
+
+		const uint64_t ticket = lock_store::new_ticket();
+		std::weak_ptr<net_inbox> inbox = m->inbox;
+
+		const lock_store::answer a = lock_store::acquire(ticket, std::move(r),
+		                                                 [inbox, ticket](lock_store::outcome what, uint64_t generation)
+		                                                 {
+															 auto box = inbox.lock();
+															 if(!box) return;
+
+															 net_event e;
+															 e.kind = net_event::k_lock;
+															 e.lock = ticket;
+															 e.code = (int) what;
+															 e.generation = generation;
+															 box->push(std::move(e));
+														 });
+
+		if(a.what != lock_store::outcome::unavailable) m->locks.insert(ticket);
+
+		value ret = in.cx.array();
+		in.cx.set_index(ret, 0, in.cx.num((double) ticket));
+		in.cx.set_index(ret, 1, in.cx.int32((int32_t) a.what));
+		in.cx.set_index(ret, 2, in.cx.num((double) a.generation));
+		return ret;
+	}
+
+	value engine::impl::n_lock_release(const args& in)
+	{
+		impl* m = self(in.cx);
+		const uint64_t ticket = int_of<uint64_t>(num_arg(in, 0));
+		if(m->locks.erase(ticket)) lock_store::release(ticket);
+		return value();
+	}
+
+	// the origin's navigator.locks: [held, name, exclusive, client, ...]
+	value engine::impl::n_lock_query(const args& in)
+	{
+		impl* m = self(in.cx);
+		const std::string origin = m->page_origin();
+		if(origin == "null") return in.cx.throw_type_error("The document has an opaque origin: no locks");
+
+		value ret = in.cx.array();
+		uint32_t i = 0;
+		for(const auto& l : lock_store::query(origin))
+		{
+			in.cx.set_index(ret, i++, in.cx.boolean(l.held));
+			in.cx.set_index(ret, i++, in.cx.str(l.name));
+			in.cx.set_index(ret, i++, in.cx.boolean(l.exclusive));
+			in.cx.set_index(ret, i++, in.cx.str(l.client));
+		}
+		return ret;
+	}
+
 	// storage(op, session, key, value); op: 0 get, 1 set (false over quota), 2 remove, 3 clear, 4 keys
 	value engine::impl::n_storage(const args& in)
 	{
@@ -385,15 +528,19 @@ namespace yurba::html::js
 		int op = 0;
 		if(in.argc > 0) in.cx.to_int32(op, in[0]);
 		bool session = in.argc > 1 && in.cx.to_bool(in[1]);
+
 		std::string origin = m->page_origin();
 		if(origin == "null") return in.cx.throw_type_error("The document has an opaque origin: no storage");
+
 		uint64_t tab = 0;
 		if(session)
 		{
 			tab = m->h->tab_id();
 			if(!tab) tab = (uint64_t) (uintptr_t) m | 1;
 		}
+
 		std::string key = in.argc > 2 ? in.cx.to_string(in[2]) : "";
+
 		switch(op)
 		{
 		case 0:
@@ -438,6 +585,7 @@ namespace yurba::html::js
 	{
 		double ms = 0;
 		if(in.argc > 1) in.cx.to_number(ms, in[1]);
+
 		std::string name = time_zone::display_name(in.argc > 0 ? in.cx.to_string(in[0]) : "", ms, in.argc > 2 && in.cx.to_bool(in[2]),
 		                                           in.argc > 3 ? in.cx.to_string(in[3]) : "en", in.argc > 4 && in.cx.to_bool(in[4]));
 		return in.cx.str(name.data(), name.size());
@@ -453,7 +601,9 @@ namespace yurba::html::js
 	value engine::impl::n_dt_promise(const args& in)
 	{
 		if(in.argc < 1 || !in[0].is_promise()) return value::null();
+
 		int state = in.cx.promise_state(in[0]);
+
 		value arr = in.cx.array();
 		in.cx.set_index(arr, 0, in.cx.int32(state));
 		in.cx.set_index(arr, 1, state == 0 ? value() : in.cx.promise_result(in[0]));
@@ -523,9 +673,11 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(m->modals_blocked("prompt")) return value::null();
+
 		std::string result;
 		if(!m->h->prompt(in.argc > 0 ? in.cx.to_string(in[0]) : "", in.argc > 1 ? in.cx.to_string(in[1]) : "", result))
 			return value::null();
+
 		return in.cx.str(result.data(), result.size());
 	}
 
@@ -536,6 +688,7 @@ namespace yurba::html::js
 		std::string url = in.argc > 0 ? in.cx.to_string(in[0]) : "";
 		std::string scheme = cors::lower(cors::scheme_of(url));
 		if(scheme != "http" && scheme != "https") return in.cx.num(0);
+
 		if(m->sandboxed(sb_popups))
 		{
 			m->h->console_message(
@@ -544,9 +697,11 @@ namespace yurba::html::js
 					"' in a new window because the request was made in a sandboxed frame whose 'allow-popups' permission is not set.");
 			return in.cx.num(0);
 		}
+
 		// name: the new window's (window.open() first looks for an open one of that name, windowOp find)
 		std::string name = in.argc > 1 ? in.cx.to_string(in[1]) : "";
 		bool opener = in.argc > 2 && in.cx.to_bool(in[2]);
+
 		uint64_t token = 0;
 		if(opener)
 		{
@@ -558,6 +713,7 @@ namespace yurba::html::js
 			w.opener_tab = m->h->tab_id();
 			w.name = name;
 		}
+
 		m->h->open_window(url, token);
 		return in.cx.num(opener ? (double) token : -1);
 	}
@@ -569,8 +725,9 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		std::string op = in.argc > 0 ? in.cx.to_string(in[0]) : "";
 		uint64_t token = in.argc > 1 ? (uint64_t) in.cx.to_number(in[1]) : 0;
+
 		std::shared_ptr<net_inbox> box;
-		std::string origin;
+		std::string origin; // of the document whose inbox is box
 		{
 			std::lock_guard<std::mutex> guard(g_windows_lock);
 			if(op == "find")
@@ -582,21 +739,27 @@ namespace yurba::html::js
 				}
 				return in.cx.num(0);
 			}
+
 			auto it = g_windows.find(token);
 			if(op == "closed") return value::boolean(it == g_windows.end());
 			if(it == g_windows.end()) return value();
+
 			box = it->second.inbox.lock();
 			origin = it->second.origin;
 		}
+
 		if(!box) return value(); // between documents: what is sent then is lost, as in Chrome's initial about:blank
+
 		net_event e;
 		e.kind = net_event::k_window;
 		e.number = (double) token;
+
 		if(op == "post")
 		{
 			// the target origin is checked against the document that is there now
 			std::string target = in.argc > 3 ? in.cx.to_string(in[3]) : "*";
 			if(target != "*" && target != origin) return value();
+
 			e.op = window_to_opened;
 			e.data = in.argc > 2 ? bytes_of(in.cx, in[2]) : std::string();
 			e.text = m->page_origin();
@@ -607,13 +770,22 @@ namespace yurba::html::js
 		}
 		else if(op == "navigate")
 		{
+			std::string url = in.argc > 2 ? in.cx.to_string(in[2]) : "";
+			// The document there resolves the URL and runs a javascript: one, so one of another origin must not get it.
+			// What the URL parser would strip or skip (spaces, tabs) is no scheme here.
+			std::string scheme = cors::scheme_of(url);
+			if(scheme.empty() || scheme.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789+-.") != std::string::npos) return value();
+			if(scheme == "javascript" && (origin == "null" || origin != m->page_origin())) return value();
+
 			e.op = window_navigate;
-			e.data = in.argc > 2 ? in.cx.to_string(in[2]) : "";
+			e.data = std::move(url);
+			e.text = m->url;
 		}
 		else
 		{
 			return value();
 		}
+
 		box->push(std::move(e));
 		return value();
 	}
@@ -626,14 +798,18 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		uint64_t token = m->parent_frame ? 0 : m->h->opened_window();
 		if(!token) return value::null();
+
 		std::lock_guard<std::mutex> guard(g_windows_lock);
 		auto it = g_windows.find(token);
 		if(it == g_windows.end()) return value::null();
+
 		window_entry& w = it->second;
 		w.inbox = m->inbox;
 		w.origin = m->page_origin();
 		w.tab = m->h->tab_id();
+
 		if(w.opener.expired()) return value::null();
+
 		value arr = in.cx.array();
 		in.cx.set_index(arr, 0, in.cx.str(w.opener_origin));
 		in.cx.set_index(arr, 1, in.cx.str(w.name));
@@ -646,6 +822,7 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		std::string op = in.argc > 0 ? in.cx.to_string(in[0]) : "";
 		uint64_t token = m->parent_frame ? 0 : m->h->opened_window();
+
 		std::shared_ptr<net_inbox> box;
 		std::string origin;
 		{
@@ -657,16 +834,20 @@ namespace yurba::html::js
 				origin = it->second.opener_origin;
 			}
 		}
+
 		if(op == "closed") return value::boolean(!box);
 		if(op != "post" || !box) return value();
+
 		std::string target = in.argc > 2 ? in.cx.to_string(in[2]) : "*";
 		if(target != "*" && target != origin) return value();
+
 		net_event e;
 		e.kind = net_event::k_window;
 		e.op = window_to_opener;
 		e.number = (double) token;
 		e.data = in.argc > 1 ? bytes_of(in.cx, in[1]) : std::string();
 		e.text = m->page_origin();
+
 		box->push(std::move(e));
 		return value();
 	}
@@ -676,6 +857,7 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(m->parent_frame || !m->h->opened_window()) return value::boolean(false);
+
 		m->h->close_window();
 		return value::boolean(true);
 	}
@@ -685,8 +867,10 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		if(in.argc < 2) return value();
 		if(m->sandboxed(sb_downloads)) return value();
+
 		std::string url = in.cx.to_string(in[0]);
 		std::string name = in.cx.to_string(in[1]);
+
 		if(in.argc >= 4)
 		{
 			bool threw = false;
@@ -698,6 +882,7 @@ namespace yurba::html::js
 		{
 			m->h->download(url, name, nullptr, "");
 		}
+
 		return value();
 	}
 
@@ -713,7 +898,9 @@ namespace yurba::html::js
 				bool descendant = false;
 				for(impl* p = m->parent_frame; p && !descendant; p = p->parent_frame)
 					descendant = p == c;
+
 				bool top = m == m->root_frame && (c->sandbox & sb_top);
+
 				if(!descendant && !top)
 				{
 					c->h->console_message(
@@ -724,12 +911,53 @@ namespace yurba::html::js
 				}
 			}
 		}
+
 		std::string url = in.cx.to_string(in[0]);
-		if(in.argc > 1 && in.cx.to_bool(in[1]))
+		// javascript: URLs run in the scripts; a host would run one in whatever document it shows by then
+		if(cors::scheme_of(url) == "javascript") return value();
+
+		const bool reload = in.argc > 1 && in.cx.to_bool(in[1]);
+		const bool replace = in.argc > 2 && in.cx.to_bool(in[2]);
+
+		std::string by = in.argc > 3 && in[3].is_string() ? in.cx.to_string(in[3]) : std::string();
+		if(by.empty())
+		{
+			auto* c = static_cast<impl*>(in.cx.caller_opaque());
+			if(c && c != m && c->alive() && c->root_frame == m->root_frame) by = c->url;
+		}
+
+		if(reload)
 			m->h->reload(url);
+		else if(!by.empty() && by != m->url)
+			m->h->navigate_by(url, by, replace);
+		else if(replace)
+			m->h->navigate_replace(url);
 		else
 			m->h->navigate(url);
+
 		return value();
+	}
+
+	// navigateTop(url): what a frame whose top page is of another origin may do to it (the scripts check for a user
+	// gesture). False if it may not.
+	value engine::impl::n_navigate_top(const args& in)
+	{
+		impl* m = self(in.cx);
+		impl* top = m->root_frame;
+		if(in.argc < 1 || !top || top == m || !top->alive()) return value::boolean(false);
+		if((m->sandbox & sb_on) && !(m->sandbox & sb_top)) return value::boolean(false);
+
+		std::string url = in.cx.to_string(in[0]);
+		std::string scheme = cors::scheme_of(url);
+		if(scheme != "http" && scheme != "https") return value::boolean(false);
+
+		top->h->navigate_by(url, m->url, false);
+		return value::boolean(true);
+	}
+
+	value engine::impl::n_page_origin(const args& in)
+	{
+		return in.cx.str(self(in.cx)->page_origin());
 	}
 
 	// lh.historyEntry(replace) and lh.historyStep(delta, inPage): see host::history_entry and history_step
@@ -743,8 +971,10 @@ namespace yurba::html::js
 	// lh.historyCounts(): [entries before, entries after] this document's in the tab (host::history_counts)
 	value engine::impl::n_history_counts(const args& in)
 	{
-		int before = 0, after = 0;
+		int before = 0;
+		int after = 0;
 		self(in.cx)->h->history_counts(before, after);
+
 		value out = in.cx.array();
 		in.cx.set_index(out, 0, in.cx.num(std::max(0, before)));
 		in.cx.set_index(out, 1, in.cx.num(std::max(0, after)));
@@ -763,8 +993,10 @@ namespace yurba::html::js
 	value engine::impl::n_decode_text(const args& in)
 	{
 		if(in.argc < 2) return in.cx.str("");
+
 		html::encoding coding = html::get_encoding(in.cx.to_string(in[1]));
 		if(coding == html::encoding::null) return value::null();
+
 		return in.cx.str(html::decode(bytes_of(in.cx, in[0]), coding));
 	}
 
@@ -774,6 +1006,7 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		std::vector<resource_timing> list;
 		m->h->resource_timings(list);
+
 		value out = in.cx.array();
 		uint32_t n = 0;
 		for(const auto& r : list)
@@ -781,6 +1014,7 @@ namespace yurba::html::js
 			value item = in.cx.array();
 			const double numbers[] = {r.start_ago,         r.duration,       r.dns, r.connect, r.tls, r.wait, r.receive,
 			                          (double) r.received, (double) r.status};
+
 			in.cx.set_index(item, 0, in.cx.str(r.url.c_str()));
 			in.cx.set_index(item, 1, in.cx.str(r.kind.c_str()));
 			for(uint32_t i = 0; i < std::size(numbers); i++)
@@ -791,6 +1025,7 @@ namespace yurba::html::js
 			in.cx.set_index(item, 14, in.cx.num((double) r.decoded));
 			in.cx.set_index(out, n++, item);
 		}
+
 		return out;
 	}
 
@@ -799,6 +1034,7 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		int32_t delta = 0;
 		if(in.argc > 0) in.cx.to_int32(delta, in[0]);
+
 		m->h->history_step(delta, in.argc > 1 && in.cx.to_bool(in[1]));
 		return value();
 	}
@@ -807,13 +1043,17 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(in.argc < 1) return value();
+
 		std::string url = in.cx.to_string(in[0]);
 		std::string origin = cors::origin_of(m->url);
+
 		if(url == m->url || cors::origin_of(url) != origin || cors::scheme_of(url) != cors::scheme_of(m->url)) return value();
+
 		// opaque origins all compare equal, so only query and fragment may change
 		if((origin == "null" || origin == "file://") &&
 		   url.substr(0, url.find_first_of("?#")) != m->url.substr(0, m->url.find_first_of("?#")))
 			return value();
+
 		m->url = url;
 		m->h->url_changed(url);
 		return value();
@@ -885,11 +1125,14 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->parent_frame || m->detached || !m->parent_frame->alive()) return in.cx.str("");
+
 		std::string from = m->parent_frame->url;
 		if(m->parent_frame->parent_frame && from.starts_with("about:")) from = m->parent_frame->parent_frame->url;
+
 		std::string origin = cors::origin_of(from);
 		if(!origin.starts_with("http")) return in.cx.str("");
 		if(from.starts_with("https:") && m->url.starts_with("http:")) return in.cx.str("");
+
 		if(m->same_origin(m->parent_frame)) return in.cx.str(from.substr(0, from.find('#')));
 		return in.cx.str(origin + "/");
 	}

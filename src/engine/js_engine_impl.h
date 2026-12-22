@@ -8,6 +8,7 @@
 #include <yurba/html/js/code_cache.h>
 #include <yurba/html/js/web_storage.h>
 #include <yurba/html/js/idb_store.h>
+#include <yurba/html/js/lock_store.h>
 #include "time_zone.h"
 #include <yurba/html/js/jsb.h>
 #include "web_audio.h"
@@ -18,6 +19,7 @@
 #include "device_input.h"
 #include "platform_version.h"
 #include <yurba/html/unicode.h>
+#include <yurba/html/attr_key.h>
 #include <yurba/html/html_tag.h>
 #include <yurba/html/el_control.h>
 #include <yurba/html/el_text.h>
@@ -54,6 +56,7 @@
 #include <map>
 #include <mutex>
 #include <new>
+#include <random>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -108,7 +111,9 @@ namespace yurba::html::js
 		{
 				bool enabled = getenv("YURBA_HTML_JSPROF") != nullptr;
 				std::mutex lock; // workers run their runtimes on their own threads
-				std::unordered_map<std::string, unsigned> self, total, files;
+				std::unordered_map<std::string, unsigned> self;
+				std::unordered_map<std::string, unsigned> total;
+				std::unordered_map<std::string, unsigned> files;
 				unsigned samples = 0;
 
 				void sample(const context& ctx)
@@ -116,6 +121,7 @@ namespace yurba::html::js
 					char buf[4096];
 					int n = jsb::sample_stack(ctx, buf, sizeof(buf), 48);
 					if(n <= 0) return;
+
 					std::vector<std::string> frames;
 					for(const char* p = buf; *p;)
 					{
@@ -124,17 +130,21 @@ namespace yurba::html::js
 						if(!e) break;
 						p = e + 1;
 					}
+
 					std::lock_guard<std::mutex> g(lock);
 					samples++;
 					const std::string& top = frames[0];
 					self[top == "[native]" && frames.size() > 1 ? "[native] < " + frames[1] : top]++;
+
 					std::set<std::string> seen;
 					for(const auto& f : frames)
 						if(seen.insert(f).second) total[f]++;
+
 					for(const auto& f : frames)
 					{
 						if(f == "[native]") continue;
-						size_t sp = f.find(' '), colon = f.rfind(':');
+						size_t sp = f.find(' ');
+						size_t colon = f.rfind(':');
 						files[sp != std::string::npos && colon > sp ? f.substr(sp + 1, colon - sp - 1) : f]++;
 						break;
 					}
@@ -145,7 +155,9 @@ namespace yurba::html::js
 					std::vector<std::pair<unsigned, std::string>> v;
 					for(const auto& kv : m)
 						v.emplace_back(kv.second, kv.first);
+
 					std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+
 					fprintf(stderr, "%s (%u samples):\n", title, samples);
 					for(size_t i = 0; i < v.size() && i < top; i++)
 						fprintf(stderr, "  %6.1f%%  %s\n", 100.0 * v[i].first / samples, v[i].second.c_str());
@@ -180,17 +192,21 @@ namespace yurba::html::js
 				~query_log()
 				{
 					if(!enabled || by_selector.empty()) return;
+
 					std::vector<std::pair<double, std::string>> v;
 					double total = 0;
 					unsigned calls = 0;
+
 					for(const auto& kv : by_selector)
 					{
 						v.emplace_back(kv.second.first, kv.first);
 						total += kv.second.first;
 						calls += kv.second.second;
 					}
+
 					std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
 					fprintf(stderr, "queries: %.1f ms, %u calls, %zu selectors\n", total, calls, v.size());
+
 					for(size_t i = 0; i < v.size() && i < (getenv("YURBA_HTML_QUERYLOG_ALL") ? v.size() : 30); i++)
 					{
 						fprintf(stderr, "  %8.2f ms %7u  %.150s\n", v[i].first, by_selector[v[i].second].second, v[i].second.c_str());
@@ -228,17 +244,21 @@ namespace yurba::html::js
 					for(; v[n] && n <= k_max; n++)
 						h = (h ^ (uint8_t) v[n]) * 16777619u;
 					if(n > k_max) n += strlen(v + n);
+
 					if(n <= k_max)
 					{
 						entry& e = slots[(h ^ (h >> 8)) & 255];
 						if(e.hash == h && e.text.size() == n && memcmp(e.text.data(), v, n) == 0 && !e.str.IsEmpty()) return rv.Set(e.str);
+
 						v8::Local<v8::String> s;
 						if(!v8::String::NewFromUtf8(iso, v, v8::NewStringType::kNormal, (int) n).ToLocal(&s)) return;
+
 						e.hash = h;
 						e.text.assign(v, n);
 						e.str.Reset(iso, s);
 						return rv.Set(s);
 					}
+
 					v8::Local<v8::String> s;
 					if(v8::String::NewFromUtf8(iso, v, v8::NewStringType::kNormal, (int) n).ToLocal(&s)) rv.Set(s);
 				}
@@ -251,17 +271,21 @@ namespace yurba::html::js
 					for(; v[n] && n <= k_max; n++)
 						h = (h ^ (uint8_t) v[n]) * 16777619u;
 					if(n > k_max) n += strlen(v + n);
+
 					v8::Local<v8::String> s;
 					entry* e = n <= k_max ? &slots[(h ^ (h >> 8)) & 255] : nullptr;
 					if(e && e->hash == h && e->text.size() == n && memcmp(e->text.data(), v, n) == 0 && !e->str.IsEmpty())
 						return e->str.Get(iso);
+
 					if(!v8::String::NewFromUtf8(iso, v, v8::NewStringType::kNormal, (int) n).ToLocal(&s)) return s;
+
 					if(e)
 					{
 						e->hash = h;
 						e->text.assign(v, n);
 						e->str.Reset(iso, s);
 					}
+
 					return s;
 				}
 
@@ -320,12 +344,13 @@ namespace yurba::html::js
 					k_broadcast,      // BroadcastChannel message (op: the local channel; data: serialized)
 					k_speech,         // speechSynthesis (op: utterance; data: event type; code, number: the word)
 					k_vcodec,         // VideoEncoder/VideoDecoder (op: codec id; code: vcodec_*)
-					k_canvas_commit,  // a worker's OffscreenCanvas drew (op: the link; data: BGRA; code, sb: size)
+					k_canvas_commit,  // a worker's OffscreenCanvas drew (number: the link; data: BGRA; code, sb: size; flag: tainted)
 					k_rtc,            // WebRTC (op: the peer; text: event type; code: the operation; sb: the data channel; data:
 									  // JSON, or the message for dcmessage, the payload for frame; flag: binary message;
 									  // number; json: a frame's properties)
-					k_window          // window.open link (op: window_*; number: the window's token; data: serialized or a URL;
+					k_window,         // window.open link (op: window_*; number: the window's token; data: serialized or a URL;
 									  // text: the sender's origin)
+					k_lock            // lock_store's answer (lock: the ticket; code: lock_store::outcome; generation)
 				};
 
 				int op = 0;
@@ -338,12 +363,13 @@ namespace yurba::html::js
 				bool flag = false;                             // binary (ws_message), clean (ws_close)
 				int sb = -1;                                   // media: source buffer
 				double number = 0;                             // media: event value
+				uint64_t lock = 0;                             // k_lock
+				uint64_t generation = 0;                       // k_lock
 				std::shared_ptr<html::capture_source> capture; // k_capture
 				std::string json;                              // k_rtc "frame": the frame's properties (data holds its payload)
 				std::shared_ptr<void> canvas;                  // k_canvas_commit without data: document_container::canvas_share's copy
 		};
 
-		// Host threads push, the engine thread drains; event objects keep it past the engine (alive = false).
 		struct net_inbox;
 
 		// BroadcastChannels of all pages and workers in the process; tabs are threads.
@@ -359,6 +385,7 @@ namespace yurba::html::js
 		inline int g_broadcast_next = 1;
 		inline std::function<void(const std::string&, const std::string&)> g_broadcast_relay; // under g_broadcast_lock
 
+		// Host threads push, the engine thread drains; event objects keep it past the engine (alive = false).
 		struct net_inbox
 		{
 				std::mutex mutex;
@@ -371,7 +398,9 @@ namespace yurba::html::js
 				{
 					std::lock_guard<std::mutex> guard(mutex);
 					if(!alive) return;
+
 					bool was_empty = events.empty();
+
 					if(e.kind == net_event::k_data && !events.empty() && events.back().kind == net_event::k_data &&
 					   events.back().op == e.op)
 					{
@@ -381,6 +410,7 @@ namespace yurba::html::js
 					{
 						events.push_back(std::move(e));
 					}
+
 					cv.notify_all();
 					if(was_empty) h->wake();
 				}
@@ -413,12 +443,20 @@ namespace yurba::html::js
 		inline std::map<uint64_t, window_entry> g_windows; // a closed window's entry is gone
 		inline uint64_t g_window_next = 1;
 
+		// An id of something shared by all pages of the process. Knowing the id is the right to use it, so it can't be
+		// guessed; 53 bits, which a JS number holds exactly.
+		inline uint64_t secret_id()
+		{
+			std::random_device random;
+			uint64_t id = (uint64_t(random()) << 32 | random()) >> 11;
+			return id ? id : 1;
+		}
+
 		// VideoFrame pixels of all pages and workers, so transferring a frame passes only its id
 		struct frame_store
 		{
 				std::mutex lock;
 				std::unordered_map<uint64_t, html::video_picture> frames;
-				uint64_t next = 1;
 
 				static frame_store& get()
 				{
@@ -428,8 +466,12 @@ namespace yurba::html::js
 
 				uint64_t put(html::video_picture p)
 				{
+					uint64_t id = secret_id();
+
 					std::lock_guard<std::mutex> guard(lock);
-					uint64_t id = next++;
+					while(frames.contains(id))
+						id = secret_id();
+
 					frames.emplace(id, std::move(p));
 					return id;
 				}
@@ -439,6 +481,7 @@ namespace yurba::html::js
 					std::lock_guard<std::mutex> guard(lock);
 					auto it = frames.find(id);
 					if(it == frames.end()) return false;
+
 					out = it->second;
 					return true;
 				}
@@ -452,9 +495,11 @@ namespace yurba::html::js
 				void drop(uint64_t id)
 				{
 					html::video_picture gone; // freed outside the lock
+
 					std::lock_guard<std::mutex> guard(lock);
 					auto it = frames.find(id);
 					if(it == frames.end()) return;
+
 					gone = std::move(it->second);
 					frames.erase(it);
 				}
@@ -466,8 +511,7 @@ namespace yurba::html::js
 
 		// canvases given to workers via transferControlToOffscreen: link id -> the page that shows them
 		inline std::mutex g_canvas_links_lock;
-		inline std::map<int, std::weak_ptr<net_inbox>> g_canvas_links;
-		inline int g_canvas_links_next = 1;
+		inline std::map<uint64_t, std::weak_ptr<net_inbox>> g_canvas_links;
 
 		enum
 		{
@@ -527,6 +571,7 @@ namespace yurba::html::js
 					e.flag = flag;
 					e.text = std::move(text);
 					e.sb = sb;
+
 					inbox->push(std::move(e));
 				}
 
@@ -535,15 +580,18 @@ namespace yurba::html::js
 					std::string error;
 					std::unique_ptr<html::video_encoder> enc;
 					std::unique_ptr<html::video_decoder> dec;
+
 					if(self->encoder)
 						enc = self->codecs->create_encoder(self->config, error);
 					else
 						dec = self->codecs->create_decoder(self->config, error);
+
 					if(!enc && !dec)
 					{
 						self->send(vcodec_error, error.empty() ? "the codec could not be created" : error);
 						return;
 					}
+
 					for(;;)
 					{
 						job j;
@@ -554,26 +602,32 @@ namespace yurba::html::js
 							j = std::move(self->jobs.front());
 							self->jobs.pop_front();
 						}
+
 						std::vector<html::video_chunk> chunks;
 						std::vector<html::video_picture> pictures;
 						error.clear();
+
 						bool ok;
 						if(enc)
 							ok = j.kind == 1 ? enc->flush(chunks, error) : enc->encode(j.picture, j.key, chunks, error);
 						else
 							ok = j.kind == 1 ? dec->flush(pictures, error) : dec->decode(j.chunk, pictures, error);
+
 						for(auto& c : chunks)
 							self->send(vcodec_chunk, std::move(c.data), double(c.timestamp), c.key);
+
 						for(auto& p : pictures)
 						{
 							double ts = double(p.timestamp);
 							self->send(vcodec_frame, {}, ts, false, std::to_string(frame_store::get().put(std::move(p))));
 						}
+
 						if(!ok)
 						{
 							self->send(vcodec_error, error);
 							break;
 						}
+
 						if(j.kind == 1)
 							self->send(vcodec_flushed, {}, 0, false, {}, j.token);
 						else
@@ -703,6 +757,33 @@ namespace yurba::html::js
 				bool m_wanted = false;
 				uint64_t m_want_at = 0;
 				uint64_t m_last_read = 0;
+				// set before the first request
+				std::string m_origin; // the page's; empty: not set yet
+				bool m_cors = false;  // the element has a crossorigin attribute
+				bool m_credentials = false;
+				bool m_tainted = false; // another origin's data, not shared with the page
+				std::string m_refused;  // why the CORS check failed
+
+				bool cross_origin(const std::string& u) const
+				{
+					return cors::scheme_of(u) != "data" && (m_origin == "null" || cors::origin_of(u) != m_origin);
+				}
+
+				// false: the page may not have this answer
+				bool check_access(const fetch_response& head)
+				{
+					std::string final_scheme = cors::scheme_of(head.final_url);
+					bool cross = cross_origin(url) || ((final_scheme == "http" || final_scheme == "https") && cross_origin(head.final_url));
+					if(!cross) return true;
+
+					if(m_cors) return cors::check_response(head.headers, request_origin(), m_credentials, m_refused);
+
+					// a later part from another origin, after the page was let read the first
+					if(m_head && !m_tainted) return false;
+
+					m_tainted = true;
+					return true;
+				}
 
 				struct fetch : fetch_events
 				{
@@ -735,11 +816,14 @@ namespace yurba::html::js
 						p++;
 					if(_strnicmp(p, "bytes", 5) != 0) return false;
 					p += 5;
+
 					char* end = nullptr;
 					first = strtoull(p, &end, 10);
 					if(end == p || *end != '-') return false;
+
 					const char* slash = strchr(end, '/');
 					if(!slash) return false;
+
 					total = slash[1] == '*' ? -1 : static_cast<int64_t>(strtoll(slash + 1, nullptr, 10));
 					return true;
 				}
@@ -753,15 +837,19 @@ namespace yurba::html::js
 						for(auto it = m_spans.begin(); it != m_spans.end(); ++it)
 						{
 							if(m_has_span && it->first == m_span) continue;
+
 							uint64_t end = it->first + it->second.size();
 							uint64_t d = end <= m_last_read ? m_last_read - end : it->first > m_last_read ? it->first - m_last_read : 0;
+
 							if(far == m_spans.end() || d > dist)
 							{
 								far = it;
 								dist = d;
 							}
 						}
+
 						if(far == m_spans.end()) break;
+
 						m_kept -= far->second.size();
 						m_spans.erase(far);
 					}
@@ -772,6 +860,31 @@ namespace yurba::html::js
 				const std::string url;
 
 				media_loader(int n, std::string u) : id(n), url(std::move(u)) {}
+
+				bool has_access() const { return !m_origin.empty(); }
+
+				// page_origin: engine::impl::page_origin; crossorigin: the element's attribute or null
+				void set_access(const std::string& page_origin, const char* crossorigin)
+				{
+					m_origin = page_origin.empty() ? "null" : page_origin;
+					m_cors = crossorigin != nullptr;
+					m_credentials = crossorigin && _stricmp(crossorigin, "use-credentials") == 0;
+				}
+
+				// as in the Origin header
+				std::string request_origin() const { return m_origin == "file://" ? "null" : m_origin; }
+
+				bool tainted()
+				{
+					std::lock_guard<std::mutex> guard(m_lock);
+					return m_tainted;
+				}
+
+				std::string refused()
+				{
+					std::lock_guard<std::mutex> guard(m_lock);
+					return m_refused;
+				}
 
 				void set_bytes(std::string&& bytes, const std::string& type)
 				{
@@ -790,7 +903,9 @@ namespace yurba::html::js
 					for(;;)
 					{
 						if(m_closed) return -1;
+
 						m_last_read = offset;
+
 						auto it = m_spans.upper_bound(offset);
 						if(it != m_spans.begin())
 						{
@@ -803,7 +918,9 @@ namespace yurba::html::js
 								return static_cast<int64_t>(n);
 							}
 						}
+
 						if(m_size >= 0 && offset >= static_cast<uint64_t>(m_size)) return 0;
+
 						bool coming = m_active && offset >= m_pos && (!m_ranges || offset - m_pos < k_lookahead);
 						if(!coming)
 						{
@@ -821,6 +938,7 @@ namespace yurba::html::js
 								}
 							}
 						}
+
 						m_cv.wait(lock);
 					}
 				}
@@ -851,16 +969,21 @@ namespace yurba::html::js
 
 				void start(host* h)
 				{
-					uint64_t offset = 0, cancel = 0;
+					uint64_t offset = 0;
+					uint64_t cancel = 0;
 					int gen = 0;
+
 					{
 						std::lock_guard<std::mutex> guard(m_lock);
 						if(m_closed) return;
 						if(m_head && !m_wanted) return;
+
 						offset = m_wanted ? m_want_at : 0;
 						m_wanted = false;
+
 						if(m_head && !m_ranges && m_active) return;
 						if(!m_ranges) offset = 0;
+
 						cancel = m_active ? m_host_id : 0;
 						gen = ++m_gen;
 						m_active = true;
@@ -870,12 +993,24 @@ namespace yurba::html::js
 						m_has_span = false;
 						m_host_id = 0;
 					}
+
 					if(cancel) h->fetch_cancel(cancel);
+
 					fetch_request req;
 					req.url = url;
 					req.initiator = "media";
 					req.headers.emplace_back("Range", "bytes=" + std::to_string(offset) + "-");
 					req.headers.emplace_back("Accept", "*/*");
+
+					if(m_cors)
+					{
+						const bool cross = cross_origin(url);
+						req.mode = "cors";
+						req.origin = m_origin;
+						req.credentials = m_credentials ? "include" : cross ? "omit" : "same-origin";
+						if(cross) req.headers.emplace_back("Origin", request_origin());
+					}
+
 					uint64_t id = 0;
 					if(h->fetch_start(id, req, std::make_shared<fetch>(weak_from_this(), gen)))
 					{
@@ -910,6 +1045,7 @@ namespace yurba::html::js
 						m_active = false;
 						m_gen++;
 					}
+
 					close();
 					if(id) h->fetch_cancel(id);
 				}
@@ -927,7 +1063,10 @@ namespace yurba::html::js
 					{
 						std::lock_guard<std::mutex> guard(m_lock);
 						if(gen != m_gen) return;
-						if(head.status == 206)
+
+						const bool answered = head.status >= 200 && head.status < 300 && check_access(head);
+
+						if(answered && head.status == 206)
 						{
 							uint64_t first_byte = 0;
 							int64_t total = -1;
@@ -941,7 +1080,7 @@ namespace yurba::html::js
 							}
 							m_ranges = true;
 						}
-						else if(head.status >= 200 && head.status < 300)
+						else if(answered)
 						{
 							m_ranges = false;
 							m_pos = 0;
@@ -960,6 +1099,7 @@ namespace yurba::html::js
 							m_failed_at = m_req_at;
 							m_active = false;
 						}
+
 						if(!m_head)
 						{
 							first = true;
@@ -967,7 +1107,9 @@ namespace yurba::html::js
 							m_type = head.content_type;
 						}
 					}
+
 					m_cv.notify_all();
+
 					if(first && m_inbox)
 					{
 						net_event e;
@@ -981,7 +1123,8 @@ namespace yurba::html::js
 				{
 					{
 						std::lock_guard<std::mutex> guard(m_lock);
-						if(gen != m_gen || !len) return;
+						if(gen != m_gen || !len || m_failed) return;
+
 						// A span that starts before the new bytes and reaches into them (a 200 that starts again at 0, a
 						// server that answered another range) is cut at m_pos; its part after them stays a span of its own
 						if(auto lb = m_spans.lower_bound(m_pos); lb != m_spans.begin())
@@ -992,6 +1135,7 @@ namespace yurba::html::js
 							{
 								std::string tail;
 								if(end > m_pos + len) tail = p->second.substr(static_cast<size_t>(m_pos + len - p->first));
+
 								p->second.resize(static_cast<size_t>(m_pos - p->first));
 								m_kept -= end - m_pos;
 								if(!tail.empty())
@@ -1001,6 +1145,7 @@ namespace yurba::html::js
 								}
 							}
 						}
+
 						for(auto it = m_spans.lower_bound(m_pos); it != m_spans.end() && it->first < m_pos + len;)
 						{
 							if(m_has_span && it->first == m_span)
@@ -1008,9 +1153,11 @@ namespace yurba::html::js
 								++it;
 								continue;
 							}
+
 							m_kept -= it->second.size();
 							it = m_spans.erase(it);
 						}
+
 						if(!m_has_span)
 						{
 							auto it = m_spans.lower_bound(m_pos);
@@ -1025,6 +1172,7 @@ namespace yurba::html::js
 							}
 							m_has_span = true;
 						}
+
 						m_spans[m_span].append(data, len);
 						m_pos += len;
 						m_kept += len;
@@ -1038,6 +1186,7 @@ namespace yurba::html::js
 					{
 						std::lock_guard<std::mutex> guard(m_lock);
 						if(gen != m_gen) return;
+
 						m_active = false;
 						if(!error.empty())
 						{
@@ -1047,6 +1196,7 @@ namespace yurba::html::js
 						else if(m_size < 0 && !m_ranges)
 							m_size = static_cast<int64_t>(m_pos);
 					}
+
 					m_cv.notify_all();
 				}
 		};
@@ -1117,7 +1267,8 @@ namespace yurba::html::js
 			void move_frame_focus(impl* to);
 			void frame_window(bool on);
 			// performance.memory's last reading, on root_frame: Chrome reads the heap at most every 50 ms
-			double mem_used = 0, mem_total = 0;
+			double mem_used = 0;
+			double mem_total = 0;
 			std::chrono::steady_clock::time_point mem_time{};
 			std::vector<impl*> child_frames;
 			// left the parent's list; parent_frame must not be used
@@ -1152,14 +1303,14 @@ namespace yurba::html::js
 
 			// not origin-clean; kept by the root frame
 			std::set<std::pair<const document_container*, uint_ptr>> tainted_canvases;
-			std::set<std::string> cors_images;
+			// false: a canvas with this image in it can't be read
+			bool image_clean(const std::string& image_url) const;
 			void taint_canvas(uint_ptr id);
 			bool canvas_tainted(uint_ptr id) const;
 
 			std::map<std::string, global> protos; // tag name -> prototype; "*" default, "#text", "#comment"
-			// tag name -> wrapper constructor with its prototype (wrapper_class::make_ctor). One per prototype object, so
-			// elements sharing a prototype (all custom tags on "*") share one map
-			// the template a wrapper is made from, by the element's tag (text and comment nodes: -1, -2), and by prototype
+			// wrapper templates (wrapper_class::make_ctor) by the element's tag (text and comment nodes: -1, -2), and one per
+			// prototype object: elements sharing a prototype (all custom tags on "*") share one map
 			std::unordered_map<int, v8::Global<v8::ObjectTemplate>> proto_ctors;
 			// the last ctor_for answer (a loop makes one kind of element); map nodes stay put until clear()
 			int last_ctor_key = -100; // no key (keys are -2, -1, tag ids)
@@ -1182,6 +1333,7 @@ namespace yurba::html::js
 			// our own tasks count down from -1: a page's first setTimeout gets 1, as in Chrome
 			int next_task_id = -1;
 			std::vector<std::pair<int, global>> rafs;
+			std::vector<std::pair<int, global>>* running_rafs = nullptr; // the frame being run; a cancelled callback is empty
 			bool observing = false;
 			bool observers_dirty = false;
 			std::atomic<bool> focus_fixup_due{false}; // engine::focus_unfocusable, run by run_tasks
@@ -1233,7 +1385,6 @@ namespace yurba::html::js
 			uint32_t doc_items_generation = UINT32_MAX;
 			void sync_document_items();
 
-			// syncs when the native it is made in returns, whichever way it returns
 			// n_insert_before's result: inserted; the parent is in its document; what came in may hold a script, link or
 			// style (the scripts look for them only then)
 			enum insert_flag
@@ -1243,6 +1394,7 @@ namespace yurba::html::js
 				insert_has_elements = 4,
 			};
 
+			// syncs when the native it is made in returns, whichever way it returns
 			struct items_sync
 			{
 					impl* m;
@@ -1405,17 +1557,21 @@ namespace yurba::html::js
 			__declspec(noinline) void changed(bool layout, bool boxes = false, bool tree = true)
 			{
 				if(!boxes) note_unknown_damage(_ReturnAddress());
+
 				dom_generation++;
 				if(tree) child_generation++;
+
 				if(observing && !observers_dirty)
 				{
 					observers_dirty = true;
 					if(h) h->animation_frames_requested();
 				}
+
 				if(layout)
 					changed_layout = true;
 				else
 					changed_paint = true;
+
 				if(!layout && !boxes && doc) doc->mark_paint_all();
 				if(layout && !boxes && doc) doc->mark_layout_damage_unknown();
 			}
@@ -1456,6 +1612,10 @@ namespace yurba::html::js
 			void flush_frames(impl* except);
 
 			impl* frame_of(const element::ptr& el) const;
+			// also a frame of another document of the tab
+			impl* tree_frame_of(const element::ptr& el) const;
+			// that many levels up, null past the top
+			impl* ancestor(int level);
 			impl* impl_of(const document::ptr& d);
 			bool same_origin(const impl* other) const;
 
@@ -1496,10 +1656,18 @@ namespace yurba::html::js
 					std::shared_ptr<media_loader> loader;
 					bool running = false;
 					double live_until = 0;
-					int quiet_volume = 0;    // volumechange events caused by tab mute
-					double idle_since = 0;   // paused, with no activity since
-					double hidden_since = 0; // playing unseen (hidden tab, off screen), not suspended yet
-					bool offscreen = false;  // scrolled out of the view (set_media_shown)
+					int quiet_volume = 0;                      // volumechange events caused by tab mute
+					double idle_since = 0;                     // paused, with no activity since
+					double hidden_since = 0;                   // playing unseen (hidden tab, off screen), not suspended yet
+					bool offscreen = false;                    // scrolled out of the view (set_media_shown)
+					bool tainted = false;                      // the source is another origin's and not shared with this page (CORS)
+					bool stale = false;                        // a tainted source is replaced; its last frames and sound may still come
+					bool sourced = false;                      // the player has the new source
+					std::shared_ptr<std::atomic<bool>> silent; // for the element's sound in Web Audio
+
+					void drop_source();
+					void set_source(bool foreign);
+					void update_silence();
 			};
 
 			// dev is declared after g, so the output thread stops before the graph goes
@@ -1525,6 +1693,7 @@ namespace yurba::html::js
 							std::lock_guard<std::mutex> guard(worklet->lock);
 							worklet->cv.notify_all();
 						}
+
 						if(worklet_link)
 						{
 							worklet_link->terminated = true;
@@ -1628,8 +1797,10 @@ namespace yurba::html::js
 					{
 						auto f = m_src->frame();
 						if(m_on->load() || !f.pixels) return f;
+
 						std::lock_guard<std::mutex> guard(m_lock);
 						size_t size = size_t(f.width) * size_t(f.height) * 4;
+
 						if(!m_black || m_black->size() != size)
 						{
 							auto b = std::make_shared<std::vector<uint8_t>>(size, uint8_t(0));
@@ -1637,6 +1808,7 @@ namespace yurba::html::js
 								(*b)[i] = 255;
 							m_black = b;
 						}
+
 						f.pixels = m_black;
 						return f;
 					}
@@ -1708,6 +1880,7 @@ namespace yurba::html::js
 							st.channels = 2;
 							return st;
 						}
+
 						std::lock_guard<std::mutex> guard(m_lock);
 						st.width = m_frame.width;
 						st.height = m_frame.height;
@@ -1767,6 +1940,7 @@ namespace yurba::html::js
 			html::speech_synth* speech_of();
 			std::set<uint_ptr> detached_canvases;
 			std::set<int> broadcast_ids;
+			std::set<uint64_t> locks; // lock_store tickets, held or waiting
 
 			struct z_codec
 			{
@@ -1826,16 +2000,18 @@ namespace yurba::html::js
 			struct canvas_link_target
 			{
 					std::weak_ptr<element> el;
-					int width = 0, height = 0; // size of the canvas behind the element
+					// size of the canvas behind the element
+					int width = 0;
+					int height = 0;
 			};
 
-			std::map<int, canvas_link_target> canvas_links;
+			std::map<uint64_t, canvas_link_target> canvas_links;
 			void drop_canvas_links();
 			void canvas_commit_event(net_event& e);
 			static value n_canvas_link(const args& in);
 			static value n_canvas_handle(const args& in);
-			static std::shared_ptr<net_inbox> canvas_link_inbox(int link);
-			bool push_canvas_commit(int link, uint_ptr canvas, int w, int h, const std::vector<unsigned char>* pixels);
+			static std::shared_ptr<net_inbox> canvas_link_inbox(uint64_t link);
+			bool push_canvas_commit(uint64_t link, uint_ptr canvas, int w, int h, const std::vector<unsigned char>* pixels);
 			static value n_canvas_commit(const args& in);
 
 			static uint64_t frame_arg(const args& in, int index);
@@ -1867,7 +2043,10 @@ namespace yurba::html::js
 			static value n_vc_flush(const args& in);
 			static value n_vc_close(const args& in);
 			int next_track = 1;
-			bool capture_camera = false, capture_mic = false, capture_screen = false; // as last reported to the host
+			// as last reported to the host
+			bool capture_camera = false;
+			bool capture_mic = false;
+			bool capture_screen = false;
 			void capture_report();
 			void capture_event(net_event& e);
 
@@ -1886,6 +2065,7 @@ namespace yurba::html::js
 						e.sb = ev.channel;
 						e.number = ev.number;
 						e.flag = ev.binary;
+
 						if(ev.type == "frame")
 						{
 							e.data = std::move(ev.data);
@@ -1893,12 +2073,15 @@ namespace yurba::html::js
 						}
 						else
 							e.data = ev.type == "dcmessage" ? std::move(ev.data) : std::move(ev.json);
+
 						e.text = std::move(ev.type);
 						inbox->push(std::move(e));
 					}
 			};
 
 			std::map<int, std::shared_ptr<html::rtc_peer>> rtc_peers;
+			// peers whose page may not see the addresses of this machine, with their getStats operations in flight
+			std::map<int, std::set<int>> rtc_masked;
 			int next_rtc = 1;
 			std::chrono::steady_clock::time_point rtc_activity;
 			html::rtc_peer* rtc_peer_of(const args& in);
@@ -1924,11 +2107,15 @@ namespace yurba::html::js
 			void audio_event(const net_event& e);
 
 			void media_loader_event(const net_event& e);
+
+			void report_silent_media(const std::string& url);
 			void close_media();
 
 			void close_network();
 
 			bool dispatch(const value& target, const char* type, const value& init);
+			double user_active = -1e9;  // now() of the user's last click, key or touch
+			bool ctrl_key_down = false; // a Ctrl+key of the user is being handled
 
 			double next_timer_due() const;
 
@@ -2037,6 +2224,7 @@ namespace yurba::html::js
 						if(!e) return info.GetReturnValue().SetNull();
 						if(auto* nd = static_cast<node_data*>(e->script_data()))
 							return info.GetReturnValue().Set(static_cast<jsb::wrapper_shim*>(nd->shim)->self);
+
 						value w = m()->wrap(e->shared_from_this());
 						if(!w.is_exception() && !w.local().IsEmpty()) info.GetReturnValue().Set(w.local());
 					}
@@ -2046,6 +2234,7 @@ namespace yurba::html::js
 					{
 						if(!v) return null_for_none ? info.GetReturnValue().SetNull() : info.GetReturnValue().SetEmptyString();
 						if(!*v) return info.GetReturnValue().SetEmptyString();
+
 						m()->attr_strings.put(iso, v, info.GetReturnValue());
 					}
 			};
@@ -2064,6 +2253,7 @@ namespace yurba::html::js
 			static bool fast_sibling(const fast_call& c, node_data* nd)
 			{
 				if(!light_plain(nd->el.get(), shown_parent(nd->el.get()))) return false;
+
 				c.ret(sibling_of(c.m(), nd->el, Dir, Elements));
 				return true;
 			}
@@ -2074,6 +2264,7 @@ namespace yurba::html::js
 			{
 				element* el = nd->el.get();
 				if(el->shadow_scope() != 0 || el->tag() == _slot_) return false;
+
 				c.ret(edge_child_of(el, Last));
 				return true;
 			}
@@ -2083,13 +2274,18 @@ namespace yurba::html::js
 			{
 				element* el = nd->el.get();
 				if(el->shadow_scope() != 0 || el->tag() == _slot_) return false;
+
 				element* e = edge_child_of(el, Last);
 				if(e && node_type(e) != 1) e = sibling_of(c.m(), e->shared_from_this(), Last ? -1 : 1, true);
+
 				c.ret(e);
 				return true;
 			}
 
 			static const char* attr_of(const element* el, std::string_view name);
+
+			// getAttribute()'s look-up: any namespace. False: the JavaScript version must look, by the name as it was given.
+			static bool find_attribute(const fast_call& c, const element* el, const char*& text);
 
 			// id and className: an element's attribute or ""
 			template<bool ClassName>
@@ -2097,11 +2293,12 @@ namespace yurba::html::js
 			{
 				const element* el = nd->el.get();
 				if(node_type(el) != 1) return false;
+
 				c.ret_text(attr_of(el, ClassName ? std::string_view("class") : std::string_view("id")), false);
 				return true;
 			}
 
-			static bool attr_name_arg(const fast_call& c, char (&buf)[64]);
+			static bool attr_name_arg(const fast_call& c, char (&buf)[64], bool& lowered);
 			static bool fast_get_attribute(const fast_call& c, node_data* nd);
 			static bool fast_has_attribute(const fast_call& c, node_data* nd);
 
@@ -2172,6 +2369,18 @@ namespace yurba::html::js
 
 			static value n_set_attribute(const args& in);
 
+			static value attr_text(const args& in, const string_map::value_type* attr, bool want_key);
+
+			static value n_qualified_attr(const args& in);
+
+			static value n_attr_ns(const args& in);
+
+			static value n_has_namespaced_attrs(const args& in);
+
+			static value n_name_xml_attrs(const args& in);
+
+			static value n_rename_attr(const args& in);
+
 			static void set_attr_now(const context& cx, const element::ptr& el, const std::string& name, const std::string& text);
 
 			// Node.cloneNode() in one native call instead of one per node and attribute. Scripts and templates keep JS
@@ -2227,13 +2436,13 @@ namespace yurba::html::js
 
 			static value n_set_pseudo_class(const args& in);
 
-			// ::backdrop is a hidden box inserted just before the dialog
 			// the object the page's document is: it finds forms and images by name itself
 			static value n_named_object(const args& in)
 			{
 				return jsb::runtime::named_object(in.cx);
 			}
 
+			// ::backdrop is a hidden box inserted just before the dialog
 			static value n_set_backdrop(const args& in);
 
 			static value n_top_layer(const args& in);
@@ -2260,6 +2469,7 @@ namespace yurba::html::js
 			static value n_remove_stylesheet(const args& in);
 			static value n_style_sheet_id(const args& in);
 
+			bool sheet_readable(html::el_link* link);
 			static value n_sheet_text(const args& in);
 			static value n_sheet_replace(const args& in);
 
@@ -2294,7 +2504,12 @@ namespace yurba::html::js
 
 			static value n_shadow_mark(const args& in);
 
-			int stat_layouts = 0, stat_restyles = 0, stat_rebuilds = 0, stat_attrs = 0, stat_inserts = 0, stat_queries = 0;
+			int stat_layouts = 0;
+			int stat_restyles = 0;
+			int stat_rebuilds = 0;
+			int stat_attrs = 0;
+			int stat_inserts = 0;
+			int stat_queries = 0;
 
 			// n_scroll_info's content size per layout pass
 			struct content_size_entry
@@ -2381,9 +2596,13 @@ namespace yurba::html::js
 			static value n_canvas_decode(const args& in);
 			static value n_canvas_free(const args& in);
 
-			static value n_canvas_cors_image(const args& in);
+			static value n_canvas_image_clean(const args& in);
 
 			static value n_canvas_tainted(const args& in);
+
+			static value n_canvas_taint(const args& in);
+
+			static value n_canvas_place(const args& in);
 
 			static value n_canvas_read(const args& in);
 
@@ -2399,7 +2618,7 @@ namespace yurba::html::js
 					std::weak_ptr<element> el;
 					uint_ptr bitmap = 0;    // canvas bitmap in the container
 					bool offscreen = false; // an OffscreenCanvas's: no element, the bitmap is its own
-					int link = 0;           // a transferred OffscreenCanvas's: frames go to that element
+					uint64_t link = 0;      // a transferred OffscreenCanvas's: frames go to that element
 					uint32_t draw_fb = 0;   // framebuffer draws go to; 0 is the drawing buffer
 					std::map<int, void*> syncs;
 					int next_sync = 1;
@@ -2565,7 +2784,9 @@ namespace yurba::html::js
 
 			static value n_editing_host(const args& in);
 
+			value clipboard_data(context cx);
 			static value n_clipboard_read(const args& in);
+			static value n_clipboard_paste(const args& in);
 
 			static value n_clipboard_write(const args& in);
 
@@ -2586,6 +2807,10 @@ namespace yurba::html::js
 			static value n_bc_open(const args& in);
 			static value n_bc_post(const args& in);
 			static value n_bc_close(const args& in);
+
+			static value n_lock_acquire(const args& in);
+			static value n_lock_release(const args& in);
+			static value n_lock_query(const args& in);
 
 			static value n_speech_voices(const args& in);
 			static value n_speech_speak(const args& in);
@@ -2738,6 +2963,7 @@ namespace yurba::html::js
 			static el_control* default_keeper(const element::ptr& el, element::ptr& option);
 
 			static value n_keep_default(const args& in);
+			static value n_none_chosen(const args& in);
 
 			static value n_default_state(const args& in);
 
@@ -2800,6 +3026,11 @@ namespace yurba::html::js
 
 			static std::string serialize_content(const std::string& src);
 
+			// getComputedStyle's text of one group of properties; false: dom.js uses the declared value
+			static bool box_computed(impl* m, const element::ptr& el, const std::string& prop, std::string& ret);
+			static bool origin_computed(impl* m, const element::ptr& el, const std::string& prop, std::string& ret);
+			static std::string counter_computed(const element::ptr& el, const std::string& prop);
+
 			static value n_computed_style(const args& in);
 
 			static value n_element_from_point(const args& in);
@@ -2810,7 +3041,11 @@ namespace yurba::html::js
 			struct media_match_cache
 			{
 					media_features features;
-					float width = -1, height = -1, doc_width = -1, doc_height = -1, resolution = -1;
+					float width = -1;
+					float height = -1;
+					float doc_width = -1;
+					float doc_height = -1;
+					float resolution = -1;
 					int type = -1;
 					std::chrono::steady_clock::time_point taken;
 					std::unordered_map<std::string, media_query_list_list> queries;
@@ -2919,6 +3154,8 @@ namespace yurba::html::js
 			static value n_download(const args& in);
 
 			static value n_navigate(const args& in);
+			static value n_navigate_top(const args& in);
+			static value n_page_origin(const args& in);
 
 			static value n_history_entry(const args& in);
 
@@ -2994,6 +3231,7 @@ namespace yurba::html::js
 
 			static void run_worker(std::shared_ptr<worker_link> link, std::shared_ptr<host> net, std::string url, std::string source,
 			                       bool has_source, std::string name, bool module, std::shared_ptr<webaudio::worklet_pipe> pipe = nullptr);
+			void run_worklet_jobs(webaudio::worklet_pipe& pipe);
 
 			static value n_worker_start(const args& in);
 
@@ -3131,16 +3369,18 @@ namespace yurba::html::js
 			static value n_ancestor_origins(const args& in);
 
 			static value n_frame_parent(const args& in);
+			static value n_frame_named(const args& in);
+			static value n_frame_owner(const args& in);
 			static value n_function_to_string(const args& in);
 
-			// performance.memory and navigator.deviceMemory as Chrome gives them: the page's heap without our own scripts'
-			// (the snapshot's contexts: an empty page uses ~0.7 MB in Chrome, 14 MB here), exact and read at most every 50 ms, the limit Chrome's V8 has on this much memory, and the
-			// memory in GB as a power of two
 			static value n_bluetooth_available(const args& in)
 			{
 				return value::boolean(bluetooth_available());
 			}
 
+			// performance.memory and navigator.deviceMemory as Chrome gives them: the page's heap without our own scripts'
+			// (the snapshot's contexts: an empty page uses ~0.7 MB in Chrome, 14 MB here), exact and read at most every
+			// 50 ms, the limit Chrome's V8 has on this much memory, and the memory in GB as a power of two
 			static value n_memory_info(const args& in);
 			static value n_keep_builtin_to_string(const args& in);
 			static value n_set_function_name(const args& in);

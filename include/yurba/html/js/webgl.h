@@ -30,7 +30,12 @@ namespace yurba::html::js
 
 		struct attributes
 		{
-				bool alpha = true, depth = true, stencil = false, antialias = true, premultiplied = true, preserve = false;
+				bool alpha = true;
+				bool depth = true;
+				bool stencil = false;
+				bool antialias = true;
+				bool premultiplied = true;
+				bool preserve = false;
 				bool fail_if_major_performance_caveat = false;
 				bool webgl2 = false;
 		};
@@ -69,6 +74,7 @@ namespace yurba::html::js
 					{
 						if(e == err) return;
 					}
+
 					m_errors.push_back(err);
 				}
 
@@ -88,14 +94,16 @@ namespace yurba::html::js
 				void* m_config = nullptr;
 				void* m_context = nullptr;
 				void* m_surface = nullptr;
-				int m_width = 0, m_height = 0;
+				int m_width = 0;
+				int m_height = 0;
 				attributes m_attrs;
 				bool m_dirty = false;
 				std::vector<unsigned> m_errors;  // synthesized errors, returned one per getError before GL's
 				std::vector<uint8_t> m_readback; // present's readback rows, kept to avoid reallocating per frame
 				bool m_readback_bgra = false;    // in m_readback: BGRA as the canvas takes it, else RGBA
 				int m_bgra_read = -1;            // GL_EXT_read_format_bgra support, -1 until queried
-				std::string m_requestable, m_enabled;
+				std::string m_requestable;
+				std::string m_enabled;
 		};
 	} // namespace webgl
 } // namespace yurba::html::js

@@ -18,8 +18,12 @@ namespace yurba::html::js
 			struct xinput_gamepad
 			{
 					WORD buttons;
-					BYTE left_trigger, right_trigger;
-					SHORT thumb_lx, thumb_ly, thumb_rx, thumb_ry;
+					BYTE left_trigger;
+					BYTE right_trigger;
+					SHORT thumb_lx;
+					SHORT thumb_ly;
+					SHORT thumb_rx;
+					SHORT thumb_ry;
 			};
 
 			struct xinput_state
@@ -31,7 +35,8 @@ namespace yurba::html::js
 
 			struct xinput_vibration
 			{
-					WORD left, right;
+					WORD left;
+					WORD right;
 			};
 
 			typedef DWORD(WINAPI* get_state_fn)(DWORD, xinput_state*);
@@ -51,6 +56,7 @@ namespace yurba::html::js
 					HMODULE m = LoadLibraryExW(L"xinput1_4.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 					if(!m) m = LoadLibraryExW(L"xinput9_1_0.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
 					if(!m) return a;
+
 					// XInputGetStateEx also reports the guide button
 					a.get = reinterpret_cast<get_state_fn>(GetProcAddress(m, MAKEINTRESOURCEA(100)));
 					if(!a.get) a.get = reinterpret_cast<get_state_fn>(GetProcAddress(m, "XInputGetState"));
@@ -87,35 +93,46 @@ namespace yurba::html::js
 			DWORD pid = 0;
 			DWORD tid = fg ? GetWindowThreadProcessId(fg, &pid) : 0;
 			if(tid && pid == GetCurrentProcessId()) layout = GetKeyboardLayout(tid);
+
 			std::vector<std::pair<std::string, std::string>> out;
 			BYTE state[256] = {};
+
 			for(const auto& k : keys)
 			{
 				UINT vk = MapVirtualKeyExW(k.scan, MAPVK_VSC_TO_VK, layout);
 				if(!vk) continue;
+
 				wchar_t buf[8];
+
 				// flag 4 keeps a dead key from leaking into the next call
 				int n = ToUnicodeEx(vk, k.scan, state, buf, 8, 4, layout);
 				if(n < 0) n = 1;
+
 				if(n <= 0 || buf[0] < 0x20) continue;
+
 				out.emplace_back(k.code, utf8(buf, n));
 			}
+
 			return out;
 		}
 
 		bool gamepad(int slot, gamepad_state& out)
 		{
 			if(slot < 0 || slot > 3) return false;
+
 			const xinput_api& x = xinput();
 			if(!x.get) return false;
+
 			uint64_t now = GetTickCount64();
 			if(now < g_retry[slot].load(std::memory_order_relaxed)) return false;
+
 			xinput_state s = {};
 			if(x.get(DWORD(slot), &s) != ERROR_SUCCESS)
 			{
 				g_retry[slot].store(now + 1000, std::memory_order_relaxed);
 				return false;
 			}
+
 			out.packet = s.packet;
 			out.buttons = s.pad.buttons;
 			out.left_trigger = s.pad.left_trigger;
@@ -124,18 +141,22 @@ namespace yurba::html::js
 			out.thumb_ly = s.pad.thumb_ly;
 			out.thumb_rx = s.pad.thumb_rx;
 			out.thumb_ry = s.pad.thumb_ry;
+
 			return true;
 		}
 
 		bool gamepad_rumble(int slot, double strong, double weak)
 		{
 			if(slot < 0 || slot > 3) return false;
+
 			const xinput_api& x = xinput();
 			if(!x.set) return false;
+
 			auto speed = [](double v)
 			{
 				return WORD(!(v > 0) ? 0 : v >= 1 ? 65535 : v * 65535 + 0.5);
 			};
+
 			// the left motor is the strong, low-frequency one
 			xinput_vibration v = {speed(strong), speed(weak)};
 			return x.set(DWORD(slot), &v) == ERROR_SUCCESS;

@@ -107,6 +107,7 @@ add_library(yurba-html-js STATIC
     src/code_cache.cpp
     src/web_storage.cpp
     src/idb_store.cpp
+    src/lock_store.cpp
     src/time_zone.cpp
     src/platform_version.cpp
     src/jsb_v8.cpp

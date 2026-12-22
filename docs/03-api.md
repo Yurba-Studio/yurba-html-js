@@ -1,7 +1,7 @@
 # API
 
-Namespace `yurba::html::js`. The engine and the host interface are in `yurba/html/js/engine.h`; storage in `web_storage.h`, `idb_store.h`
-and `code_cache.h`; the V8 layer in `jsb.h` and `jsb_v8.h`. An engine is driven from one thread at a time, except where
+Namespace `yurba::html::js`. The engine and the host interface are in `yurba/html/js/engine.h`; storage in `web_storage.h`, `idb_store.h`,
+`lock_store.h` and `code_cache.h`; the V8 layer in `jsb.h` and `jsb_v8.h`. An engine is driven from one thread at a time, except where
 a section says otherwise.
 
 ## `yurba::html::js::host`
@@ -248,8 +248,32 @@ change, outside the library's lock, with the origin.
 ### IndexedDB
 
 `yurba::html::js::idb_store::backend` has the store's own calls: `load` (all parts of a database), `load_part`, `write` (parts to
-write, parts to remove), `drop`, `names` and `generation`. With one set, every `idb_store` call goes to it and `trim`
-does nothing. The process that keeps the data answers with the same functions without a backend.
+write, parts to remove), `write_if`, `drop`, `names` and `generation`. With one set, every `idb_store` call goes to it and
+`trim` does nothing. The process that keeps the data answers with the same functions without a backend.
+
+`write_if` writes only if the generation is still the expected one and returns the new one, or 0. The default asks for
+the generation and then writes; a backend overrides it to send both as one call, so another process cannot write in
+between.
+
+### Locks
+
+`yurba::html::js::lock_store` has the locks IndexedDB transactions and `navigator.locks` wait for. The process that keeps the
+data has the table; the others set a `lock_store::backend`, whose calls do not wait:
+
+```cpp
+class my_locks : public yurba::html::js::lock_store::backend {
+    void acquire(uint64_t ticket, const yurba::html::js::lock_store::request& r) override;   // send
+    void release(uint64_t ticket) override;                                                  // send, in order after acquire
+    std::vector<yurba::html::js::lock_store::lock_info> query(const std::string& origin) override;
+};
+yurba::html::js::lock_store::set_backend(std::make_shared<my_locks>());
+yurba::html::js::lock_store::deliver(ticket, what, generation);   // an answer that came from the other process
+```
+
+The process with the table calls `lock_store::serve(process, ticket, request, on_answer)` and `serve_release` for each
+message, and `forget(process)` when the other process ends, which releases all its locks. `process` is any address that
+identifies it. `on_answer` runs on whichever thread released the lock. A process's `idb_store` writes and lock releases
+must arrive in the order they were sent. A host that sets an `idb_store` backend sets this one too.
 
 ### Code cache
 

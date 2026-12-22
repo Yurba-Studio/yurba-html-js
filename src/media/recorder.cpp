@@ -17,16 +17,17 @@
 
 namespace yurba::html::js::media
 {
-
 	namespace
 	{
 		bool mf_ready()
 		{
 			thread_local HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 			if(FAILED(com) && com != RPC_E_CHANGED_MODE) return false;
+
 			static std::once_flag started;
 			static bool ok = false;
 			std::call_once(started, [] { ok = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_FULL)); });
+
 			return ok;
 		}
 
@@ -41,15 +42,18 @@ namespace yurba::html::js::media
 				LONG m_refs = 1;
 				std::mutex m_lock;
 				std::vector<uint8_t> m_data;
-				uint64_t m_pos = 0, m_taken = 0;
+				uint64_t m_pos = 0;
+				uint64_t m_taken = 0;
 
 			public:
 				std::string take()
 				{
 					std::lock_guard<std::mutex> guard(m_lock);
 					std::string out;
+
 					if(m_data.size() > m_taken)
 						out.assign(reinterpret_cast<const char*>(m_data.data()) + m_taken, size_t(m_data.size() - m_taken));
+
 					m_taken = m_data.size();
 					return out;
 				}
@@ -62,6 +66,7 @@ namespace yurba::html::js::media
 						AddRef();
 						return S_OK;
 					}
+
 					*ppv = nullptr;
 					return E_NOINTERFACE;
 				}
@@ -79,8 +84,10 @@ namespace yurba::html::js::media
 				{
 					std::lock_guard<std::mutex> guard(m_lock);
 					ULONG n = m_pos >= m_data.size() ? 0 : ULONG(std::min<uint64_t>(cb, m_data.size() - m_pos));
+
 					if(n) memcpy(pv, m_data.data() + m_pos, n);
 					m_pos += n;
+
 					if(read) *read = n;
 					return n == cb ? S_OK : S_FALSE;
 				}
@@ -89,8 +96,10 @@ namespace yurba::html::js::media
 				{
 					std::lock_guard<std::mutex> guard(m_lock);
 					if(m_pos + cb > m_data.size()) m_data.resize(size_t(m_pos + cb));
+
 					memcpy(m_data.data() + m_pos, pv, cb);
 					m_pos += cb;
+
 					if(written) *written = cb;
 					return S_OK;
 				}
@@ -98,9 +107,11 @@ namespace yurba::html::js::media
 				STDMETHODIMP Seek(LARGE_INTEGER move, DWORD origin, ULARGE_INTEGER* pos) override
 				{
 					std::lock_guard<std::mutex> guard(m_lock);
+
 					int64_t base = origin == STREAM_SEEK_SET ? 0 : origin == STREAM_SEEK_CUR ? int64_t(m_pos) : int64_t(m_data.size());
 					int64_t to = base + move.QuadPart;
 					if(to < 0) return STG_E_INVALIDFUNCTION;
+
 					m_pos = uint64_t(to);
 					if(pos) pos->QuadPart = m_pos;
 					return S_OK;
@@ -138,14 +149,17 @@ namespace yurba::html::js::media
 
 		class mf_recorder : public html::media_recorder
 		{
-				std::shared_ptr<html::capture_source> m_video, m_audio;
+				std::shared_ptr<html::capture_source> m_video;
+				std::shared_ptr<html::capture_source> m_audio;
 				std::shared_ptr<html::audio_capture_reader> m_reader;
 				html::recorder_options m_opt;
 				std::shared_ptr<html::recorder_client> m_client;
 				std::thread m_thread;
 				std::mutex m_lock;
 				std::condition_variable m_cv;
-				bool m_stop = false, m_paused = false, m_flush = false;
+				bool m_stop = false;
+				bool m_paused = false;
+				bool m_flush = false;
 
 			public:
 				mf_recorder(std::shared_ptr<html::capture_source> v, std::shared_ptr<html::capture_source> a,
@@ -218,27 +232,37 @@ namespace yurba::html::js::media
 					auto* mem = new memory_stream;
 					ComPtr<IStream> stream;
 					stream.Attach(mem);
+
 					ComPtr<IMFByteStream> bs;
 					if(FAILED(MFCreateMFByteStreamOnStream(stream.Get(), &bs))) return "the file can't be made";
+
 					ComPtr<IMFAttributes> attrs;
 					MFCreateAttributes(&attrs, 3);
 					attrs->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_FMPEG4);
 					attrs->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
 					attrs->SetUINT32(MF_SINK_WRITER_DISABLE_THROTTLING, TRUE);
+
 					ComPtr<IMFSinkWriter> writer;
 					if(FAILED(MFCreateSinkWriterFromURL(L".mp4", bs.Get(), attrs.Get(), &writer))) return "the encoder can't be made";
-					DWORD vs = DWORD(-1), as = DWORD(-1);
+
+					DWORD vs = DWORD(-1);
+					DWORD as = DWORD(-1);
+
 					// H.264 wants even sizes, so an odd frame loses its last row or column (Chrome's VP8 keeps it); the
 					// Media Foundation encoder ignores a display aperture, so padding would show a row more instead
-					int w = 0, h = 0;
+					int w = 0;
+					int h = 0;
 					UINT32 fps = 30;
+
 					if(m_video)
 					{
 						auto st = m_video->settings();
 						w = st.width & ~1;
 						h = st.height & ~1;
 						if(st.frame_rate >= 1) fps = UINT32(std::lround(st.frame_rate));
-						ComPtr<IMFMediaType> out, in;
+
+						ComPtr<IMFMediaType> out;
+						ComPtr<IMFMediaType> in;
 						MFCreateMediaType(&out);
 						out->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
 						out->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
@@ -247,7 +271,9 @@ namespace yurba::html::js::media
 						MFSetAttributeSize(out.Get(), MF_MT_FRAME_SIZE, UINT32(w), UINT32(h));
 						MFSetAttributeRatio(out.Get(), MF_MT_FRAME_RATE, fps, 1);
 						MFSetAttributeRatio(out.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+
 						if(w <= 0 || h <= 0 || FAILED(writer->AddStream(out.Get(), &vs))) return "the video can't be encoded";
+
 						MFCreateMediaType(&in);
 						in->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
 						in->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
@@ -258,7 +284,10 @@ namespace yurba::html::js::media
 						MFSetAttributeRatio(in.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
 						if(FAILED(writer->SetInputMediaType(vs, in.Get(), nullptr))) return "the video can't be encoded";
 					}
-					int rate = 0, ch = 0;
+
+					int rate = 0;
+					int ch = 0;
+
 					if(m_reader)
 					{
 						rate = m_reader->sample_rate();
@@ -270,7 +299,9 @@ namespace yurba::html::js::media
 							               : m_opt.audio_bits >= 150000 ? 20000
 							               : m_opt.audio_bits >= 110000 ? 16000
 							                                            : 12000;
-							ComPtr<IMFMediaType> out, in;
+
+							ComPtr<IMFMediaType> out;
+							ComPtr<IMFMediaType> in;
 							MFCreateMediaType(&out);
 							out->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
 							out->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC);
@@ -278,6 +309,7 @@ namespace yurba::html::js::media
 							out->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, UINT32(rate));
 							out->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, UINT32(ch));
 							out->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes);
+
 							MFCreateMediaType(&in);
 							in->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
 							in->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_PCM);
@@ -286,29 +318,37 @@ namespace yurba::html::js::media
 							in->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, UINT32(ch));
 							in->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, UINT32(ch * 2));
 							in->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, UINT32(rate * ch * 2));
+
 							if(FAILED(writer->AddStream(out.Get(), &as)) || FAILED(writer->SetInputMediaType(as, in.Get(), nullptr)))
 								as = DWORD(-1);
 						}
 					}
+
 					if(vs == DWORD(-1) && as == DWORD(-1)) return "nothing can be recorded";
 					if(FAILED(writer->BeginWriting())) return "the encoder can't start";
+
 					auto t0 = std::chrono::steady_clock::now();
 					LONGLONG paused_100ns = 0;
 					auto pause_start = t0;
 					bool was_paused = false;
-					uint64_t last_seq = 0, audio_frames = 0;
+					uint64_t last_seq = 0;
+					uint64_t audio_frames = 0;
 					LONGLONG last_video = -1;
 					int in_ch = m_reader ? std::max(1, m_reader->channels()) : 1;
 					std::vector<float> fbuf(size_t(4096) * size_t(in_ch));
 					std::vector<int16_t> ibuf;
+
 					auto deliver = [&](std::string&& bytes)
 					{
 						if(bytes.empty()) return;
 						if(auto c = client()) c->recorder_data(std::move(bytes));
 					};
+
 					for(;;)
 					{
-						bool stop, paused, flush;
+						bool stop;
+						bool paused;
+						bool flush;
 						{
 							std::unique_lock<std::mutex> l(m_lock);
 							m_cv.wait_for(l, std::chrono::milliseconds(8), [this] { return m_stop || m_flush; });
@@ -317,7 +357,9 @@ namespace yurba::html::js::media
 							flush = m_flush;
 							m_flush = false;
 						}
+
 						auto now = std::chrono::steady_clock::now();
+
 						if(paused != was_paused)
 						{
 							if(paused)
@@ -325,15 +367,20 @@ namespace yurba::html::js::media
 							else
 								paused_100ns +=
 									LONGLONG(std::chrono::duration_cast<std::chrono::microseconds>(now - pause_start).count()) * 10;
+
 							was_paused = paused;
 						}
+
 						LONGLONG t = LONGLONG(std::chrono::duration_cast<std::chrono::microseconds>(now - t0).count()) * 10 - paused_100ns;
+
 						if(vs != DWORD(-1))
 						{
 							auto f = m_video->frame();
+
 							if(!paused && f.seq && f.seq != last_seq && f.pixels && f.width >= w && f.height >= h && t > last_video)
 							{
 								last_seq = f.seq;
+
 								ComPtr<IMFMediaBuffer> buf;
 								ComPtr<IMFSample> sample;
 								DWORD size = DWORD(w * h * 4);
@@ -342,24 +389,30 @@ namespace yurba::html::js::media
 								{
 									for(int y = 0; y < h; y++)
 										memcpy(p + size_t(y) * w * 4, f.pixels->data() + size_t(y) * f.width * 4, size_t(w) * 4);
+
 									buf->Unlock();
 									buf->SetCurrentLength(size);
+
 									MFCreateSample(&sample);
 									sample->AddBuffer(buf.Get());
 									sample->SetSampleTime(t);
 									sample->SetSampleDuration(10000000 / fps);
+
 									writer->WriteSample(vs, sample.Get());
 									last_video = t;
 								}
 							}
 						}
+
 						if(as != DWORD(-1))
 						{
 							int n;
 							while((n = m_reader->read(fbuf.data(), 4096)) > 0)
 							{
 								if(paused) continue;
+
 								ibuf.resize(size_t(n) * ch);
+
 								for(int i = 0; i < n; i++)
 								{
 									for(int c = 0; c < ch; c++)
@@ -368,6 +421,7 @@ namespace yurba::html::js::media
 										ibuf[size_t(i) * ch + c] = int16_t(std::clamp(v, -1.0f, 1.0f) * 32767);
 									}
 								}
+
 								ComPtr<IMFMediaBuffer> buf;
 								ComPtr<IMFSample> sample;
 								DWORD size = DWORD(ibuf.size() * 2);
@@ -375,23 +429,28 @@ namespace yurba::html::js::media
 								if(SUCCEEDED(MFCreateMemoryBuffer(size, &buf)) && SUCCEEDED(buf->Lock(&p, nullptr, nullptr)))
 								{
 									memcpy(p, ibuf.data(), size);
+
 									buf->Unlock();
 									buf->SetCurrentLength(size);
+
 									MFCreateSample(&sample);
 									sample->AddBuffer(buf.Get());
 									sample->SetSampleTime(LONGLONG(audio_frames * 10000000 / uint64_t(rate)));
 									sample->SetSampleDuration(LONGLONG(uint64_t(n) * 10000000 / uint64_t(rate)));
+
 									writer->WriteSample(as, sample.Get());
 									audio_frames += uint64_t(n);
 								}
 							}
 						}
+
 						if(stop)
 						{
 							HRESULT hr = writer->Finalize();
 							deliver(mem->take());
 							return SUCCEEDED(hr) ? std::string() : std::string("the file could not be finished");
 						}
+
 						if(flush) deliver(mem->take());
 					}
 				}
@@ -402,17 +461,22 @@ namespace yurba::html::js::media
 	{
 		std::string t = lower(mime_type);
 		if(t.empty()) return true;
+
 		size_t semi = t.find(';');
 		std::string base = t.substr(0, semi);
 		while(!base.empty() && base.back() == ' ')
 			base.pop_back();
+
 		if(base != "video/mp4" && base != "audio/mp4") return false;
 		if(semi == std::string::npos) return true;
+
 		std::string codecs = t.substr(semi + 1);
+
 		for(const char* bad : {"vp8", "vp9", "vp09", "av1", "av01", "opus", "hev1", "hvc1", "flac", "pcm"})
 		{
 			if(codecs.contains(bad)) return false;
 		}
+
 		return true;
 	}
 
@@ -424,6 +488,7 @@ namespace yurba::html::js::media
 		if(!recorder_supports(options.mime_type) || (!video && !audio)) return nullptr;
 		if(lower(options.mime_type).starts_with("audio/mp4")) video.reset();
 		if(!video && !audio) return nullptr;
+
 		return std::make_shared<mf_recorder>(std::move(video), std::move(audio), options, std::move(client));
 	}
 } // namespace yurba::html::js::media

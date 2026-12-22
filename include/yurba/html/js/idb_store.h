@@ -20,6 +20,10 @@ namespace yurba::html::js
 		bool load_part(const std::string& origin, const std::string& db, const std::string& part, std::string& data);
 		void write(const std::string& origin, const std::string& db, const std::map<std::string, std::string>& parts,
 		           const std::vector<std::string>& removed);
+		// Writes only if the generation is still the one the caller read: the new generation, or 0 if somebody else has
+		// written since.
+		uint64_t write_if(const std::string& origin, const std::string& db, const std::map<std::string, std::string>& parts,
+		                  const std::vector<std::string>& removed, uint64_t expected);
 		void drop(const std::string& origin, const std::string& db);
 		// drops the memory copies of databases whose files are written and that nobody used for idle_ms
 		void trim(unsigned idle_ms);
@@ -36,6 +40,17 @@ namespace yurba::html::js
 				virtual void write(const std::string& origin, const std::string& db, const std::map<std::string, std::string>& parts,
 				                   const std::vector<std::string>& removed) = 0;
 				virtual void drop(const std::string& origin, const std::string& db) = 0;
+
+				// not atomic by default: another process may write between the calls
+				virtual uint64_t write_if(const std::string& origin, const std::string& db, const std::map<std::string, std::string>& parts,
+				                          const std::vector<std::string>& removed, uint64_t expected)
+				{
+					if(generation(origin, db) != expected) return 0;
+
+					write(origin, db, parts, removed);
+					return generation(origin, db);
+				}
+
 				virtual std::vector<std::string> names(const std::string& origin) = 0;
 				virtual uint64_t generation(const std::string& origin, const std::string& db) = 0;
 		};

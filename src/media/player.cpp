@@ -21,7 +21,6 @@
 
 namespace yurba::html::js::media
 {
-
 	namespace
 	{
 		// for frames read into memory when the engine has no device
@@ -72,8 +71,10 @@ namespace yurba::html::js::media
 		bool mf_start()
 		{
 			if(!com_ready()) return false;
+
 			auto& g = media_globals::get();
 			std::lock_guard<std::mutex> guard(g.lock);
+
 			if(!g.started && !g.failed)
 			{
 				if(SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_FULL)))
@@ -81,22 +82,25 @@ namespace yurba::html::js::media
 				else
 					g.failed = true;
 			}
+
 			return g.started;
 		}
+
+		ComPtr<ID3D11Device> device_on(IDXGIAdapter* adapter);
 
 		// A device of the decoders' own on the drawing device's adapter. Starting a decoder (a 4K video coming back into
 		// view after it gave its decoder up, media_player::suspend_playing) allocates its surfaces for 100-200 ms while
 		// holding its device: on the drawing device that stopped the tiles and the compositor for as long. Frames come
 		// over through a shared texture (mf_player::transfer_frame). YURBA_HTML_VIDEO_SHARED_DEVICE=1: the drawing device.
-		ComPtr<ID3D11Device> device_on(IDXGIAdapter* adapter);
-
 		ComPtr<ID3D11Device> decoder_device(ID3D11Device* drawing)
 		{
 			static const bool shared = getenv("YURBA_HTML_VIDEO_SHARED_DEVICE") != nullptr;
 			if(shared) return nullptr;
+
 			ComPtr<IDXGIDevice> dxgi;
 			ComPtr<IDXGIAdapter> adapter;
 			if(FAILED(drawing->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter))) return nullptr;
+
 			return device_on(adapter.Get());
 		}
 
@@ -109,6 +113,7 @@ namespace yurba::html::js::media
 			if(!luid || FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) ||
 			   FAILED(factory->EnumAdapterByLuid(id, IID_PPV_ARGS(&adapter))))
 				return nullptr;
+
 			return device_on(adapter.Get());
 		}
 
@@ -117,7 +122,9 @@ namespace yurba::html::js::media
 		{
 			DXGI_ADAPTER_DESC desc{};
 			if(!adapter || FAILED(adapter->GetDesc(&desc))) return nullptr;
+
 			const uint64_t luid = ((uint64_t) (uint32_t) desc.AdapterLuid.HighPart << 32) | desc.AdapterLuid.LowPart;
+
 			yurba::display::d3d11::device::options o;
 			o.adapter_luid = luid;
 			o.choice = yurba::display::gpu_preference::system_default;
@@ -126,10 +133,13 @@ namespace yurba::html::js::media
 			// Media Foundation's threads and ours use it
 			o.multithread_protected = true;
 			o.max_frame_latency = 0;
+
 			auto dev = yurba::display::d3d11::device::create(o);
 			if(!dev || dev->adapter_luid() != luid) return nullptr;
+
 			ComPtr<ID3D11VideoDevice> video;
 			if(FAILED(dev->d3d()->QueryInterface(IID_PPV_ARGS(&video)))) return nullptr;
+
 			return dev->d3d();
 		}
 
@@ -142,6 +152,7 @@ namespace yurba::html::js::media
 				const uint64_t luid = sink->adapter();
 				std::lock_guard<std::mutex> guard(g.lock);
 				if(!g.manager && FAILED(MFCreateDXGIDeviceManager(&g.token, &g.manager))) return nullptr;
+
 				if(g.decoder_luid != luid || (!g.as_pixels && (!g.decoder || FAILED(g.decoder->GetDeviceRemovedReason()))))
 				{
 					ComPtr<ID3D11Device> dev = decoder_device(luid);
@@ -149,19 +160,23 @@ namespace yurba::html::js::media
 					if(!g.as_pixels) g.decoder = dev;
 					g.decoder_luid = luid;
 				}
+
 				return g.as_pixels ? nullptr : g.manager;
 			}
 			uint64_t gen = 0;
 			ComPtr<ID3D11Device> dev = display::frame_device(&gen);
 			std::lock_guard<std::mutex> guard(g.lock);
 			if(!dev) return nullptr;
+
 			if(!g.manager && FAILED(MFCreateDXGIDeviceManager(&g.token, &g.manager))) return nullptr;
+
 			if(g.generation != gen)
 			{
 				g.decoder = decoder_device(dev.Get());
 				if(FAILED(g.manager->ResetDevice(g.decoder ? g.decoder.Get() : dev.Get(), g.token))) return nullptr;
 				g.generation = gen;
 			}
+
 			return g.manager;
 		}
 
@@ -203,12 +218,14 @@ namespace yurba::html::js::media
 		{
 			std::vector<html::media_time_range> out;
 			if(!r) return out;
+
 			DWORD n = r->GetLength();
 			for(DWORD i = 0; i < n; i++)
 			{
 				html::media_time_range t;
 				if(SUCCEEDED(r->GetStart(i, &t.start)) && SUCCEEDED(r->GetEnd(i, &t.end))) out.push_back(t);
 			}
+
 			return out;
 		}
 
@@ -223,12 +240,14 @@ namespace yurba::html::js::media
 				STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override
 				{
 					if(!ppv) return E_POINTER;
+
 					if(riid == __uuidof(IUnknown) || riid == __uuidof(I))
 					{
 						*ppv = static_cast<I*>(this);
 						this->AddRef();
 						return S_OK;
 					}
+
 					*ppv = nullptr;
 					return E_NOINTERFACE;
 				}
@@ -252,6 +271,9 @@ namespace yurba::html::js::media
 				std::atomic<bool> holding{false};
 				std::atomic<bool> restore_seek{false}; // catch-up ends at the seeked event
 				std::atomic<bool> quiet_play{false};   // resumed after suspend_playing: no play events
+				// events to come for settings the page made before (new_engine)
+				std::atomic<int> quiet_volume{0};
+				std::atomic<int> quiet_rate{0};
 
 				void send(int event, int sb, double value)
 				{
@@ -279,12 +301,23 @@ namespace yurba::html::js::media
 
 				STDMETHODIMP EventNotify(DWORD event, DWORD_PTR param1, DWORD param2) override
 				{
+					std::atomic<int>* quiet = event == MF_MEDIA_ENGINE_EVENT_VOLUMECHANGE ? &m_sink->quiet_volume
+					                          : event == MF_MEDIA_ENGINE_EVENT_RATECHANGE ? &m_sink->quiet_rate
+					                                                                      : nullptr;
+
+					if(quiet && *quiet > 0)
+					{
+						--*quiet;
+						return S_OK;
+					}
+
 					// playing again after suspend_playing: the page never saw it stop
 					if(m_sink->quiet_play && (event == MF_MEDIA_ENGINE_EVENT_PLAY || event == MF_MEDIA_ENGINE_EVENT_PLAYING))
 					{
 						if(event == MF_MEDIA_ENGINE_EVENT_PLAYING) m_sink->quiet_play = false;
 						return S_OK;
 					}
+
 					if(m_sink->holding)
 					{
 						// restored position reached: the page sees events from the next one on
@@ -300,6 +333,7 @@ namespace yurba::html::js::media
 						        event != MF_MEDIA_ENGINE_EVENT_FORMATCHANGE && event != MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY)
 							return S_OK;
 					}
+
 					if(event >= MF_MEDIA_ENGINE_EVENT_LOADSTART && event <= MF_MEDIA_ENGINE_EVENT_VOLUMECHANGE)
 					{
 						m_sink->send(static_cast<int>(event), -1, event == MF_MEDIA_ENGINE_EVENT_ERROR ? double(param2) : 0.0);
@@ -312,6 +346,7 @@ namespace yurba::html::js::media
 					{
 						m_sink->send(html::media_ev_frame_ready, -1, 0);
 					}
+
 					(void) param1;
 					return S_OK;
 				}
@@ -390,15 +425,19 @@ namespace yurba::html::js::media
 				                               IUnknown* state) override
 				{
 					if(cancel) *cancel = nullptr;
+
 					ComPtr<IUnknown> src;
 					{
 						std::lock_guard<std::mutex> guard(lock);
 						src = source;
 					}
+
 					if(type != MF_OBJECT_MEDIASOURCE || !url || wcsncmp(url, L"yb-mse:", 7) != 0 || !src) return MF_E_UNSUPPORTED_SCHEME;
+
 					ComPtr<IMFAsyncResult> result;
 					HRESULT hr = MFCreateAsyncResult(src.Get(), callback, state, &result);
 					if(FAILED(hr)) return hr;
+
 					result->SetStatus(S_OK);
 					return MFInvokeCallback(result.Get());
 				}
@@ -409,8 +448,10 @@ namespace yurba::html::js::media
 				{
 					if(!object) return E_POINTER;
 					*object = nullptr;
+
 					HRESULT hr = result->GetStatus();
 					if(FAILED(hr)) return hr;
+
 					return result->GetObject(object);
 				}
 		};
@@ -452,14 +493,17 @@ namespace yurba::html::js::media
 				resource_stream(std::shared_ptr<html::media_resource> res, const std::string& url) : m_res(std::move(res))
 				{
 					MFCreateAttributes(&m_attrs, 2);
+
 					std::string type = m_res->content_type();
 					if(!type.empty())
 					{
 						bstr_holder t(type.substr(0, type.find(';')));
 						m_attrs->SetString(MF_BYTESTREAM_CONTENT_TYPE, t);
 					}
+
 					bstr_holder u(url);
 					m_attrs->SetString(MF_BYTESTREAM_ORIGIN_NAME, u);
+
 					m_queue_ok = SUCCEEDED(MFAllocateWorkQueue(&m_queue));
 				}
 
@@ -473,6 +517,7 @@ namespace yurba::html::js::media
 				STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override
 				{
 					if(!ppv) return E_POINTER;
+
 					if(riid == __uuidof(IUnknown) || riid == __uuidof(IMFByteStream))
 						*ppv = static_cast<IMFByteStream*>(this);
 					else if(riid == __uuidof(IMFAttributes))
@@ -484,6 +529,7 @@ namespace yurba::html::js::media
 						*ppv = nullptr;
 						return E_NOINTERFACE;
 					}
+
 					AddRef();
 					return S_OK;
 				}
@@ -541,12 +587,14 @@ namespace yurba::html::js::media
 						std::lock_guard<std::mutex> guard(m_lock);
 						pos = m_pos;
 					}
+
 					ULONG done = 0;
 					HRESULT hr = read_at(pos, buf, size, &done);
 					{
 						std::lock_guard<std::mutex> guard(m_lock);
 						m_pos = pos + done;
 					}
+
 					if(read) *read = done;
 					return hr;
 				}
@@ -554,19 +602,23 @@ namespace yurba::html::js::media
 				STDMETHODIMP BeginRead(BYTE* buf, ULONG size, IMFAsyncCallback* callback, IUnknown* state) override
 				{
 					if(!m_queue_ok) return E_FAIL;
+
 					ComPtr<read_op> op;
 					op.Attach(new read_op);
 					op->buf = buf;
 					op->size = size;
+
 					{
 						// the position moves now; reads are sequential
 						std::lock_guard<std::mutex> guard(m_lock);
 						op->pos = m_pos;
 						m_pos += size;
 					}
+
 					ComPtr<IMFAsyncResult> result;
 					HRESULT hr = MFCreateAsyncResult(op.Get(), callback, state, &result);
 					if(FAILED(hr)) return hr;
+
 					return MFPutWorkItem2(m_queue, 0, this, result.Get());
 				}
 
@@ -575,6 +627,7 @@ namespace yurba::html::js::media
 					ComPtr<IUnknown> obj;
 					HRESULT hr = result->GetObject(&obj);
 					if(FAILED(hr)) return hr;
+
 					auto* op = static_cast<read_op*>(obj.Get());
 					if(read) *read = op->done;
 					return result->GetStatus();
@@ -589,10 +642,12 @@ namespace yurba::html::js::media
 				STDMETHODIMP Seek(MFBYTESTREAM_SEEK_ORIGIN origin, LONGLONG offset, DWORD, QWORD* current) override
 				{
 					std::lock_guard<std::mutex> guard(m_lock);
+
 					if(origin == msoBegin)
 						m_pos = static_cast<QWORD>(std::max<LONGLONG>(0, offset));
 					else
 						m_pos = static_cast<QWORD>(std::max<LONGLONG>(0, static_cast<LONGLONG>(m_pos) + offset));
+
 					if(current) *current = m_pos;
 					return S_OK;
 				}
@@ -607,17 +662,22 @@ namespace yurba::html::js::media
 				{
 					ComPtr<IUnknown> state;
 					work->GetState(&state);
+
 					ComPtr<IMFAsyncResult> caller;
 					if(!state || FAILED(state.As(&caller))) return S_OK;
+
 					ComPtr<IUnknown> obj;
 					caller->GetObject(&obj);
 					auto* op = static_cast<read_op*>(obj.Get());
+
 					HRESULT hr = op ? read_at(op->pos, op->buf, op->size, &op->done) : E_FAIL;
+
 					if(op)
 					{
 						std::lock_guard<std::mutex> guard(m_lock);
 						if(op->done < op->size && m_pos == op->pos + op->size) m_pos = op->pos + op->done;
 					}
+
 					caller->SetStatus(hr);
 					MFInvokeCallback(caller.Get());
 					return S_OK;
@@ -685,158 +745,238 @@ namespace yurba::html::js::media
 		};
 
 		// MediaElementAudioSourceNode: the resource decoded again, following the engine's time; the engine is muted
-		class tap_reader : public html::audio_capture_reader
+		class tap_reader : public html::audio_capture_reader, public std::enable_shared_from_this<tap_reader>
 		{
-			public:
-				std::mutex lock;
-				std::vector<float> data; // interleaved
-				size_t head = 0;
-				std::atomic<int> rate{48000}, chans{2}; // set by start(), read by the consumer's thread
-				std::atomic<float> gain{1.0f};
-				std::atomic<bool> stop{false};
-				std::thread thread;
-
-				~tap_reader() override
+				// one source being decoded, on a thread of its own
+				struct run
 				{
-					stop = true;
-					if(thread.joinable()) thread.join();
+						std::atomic<bool> stop{false};
+				};
+
+				mutable std::mutex m_lock;
+				std::vector<float> m_data; // interleaved
+				size_t m_head = 0;
+				int m_rate = 48000;
+				int m_chans = 2;
+				mutable int m_told_chans = 0; // the layout the consumer reads in
+				std::shared_ptr<run> m_run;
+
+				size_t frames() const { return (m_data.size() - m_head) / size_t(m_chans); }
+
+				// false: another run or none has the reader
+				bool set_format(const run& r, int rate, int chans)
+				{
+					std::lock_guard<std::mutex> guard(m_lock);
+					if(r.stop) return false;
+
+					m_rate = rate;
+					m_chans = chans;
+					return true;
 				}
 
-				int sample_rate() const override { return rate; }
-
-				int channels() const override { return chans; }
-
-				bool live() const override { return false; }
-
-				size_t available() const override
+				void push(const run& r, const float* in, size_t count)
 				{
-					std::lock_guard<std::mutex> guard(const_cast<std::mutex&>(lock));
-					return (data.size() - head) / size_t(chans);
+					std::lock_guard<std::mutex> guard(m_lock);
+					if(r.stop) return;
+
+					m_data.insert(m_data.end(), in, in + count * m_chans);
+					size_t keep = size_t(m_rate) * m_chans;
+					if(m_data.size() - m_head > keep) m_head = m_data.size() - keep;
 				}
 
-				int read(float* out, int frames) override
+				void drop(const run& r)
 				{
-					std::lock_guard<std::mutex> guard(lock);
-					size_t n = std::min(size_t(frames), (data.size() - head) / size_t(chans));
-					float g = gain;
-					for(size_t i = 0; i < n * chans; i++)
-						out[i] = data[head + i] * g;
-					head += n * chans;
-					if(head > 65536)
-					{
-						data.erase(data.begin(), data.begin() + ptrdiff_t(head));
-						head = 0;
-					}
-					return int(n);
+					std::lock_guard<std::mutex> guard(m_lock);
+					if(r.stop) return;
+
+					m_data.clear();
+					m_head = 0;
 				}
 
-				void push(const float* in, size_t frames)
+				static void decode(const std::weak_ptr<tap_reader>& tap, const run& r, IMFMediaEngine* engine, IMFByteStream* stream)
 				{
-					std::lock_guard<std::mutex> guard(lock);
-					data.insert(data.end(), in, in + frames * chans);
-					size_t keep = size_t(rate) * chans;
-					if(data.size() - head > keep) head = data.size() - keep;
-				}
-
-				void drop()
-				{
-					std::lock_guard<std::mutex> guard(lock);
-					data.clear();
-					head = 0;
-				}
-
-				void start(ComPtr<IMFMediaEngine> engine, ComPtr<IMFByteStream> stream)
-				{
-					stop = true;
-					if(thread.joinable()) thread.join();
-					stop = false;
-					drop();
 					ComPtr<IMFSourceReader> reader;
 					ComPtr<IMFAttributes> attrs;
 					MFCreateAttributes(&attrs, 1);
-					if(FAILED(MFCreateSourceReaderFromByteStream(stream.Get(), attrs.Get(), &reader))) return;
+					if(FAILED(MFCreateSourceReaderFromByteStream(stream, attrs.Get(), &reader))) return;
+
 					reader->SetStreamSelection((DWORD) MF_SOURCE_READER_ALL_STREAMS, FALSE);
 					reader->SetStreamSelection((DWORD) MF_SOURCE_READER_FIRST_AUDIO_STREAM, TRUE);
+
 					ComPtr<IMFMediaType> type;
 					MFCreateMediaType(&type);
 					type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
 					type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float);
 					if(FAILED(reader->SetCurrentMediaType((DWORD) MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, type.Get()))) return;
+
 					ComPtr<IMFMediaType> got;
 					if(FAILED(reader->GetCurrentMediaType((DWORD) MF_SOURCE_READER_FIRST_AUDIO_STREAM, &got))) return;
-					UINT32 r = 0, c = 0;
-					got->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &r);
-					got->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &c);
-					if(!r || !c) return;
-					rate = int(r);
-					chans = int(std::min<UINT32>(c, 2));
-					int src_chans = int(c);
-					thread = std::thread(
-						[this, engine, reader, src_chans]
+
+					UINT32 rate = 0;
+					UINT32 src_chans = 0;
+					got->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate);
+					got->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &src_chans);
+					if(!rate || !src_chans) return;
+
+					const size_t chans = std::min<UINT32>(src_chans, 2);
+					{
+						auto t = tap.lock();
+						if(!t || !t->set_format(r, int(rate), int(chans))) return;
+					}
+
+					double next = 0;
+					bool eos = false;
+					std::vector<float> buf;
+					while(!r.stop)
+					{
+						double now = engine->GetCurrentTime();
+						bool paused = engine->IsPaused() || engine->IsEnded() || engine->IsSeeking();
+
+						if(std::abs(now - next) > 0.25)
+						{
+							PROPVARIANT pos;
+							PropVariantInit(&pos);
+							pos.vt = VT_I8;
+							pos.hVal.QuadPart = (LONGLONG) (now * 1e7);
+							reader->SetCurrentPosition(GUID_NULL, pos);
+							if(auto t = tap.lock()) t->drop(r);
+							next = now;
+							eos = false;
+						}
+
+						if(paused || eos || next > now + 0.08)
+						{
+							Sleep(8);
+							continue;
+						}
+
+						DWORD index = 0;
+						DWORD flags = 0;
+						LONGLONG ts = 0;
+						ComPtr<IMFSample> sample;
+						if(FAILED(reader->ReadSample((DWORD) MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &index, &flags, &ts, &sample))) break;
+
+						if(flags & MF_SOURCE_READERF_ENDOFSTREAM)
+						{
+							eos = true;
+							continue;
+						}
+
+						if(!sample) continue;
+
+						ComPtr<IMFMediaBuffer> mb;
+						if(FAILED(sample->ConvertToContiguousBuffer(&mb))) continue;
+
+						BYTE* p = nullptr;
+						DWORD len = 0;
+						if(FAILED(mb->Lock(&p, nullptr, &len))) continue;
+
+						size_t count = len / (sizeof(float) * size_t(src_chans));
+						const float* f = reinterpret_cast<const float*>(p);
+						buf.resize(count * chans);
+
+						for(size_t i = 0; i < count; i++)
+						{
+							for(size_t c = 0; c < chans; c++)
+								buf[i * chans + c] = f[i * src_chans + c];
+						}
+
+						mb->Unlock();
+
+						double t0 = ts / 1e7;
+						double dur = double(count) / rate;
+						size_t skip = t0 < now - 0.02 ? size_t(std::min(dur, now - t0) * rate) : 0;
+
+						if(skip < count)
+						{
+							if(auto t = tap.lock()) t->push(r, buf.data() + skip * chans, count - skip);
+						}
+
+						next = t0 + dur;
+					}
+				}
+
+			public:
+				std::atomic<float> gain{1.0f};
+
+				~tap_reader() override { stop(); }
+
+				int sample_rate() const override
+				{
+					std::lock_guard<std::mutex> guard(m_lock);
+					return m_rate;
+				}
+
+				int channels() const override
+				{
+					std::lock_guard<std::mutex> guard(m_lock);
+					m_told_chans = m_chans;
+					return m_chans;
+				}
+
+				bool live() const override { return false; }
+
+				size_t available() const override
+				{
+					std::lock_guard<std::mutex> guard(m_lock);
+					return frames();
+				}
+
+				int read(float* out, int count) override
+				{
+					std::lock_guard<std::mutex> guard(m_lock);
+
+					// out has room for the channels the consumer asked about
+					if(m_told_chans != m_chans) return 0;
+
+					size_t n = std::min(size_t(count), frames());
+					float g = gain;
+
+					for(size_t i = 0; i < n * m_chans; i++)
+						out[i] = m_data[m_head + i] * g;
+					m_head += n * m_chans;
+
+					if(m_head > 65536)
+					{
+						m_data.erase(m_data.begin(), m_data.begin() + ptrdiff_t(m_head));
+						m_head = 0;
+					}
+
+					return int(n);
+				}
+
+				// The thread isn't waited for: it may be in a read that waits for the network, which the engine's thread
+				// (the caller) has to ask for. It ends when that read does, at the latest when the resource is closed.
+				void stop()
+				{
+					std::lock_guard<std::mutex> guard(m_lock);
+					if(m_run) m_run->stop = true;
+					m_run.reset();
+					m_data.clear();
+					m_head = 0;
+				}
+
+				// The source is opened on the thread too: that reads the file's index, which may not be there yet.
+				void start(ComPtr<IMFMediaEngine> engine, ComPtr<IMFByteStream> stream)
+				{
+					stop();
+
+					auto r = std::make_shared<run>();
+					{
+						std::lock_guard<std::mutex> guard(m_lock);
+						m_run = r;
+					}
+
+					std::thread(
+						[tap = weak_from_this(), r, engine = std::move(engine), stream = std::move(stream)]() mutable
 						{
 							HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-							double next = 0;
-							bool eos = false;
-							std::vector<float> buf;
-							while(!stop)
-							{
-								double now = engine->GetCurrentTime();
-								bool paused = engine->IsPaused() || engine->IsEnded() || engine->IsSeeking();
-								if(std::abs(now - next) > 0.25)
-								{
-									PROPVARIANT pos;
-									PropVariantInit(&pos);
-									pos.vt = VT_I8;
-									pos.hVal.QuadPart = (LONGLONG) (now * 1e7);
-									reader->SetCurrentPosition(GUID_NULL, pos);
-									drop();
-									next = now;
-									eos = false;
-								}
-								if(paused || eos || next > now + 0.08)
-								{
-									Sleep(8);
-									continue;
-								}
-								DWORD stream = 0, flags = 0;
-								LONGLONG ts = 0;
-								ComPtr<IMFSample> sample;
-								if(FAILED(
-									   reader->ReadSample((DWORD) MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0, &stream, &flags, &ts, &sample)))
-									break;
-								if(flags & MF_SOURCE_READERF_ENDOFSTREAM)
-								{
-									eos = true;
-									continue;
-								}
-								if(!sample) continue;
-								ComPtr<IMFMediaBuffer> mb;
-								if(FAILED(sample->ConvertToContiguousBuffer(&mb))) continue;
-								BYTE* p = nullptr;
-								DWORD len = 0;
-								if(FAILED(mb->Lock(&p, nullptr, &len))) continue;
-								size_t frames = len / (sizeof(float) * size_t(src_chans));
-								const float* f = reinterpret_cast<const float*>(p);
-								buf.resize(frames * size_t(chans));
-								for(size_t i = 0; i < frames; i++)
-								{
-									if(src_chans == 1)
-										buf[i * chans] = f[i];
-									else
-									{
-										buf[i * chans] = f[i * src_chans];
-										buf[i * chans + 1] = f[i * src_chans + 1];
-									}
-									if(src_chans == 1 && chans == 2) buf[i * 2 + 1] = f[i];
-								}
-								mb->Unlock();
-								double t0 = ts / 1e7, dur = double(frames) / rate;
-								size_t skip = t0 < now - 0.02 ? size_t(std::min(dur, now - t0) * rate) : 0;
-								if(skip < frames) push(buf.data() + skip * chans, frames - skip);
-								next = t0 + dur;
-							}
+							decode(tap, *r, engine.Get(), stream.Get());
+							stream.Reset();
+							engine.Reset();
 							if(SUCCEEDED(com)) CoUninitialize();
-						});
+						})
+						.detach();
 				}
 		};
 
@@ -863,9 +1003,11 @@ namespace yurba::html::js::media
 				int m_next_source = 1;
 				bool m_video = true;
 				yurba::display::frame_slot m_slot;
-				UINT m_width = 0, m_height = 0;         // the video's size the texture was made for
-				UINT m_tex_width = 0, m_tex_height = 0; // the texture's own size
-				std::atomic<bool> m_has_frame{false};   // read on the document thread without m_frame_lock
+				UINT m_width = 0; // the video's size the texture was made for
+				UINT m_height = 0;
+				UINT m_tex_width = 0; // the texture's own size
+				UINT m_tex_height = 0;
+				std::atomic<bool> m_has_frame{false}; // read on the document thread without m_frame_lock
 				bool m_page_muted = false;
 				bool m_output_muted = false;
 				double m_volume = 1;
@@ -911,7 +1053,8 @@ namespace yurba::html::js::media
 				ComPtr<IDXGIKeyedMutex> m_bridge_drawing_mutex;
 				ID3D11Device* m_bridge_decoder = nullptr; // the devices it was made for
 				ID3D11Device* m_bridge_device = nullptr;
-				UINT m_bridge_width = 0, m_bridge_height = 0;
+				UINT m_bridge_width = 0;
+				UINT m_bridge_height = 0;
 
 				// with a frame_sink: the texture the frames go out in (m_tex_width, m_tex_height), on the decoder device
 				ComPtr<ID3D11Texture2D> m_out;
@@ -921,14 +1064,17 @@ namespace yurba::html::js::media
 				bool m_sent = false; // the sink knows this player
 				// or, when its frames go as pixels (frames_as_pixels): they are read back from here
 				bool m_on_device = false; // the engine decodes on the decoder device
-				ComPtr<ID3D11Texture2D> m_read, m_staging;
+				ComPtr<ID3D11Texture2D> m_read;
+				ComPtr<ID3D11Texture2D> m_staging;
 				ComPtr<IWICBitmap> m_read_bitmap; // an engine without a device
 				ID3D11Device* m_read_device = nullptr;
 
 				// The size the frames are copied at: as large as the video is drawn (in 64 px steps), not as its frames.
 				void frame_size(UINT w, UINT h, UINT& tw, UINT& th) const
 				{
-					tw = w, th = h;
+					tw = w;
+					th = h;
+
 					if(m_drawn_max.width >= 1 && m_drawn_max.height >= 1 && !m_canvas_read_ms.load())
 					{
 						// one scale for both sides: the texture has the video's shape (see frame_part)
@@ -942,12 +1088,14 @@ namespace yurba::html::js::media
 				bool send_frame(frame_sink& sink, ID3D11Device* dev, UINT w, UINT h, UINT tw, UINT th, bool locked)
 				{
 					const uint64_t epoch = sink.epoch();
+
 					if(!m_out || m_out_device != dev || m_out_epoch != epoch || w != m_width || h != m_height || tw != m_tex_width ||
 					   th != m_tex_height)
 					{
 						if(locked) m_out_mutex->ReleaseSync(0);
 						locked = false;
 						drop_out();
+
 						D3D11_TEXTURE2D_DESC desc = {};
 						desc.Width = tw;
 						desc.Height = th;
@@ -958,8 +1106,10 @@ namespace yurba::html::js::media
 						desc.Usage = D3D11_USAGE_DEFAULT;
 						desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
 						desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+
 						ComPtr<IDXGIResource1> resource;
 						HANDLE handle = nullptr;
+
 						if(FAILED(dev->CreateTexture2D(&desc, nullptr, &m_out)) || FAILED(m_out.As(&m_out_mutex)) ||
 						   FAILED(m_out.As(&resource)) ||
 						   FAILED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr,
@@ -968,6 +1118,7 @@ namespace yurba::html::js::media
 							drop_out();
 							return false;
 						}
+
 						m_out_device = dev;
 						m_out_epoch = epoch;
 						m_width = w;
@@ -975,19 +1126,24 @@ namespace yurba::html::js::media
 						m_tex_width = tw;
 						m_tex_height = th;
 						m_sent = true;
+
 						sink.texture(this, handle, (int) tw, (int) th, (int) w, (int) h);
 					}
+
 					// S_OK only: a timeout is a success code too
 					if(!locked && m_out_mutex->AcquireSync(0, 200) != S_OK) return false;
+
 					const RECT dst = {0, 0, (LONG) tw, (LONG) th};
 					const MFARGB border = {0, 0, 0, 255};
 					const MFVideoNormalizedRect part = frame_part(w, h, tw, th);
+
 					HRESULT hr = m_engine->TransferVideoFrame(m_out.Get(), tw == w && th == h ? nullptr : &part, &dst, &border);
 					if(FAILED(hr))
 					{
 						m_out_mutex->ReleaseSync(0);
 						return false;
 					}
+
 					m_out_mutex->ReleaseSync(1);
 					sink.frame(this);
 					m_has_frame = true;
@@ -1002,8 +1158,10 @@ namespace yurba::html::js::media
 					const MFARGB border = {0, 0, 0, 255};
 					const MFVideoNormalizedRect whole = frame_part(w, h, tw, th);
 					const auto* part = tw == w && th == h ? nullptr : &whole;
+
 					const UINT row = tw * 4;
 					std::vector<uint8_t> px((size_t) row * th);
+
 					const bool anew = tw != m_tex_width || th != m_tex_height || m_read_device != dev.Get() || (!m_read && !m_read_bitmap);
 					if(anew)
 					{
@@ -1011,6 +1169,7 @@ namespace yurba::html::js::media
 						m_staging.Reset();
 						m_read_bitmap.Reset();
 						m_tex_width = m_tex_height = 0;
+
 						D3D11_TEXTURE2D_DESC desc = {};
 						desc.Width = tw;
 						desc.Height = th;
@@ -1019,28 +1178,36 @@ namespace yurba::html::js::media
 						desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
 						desc.SampleDesc.Count = 1;
 						desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
 						if(dev && FAILED(dev->CreateTexture2D(&desc, nullptr, &m_read))) return false;
+
 						desc.BindFlags = 0;
 						desc.Usage = D3D11_USAGE_STAGING;
 						desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 						if(dev && FAILED(dev->CreateTexture2D(&desc, nullptr, &m_staging))) return false;
+
 						if(!dev &&
 						   FAILED(wic_factory()->CreateBitmap(tw, th, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &m_read_bitmap)))
 							return false;
+
 						m_read_device = dev.Get();
 						m_tex_width = tw;
 						m_tex_height = th;
 					}
+
 					if(dev)
 					{
 						if(FAILED(m_engine->TransferVideoFrame(m_read.Get(), part, &dst, &border))) return false;
+
 						ComPtr<ID3D11DeviceContext> ctx;
 						dev->GetImmediateContext(&ctx);
 						ctx->CopyResource(m_staging.Get(), m_read.Get());
 						D3D11_MAPPED_SUBRESOURCE map;
 						if(FAILED(ctx->Map(m_staging.Get(), 0, D3D11_MAP_READ, 0, &map))) return false;
+
 						for(UINT y = 0; y < th; y++)
 							memcpy(&px[(size_t) row * y], (const uint8_t*) map.pData + (size_t) map.RowPitch * y, row);
+
 						ctx->Unmap(m_staging.Get(), 0);
 					}
 					else if(FAILED(m_engine->TransferVideoFrame(m_read_bitmap.Get(), part, &dst, &border)) ||
@@ -1048,11 +1215,13 @@ namespace yurba::html::js::media
 					{
 						return false;
 					}
+
 					m_width = w;
 					m_height = h;
 					m_sent = true;
 					m_has_frame = true;
 					m_out_epoch = sink.epoch();
+
 					sink.pixels(this, (int) tw, (int) th, px.data(), (int) w, (int) h);
 					return true;
 				}
@@ -1069,44 +1238,60 @@ namespace yurba::html::js::media
 				{
 					// whoever draws started anew, maybe on another adapter: the decoder's device follows
 					if(m_out_epoch && m_out_epoch != sink.epoch()) device_manager();
+
 					if(!m_on_device || frames_as_pixels())
 					{
 						if(m_out) drop_out();
+
 						// a process that shows frames knows the shown one until it is another process
 						const bool again = m_has_frame && m_out_epoch != sink.epoch();
+
 						LONGLONG pts = 0;
-						DWORD w = 0, h = 0;
+						DWORD w = 0;
+						DWORD h = 0;
 						if((m_engine->OnVideoStreamTick(&pts) != S_OK && !again) || FAILED(m_engine->GetNativeVideoSize(&w, &h)) || !w ||
 						   !h)
 							return false;
-						UINT tw, th;
+
+						UINT tw;
+						UINT th;
 						frame_size(w, h, tw, th);
+
 						return send_pixels(sink, w, h, tw, th);
 					}
+
 					ComPtr<ID3D11Device> dev = current_decoder_device();
 					if(!dev) return false;
+
 					// the last one isn't read yet: the engine keeps this one for the next call
 					bool locked = false;
 					if(m_out && m_out_device == dev.Get() && m_out_epoch == sink.epoch())
 					{
 						HRESULT hr = m_out_mutex->AcquireSync(0, 0);
 						if(hr == (HRESULT) WAIT_TIMEOUT) return false;
+
 						if(hr == S_OK)
 							locked = true;
 						else
 							drop_out(); // the reader died with it
 					}
+
 					// what was sent is gone: the shown frame goes again, even of a paused video
 					const bool again = m_has_frame && (!m_out || m_out_epoch != sink.epoch());
+
 					LONGLONG pts = 0;
-					DWORD w = 0, h = 0;
+					DWORD w = 0;
+					DWORD h = 0;
 					if((m_engine->OnVideoStreamTick(&pts) != S_OK && !again) || FAILED(m_engine->GetNativeVideoSize(&w, &h)) || !w || !h)
 					{
 						if(locked) m_out_mutex->ReleaseSync(0);
 						return false;
 					}
-					UINT tw, th;
+
+					UINT tw;
+					UINT th;
 					frame_size(w, h, tw, th);
+
 					// it shrinks only to less than half, so a box that changes size doesn't remake it every frame
 					if(m_out && w == m_width && h == m_height && tw <= m_tex_width && th <= m_tex_height &&
 					   (uint64_t) tw * th * 2 > (uint64_t) m_tex_width * m_tex_height)
@@ -1114,12 +1299,14 @@ namespace yurba::html::js::media
 						tw = m_tex_width;
 						th = m_tex_height;
 					}
+
 					return send_frame(sink, dev.Get(), w, h, tw, th, locked);
 				}
 
 				void note_drawn(double width, double height)
 				{
 					m_drawn = {(float) width, (float) height};
+
 					// the largest of the last seconds: a small copy drawn in between (a preview) doesn't shrink the texture
 					const ULONGLONG now = GetTickCount64();
 					if(now - m_drawn_max_ms > 2000)
@@ -1140,13 +1327,16 @@ namespace yurba::html::js::media
 				                       const MFARGB& border)
 				{
 					ComPtr<ID3D11Device> decoder = current_decoder_device();
+
 					if(!decoder)
 					{
 						// drawing uses the device on other threads
 						draw::device_lock lock;
 						return m_engine->TransferVideoFrame(target, part, &dst, &border);
 					}
-					const UINT w = (UINT) (dst.right - dst.left), h = (UINT) (dst.bottom - dst.top);
+
+					const UINT w = (UINT) (dst.right - dst.left);
+					const UINT h = (UINT) (dst.bottom - dst.top);
 					if(!m_bridge || m_bridge_decoder != decoder.Get() || m_bridge_device != dev || w != m_bridge_width ||
 					   h != m_bridge_height)
 					{
@@ -1154,6 +1344,7 @@ namespace yurba::html::js::media
 						m_bridge_drawing.Reset();
 						m_bridge_mutex.Reset();
 						m_bridge_drawing_mutex.Reset();
+
 						D3D11_TEXTURE2D_DESC desc = {};
 						desc.Width = w;
 						desc.Height = h;
@@ -1164,8 +1355,10 @@ namespace yurba::html::js::media
 						desc.Usage = D3D11_USAGE_DEFAULT;
 						desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
 						desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+
 						ComPtr<IDXGIResource> resource;
 						HANDLE handle = nullptr;
+
 						if(FAILED(decoder->CreateTexture2D(&desc, nullptr, &m_bridge)) || FAILED(m_bridge.As(&resource)) ||
 						   FAILED(resource->GetSharedHandle(&handle)) || FAILED(m_bridge.As(&m_bridge_mutex)) ||
 						   FAILED(dev->OpenSharedResource(handle, IID_PPV_ARGS(&m_bridge_drawing))) ||
@@ -1175,36 +1368,47 @@ namespace yurba::html::js::media
 							m_bridge_drawing.Reset();
 							return E_FAIL;
 						}
+
 						m_bridge_decoder = decoder.Get();
 						m_bridge_device = dev;
 						m_bridge_width = w;
 						m_bridge_height = h;
 					}
+
 					const RECT whole = {0, 0, (LONG) w, (LONG) h};
-					if(FAILED(m_bridge_mutex->AcquireSync(0, 1000))) return E_FAIL;
+					// a timeout is a success code
+					if(m_bridge_mutex->AcquireSync(0, 1000) != S_OK) return E_FAIL;
+
 					HRESULT hr = m_engine->TransferVideoFrame(m_bridge.Get(), part, &whole, &border);
-					m_bridge_mutex->ReleaseSync(1);
+					m_bridge_mutex->ReleaseSync(FAILED(hr) ? 0 : 1);
 					if(FAILED(hr)) return hr;
+
 					ComPtr<ID3D11DeviceContext> ctx;
 					dev->GetImmediateContext(&ctx);
+
 					draw::device_lock lock;
-					hr = m_bridge_drawing_mutex->AcquireSync(1, 1000);
-					if(SUCCEEDED(hr))
+					if(m_bridge_drawing_mutex->AcquireSync(1, 1000) != S_OK)
 					{
-						ctx->CopyResource(target, m_bridge_drawing.Get());
-						m_bridge_drawing_mutex->ReleaseSync(0);
+						m_bridge.Reset(); // nobody else gives the key back
+						return E_FAIL;
 					}
-					return hr;
+
+					ctx->CopyResource(target, m_bridge_drawing.Get());
+					m_bridge_drawing_mutex->ReleaseSync(0);
+					return S_OK;
 				}
 
 				bool create_engine()
 				{
 					ComPtr<IMFAttributes> attrs;
 					if(FAILED(MFCreateAttributes(&attrs, 5))) return false;
+
 					ComPtr<engine_notify> notify;
 					notify.Attach(new engine_notify(m_sink));
+
 					attrs->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, notify.Get());
 					attrs->SetUnknown(MF_MEDIA_ENGINE_EXTENSION, m_extension.Get());
+
 					DWORD flags = 0;
 					if(m_video)
 					{
@@ -1217,9 +1421,12 @@ namespace yurba::html::js::media
 					{
 						flags |= MF_MEDIA_ENGINE_AUDIOONLY;
 					}
+
 					if(FAILED(m_factory->CreateInstance(flags, attrs.Get(), &m_engine))) return false;
+
 					m_engine.As(&m_engine_ex);
 					g_live_players++;
+
 					return true;
 				}
 
@@ -1231,11 +1438,13 @@ namespace yurba::html::js::media
 						if(!keep_resource) m_stream->close();
 						m_stream.Reset();
 					}
+
 					if(m_engine)
 					{
 						m_engine->Shutdown();
 						g_live_players--;
 					}
+
 					m_engine.Reset();
 					m_engine_ex.Reset();
 				}
@@ -1246,7 +1455,9 @@ namespace yurba::html::js::media
 				static MFVideoNormalizedRect frame_part(UINT w, UINT h, UINT tw, UINT th)
 				{
 					MFVideoNormalizedRect part = {0, 0, 1, 1};
-					const double video = (double) w / h, texture = (double) tw / th;
+					const double video = (double) w / h;
+					const double texture = (double) tw / th;
+
 					if(texture > video)
 					{
 						const float cut = (float) ((1 - video / texture) / 2);
@@ -1259,45 +1470,59 @@ namespace yurba::html::js::media
 						part.left = cut;
 						part.right = 1 - cut;
 					}
+
 					return part;
 				}
 
 				// copies the current frame at its last drawn size (at most 640 px if never drawn)
 				void keep_small_frame()
 				{
-					DWORD w = 0, h = 0;
+					DWORD w = 0;
+					DWORD h = 0;
 					auto sink = current_frame_sink();
+
 					if(!m_has_frame || (!m_slot.texture && !sink) || FAILED(m_engine->GetNativeVideoSize(&w, &h)) || !w || !h) return;
-					double tw = m_drawn.width, th = m_drawn.height;
+
+					double tw = m_drawn.width;
+					double th = m_drawn.height;
+
 					if(tw < 1 || th < 1)
 					{
 						double s = std::min(1.0, 640.0 / std::max(w, h));
 						tw = w * s;
 						th = h * s;
 					}
+
 					// the video's shape, whatever the box was
 					const double scale = std::max(tw / w, th / h);
-					UINT sw = std::clamp<UINT>((UINT) std::lround(w * scale), 1, w),
-						 sh = std::clamp<UINT>((UINT) std::lround(h * scale), 1, h);
+					UINT sw = std::clamp<UINT>((UINT) std::lround(w * scale), 1, w);
+					UINT sh = std::clamp<UINT>((UINT) std::lround(h * scale), 1, h);
+
 					if(sink)
 					{
 						ComPtr<ID3D11Device> decoder = current_decoder_device();
+
 						if(!m_on_device || frames_as_pixels())
 							send_pixels(*sink, w, h, sw, sh);
 						else if(decoder && (sw != m_tex_width || sh != m_tex_height))
 							send_frame(*sink, decoder.Get(), w, h, sw, sh, false);
+
 						m_read.Reset();
 						m_staging.Reset();
 						m_read_bitmap.Reset();
+
 						// the other side has its own copy
 						drop_out();
 						m_width = m_height = 0;
 						return;
 					}
+
 					if(sw == w && sh == h) return;
+
 					uint64_t gen = 0;
 					ComPtr<ID3D11Device> dev = display::frame_device(&gen);
 					if(!dev) return;
+
 					D3D11_TEXTURE2D_DESC desc = {};
 					desc.Width = sw;
 					desc.Height = sh;
@@ -1307,48 +1532,74 @@ namespace yurba::html::js::media
 					desc.SampleDesc.Count = 1;
 					desc.Usage = D3D11_USAGE_DEFAULT;
 					desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
 					ComPtr<ID3D11Texture2D> texture;
 					if(FAILED(dev->CreateTexture2D(&desc, nullptr, &texture))) return;
+
 					RECT dst = {0, 0, (LONG) sw, (LONG) sh};
 					MFARGB border = {0, 0, 0, 255};
 					const MFVideoNormalizedRect part = frame_part(w, h, sw, sh);
+
 					HRESULT hr = transfer_frame(dev.Get(), texture.Get(), &part, dst, border);
+
 					// the engine and its device go now
 					m_bridge.Reset();
 					m_bridge_drawing.Reset();
 					m_bridge_mutex.Reset();
 					m_bridge_drawing_mutex.Reset();
 					m_bridge_decoder = m_bridge_device = nullptr;
+
 					if(FAILED(hr)) return;
+
 					m_slot.set(texture, gen);
+
 					// next_frame recreates the full-size texture
 					m_width = m_height = 0;
+				}
+
+				// a suspended player's engine, made anew with the page's settings
+				bool new_engine()
+				{
+					m_suspended = false;
+
+					// new sink: late events from the old engine go nowhere
+					m_sink->drop();
+					m_sink = std::make_shared<event_sink>();
+					m_sink->client = m_client;
+
+					if(!create_engine()) return false;
+
+					m_sink->quiet_volume = (m_volume != 1) + (m_tapped || m_page_muted || m_output_muted);
+					m_sink->quiet_rate = m_rate != 1;
+
+					m_engine->SetVolume(m_volume);
+					update_mute();
+
+					m_engine->SetLoop(m_loop);
+					m_engine->SetDefaultPlaybackRate(m_rate);
+					m_engine->SetPlaybackRate(m_rate);
+
+					return true;
 				}
 
 				// call before anything that needs the engine
 				void resume()
 				{
-					if(!m_suspended) return;
-					m_suspended = false;
-					// new sink: late events from the old engine go nowhere
-					m_sink->drop();
-					m_sink = std::make_shared<event_sink>();
-					m_sink->client = m_client;
-					if(!create_engine()) return;
-					m_engine->SetVolume(m_volume);
-					update_mute();
-					m_engine->SetLoop(m_loop);
-					m_engine->SetDefaultPlaybackRate(m_rate);
-					m_engine->SetPlaybackRate(m_rate);
+					if(!m_suspended || !new_engine()) return;
+
 					m_engine->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
+
 					const bool seek = m_saved.current_time > 0;
 					m_sink->restore_seek = seek;
 					m_sink->holding = true;
 					m_restoring = true;
+
 					m_stream.Attach(new resource_stream(m_resource, m_url));
 					bstr_holder u(m_url);
 					m_engine_ex->SetSourceFromByteStream(m_stream.Get(), u);
+
 					if(seek) m_engine->SetCurrentTime(m_saved.current_time);
+
 					if(m_resume_playing)
 					{
 						// the page saw it playing all along: no play events
@@ -1364,9 +1615,12 @@ namespace yurba::html::js::media
 					m_video = video;
 					m_client = client;
 					m_sink->client = std::move(client);
+
 					if(!mf_start()) return false;
+
 					if(FAILED(CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&m_factory))))
 						return false;
+
 					m_extension.Attach(new source_extension);
 					return create_engine();
 				}
@@ -1375,10 +1629,12 @@ namespace yurba::html::js::media
 				{
 					m_sink->drop();
 					shut_engine();
+
 					if(m_sent)
 					{
 						if(auto sink = current_frame_sink()) sink->gone(this);
 					}
+
 					if(m_extension)
 					{
 						std::lock_guard<std::mutex> guard(m_extension->lock);
@@ -1389,36 +1645,48 @@ namespace yurba::html::js::media
 				bool suspend() override
 				{
 					static const bool off = getenv("YURBA_HTML_NO_MEDIA_SUSPEND") != nullptr;
+
 					if(off || m_suspended || m_restoring || !m_engine || m_source || m_tapped || !m_resource || !m_tap.expired())
 						return false;
+
 					if((!m_engine->IsPaused() && !m_engine->IsEnded()) || m_engine->IsSeeking()) return false;
 					if(m_engine->GetNetworkState() == MF_MEDIA_ENGINE_NETWORK_LOADING) return false;
+
 					std::lock_guard<std::mutex> guard(m_frame_lock);
 					m_saved = status();
 					if(m_video) keep_small_frame();
+
 					m_sink->drop();
 					shut_engine(true);
 					m_suspended = true;
+
 					return true;
 				}
 
 				bool suspend_playing() override
 				{
 					static const bool off = getenv("YURBA_HTML_NO_BACKGROUND_VIDEO_SUSPEND") != nullptr;
+
 					if(off || !m_video || m_suspended || m_restoring || !m_engine || m_source || m_tapped || !m_resource ||
 					   !m_tap.expired())
 						return false;
+
 					if(m_engine->IsPaused() || m_engine->IsEnded() || m_engine->IsSeeking()) return false;
+
 					// audible: keep playing, as in Chrome (tab mute is the user's choice and may be undone)
 					if(!m_page_muted && m_engine->HasAudio() && m_engine->GetVolume() > 0) return false;
+
 					// Still downloading is fine, the resource keeps loading without the engine. But wait until it plays, so the
 					// page gets metadata, playing events and the size as in a visible tab.
 					if(m_engine->GetReadyState() < MF_MEDIA_ENGINE_READY_HAVE_FUTURE_DATA) return false;
+
 					// a canvas draws its frames (a video kept off screen as a texture): they must go on changing
 					if(GetTickCount64() - m_canvas_read_ms.load() < 5000) return false;
+
 					std::lock_guard<std::mutex> guard(m_frame_lock);
 					m_saved = status();
 					keep_small_frame();
+
 					m_sink->drop();
 					shut_engine(true);
 					m_suspended = true;
@@ -1435,39 +1703,54 @@ namespace yurba::html::js::media
 				{
 					drop_source();
 					if(!m_engine_ex || !resource) return;
+
 					m_resource = resource;
 					m_url = url;
+
 					m_stream.Attach(new resource_stream(std::move(resource), url));
+
 					if(auto t = m_tap.lock())
 					{
 						ComPtr<resource_stream> s;
 						s.Attach(new resource_stream(m_resource, m_url));
 						t->start(m_engine, s);
 					}
+
 					bstr_holder u(url);
 					m_engine_ex->SetSourceFromByteStream(m_stream.Get(), u);
+
 					source_set();
 				}
 
 				bool attach_source() override
 				{
 					drop_source();
+
+					if(!m_engine) return false;
+
 					ComPtr<IMFMediaEngineClassFactoryEx> fx;
 					if(FAILED(m_factory.As(&fx))) return false;
+
 					ComPtr<IMFAttributes> attrs;
 					if(FAILED(MFCreateAttributes(&attrs, 3))) return false;
+
 					ComPtr<source_notify> notify;
 					notify.Attach(new source_notify(m_sink));
+
 					attrs->SetUnknown(MF_MSE_CALLBACK, notify.Get());
 					attrs->SetUINT32(MF_MSE_VP9_SUPPORT, MF_MSE_VP9_SUPPORT_ON);
 					attrs->SetUINT32(MF_MSE_OPUS_SUPPORT, MF_MSE_OPUS_SUPPORT_ON);
+
 					if(FAILED(fx->CreateMediaSourceExtension(0, attrs.Get(), &m_source))) return false;
+
 					{
 						std::lock_guard<std::mutex> guard(m_extension->lock);
 						m_extension->source = m_source;
 					}
+
 					bstr_holder u("yb-mse:" + std::to_string(m_next_source++));
 					if(FAILED(m_engine->SetSource(u))) return false;
+
 					source_set();
 					return true;
 				}
@@ -1491,25 +1774,29 @@ namespace yurba::html::js::media
 				void drop_source()
 				{
 					// new source or none: discard the suspended state
-					if(m_suspended)
-					{
-						m_suspended = false;
-						create_engine();
-					}
+					if(m_suspended && new_engine() && m_preload >= 0) set_preload(m_preload);
+
+					// the sound of the old source ends; load starts it again
+					if(auto t = m_tap.lock()) t->stop();
+
 					m_resume_playing = false;
 					m_restoring = false;
 					m_sink->holding = false;
+
 					if(m_stream)
 					{
 						m_stream->close();
 						m_stream.Reset();
 					}
+
 					m_buffers.clear();
 					m_source.Reset();
+
 					{
 						std::lock_guard<std::mutex> guard(m_extension->lock);
 						m_extension->source.Reset();
 					}
+
 					m_has_frame = false;
 				}
 
@@ -1521,6 +1808,7 @@ namespace yurba::html::js::media
 						m_play_on_load = true;
 						return;
 					}
+
 					resume();
 					if(m_engine) m_engine->Play();
 				}
@@ -1532,6 +1820,7 @@ namespace yurba::html::js::media
 						m_play_on_load = false;
 						return;
 					}
+
 					if(m_suspended && m_resume_playing)
 					{
 						// suspended while playing: pause there, with the event the engine would send
@@ -1540,6 +1829,7 @@ namespace yurba::html::js::media
 						if(m_client) m_client->media_event(html::media_ev_pause, -1, 0);
 						return;
 					}
+
 					// a suspended player is already paused
 					if(m_engine) m_engine->Pause();
 				}
@@ -1547,12 +1837,14 @@ namespace yurba::html::js::media
 				void seek(double time, bool fast) override
 				{
 					resume();
+
 					// the page's seek replaces the catch-up seek, so its events go to the page
 					if(m_restoring)
 					{
 						m_sink->holding = false;
 						m_restoring = false;
 					}
+
 					if(m_engine_ex && fast)
 						m_engine_ex->SetCurrentTimeEx(time, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE);
 					else if(m_engine)
@@ -1576,7 +1868,9 @@ namespace yurba::html::js::media
 				{
 					bool before = m_page_muted || m_output_muted;
 					m_output_muted = muted;
+
 					if(!m_engine || before == (m_page_muted || m_output_muted)) return false;
+
 					update_mute();
 					return true;
 				}
@@ -1585,6 +1879,7 @@ namespace yurba::html::js::media
 				{
 					resume();
 					if(!m_engine || m_source) return nullptr;
+
 					m_tapped = true;
 					return start_tap();
 				}
@@ -1594,12 +1889,14 @@ namespace yurba::html::js::media
 					auto tap = std::make_shared<tap_reader>();
 					m_tap = tap;
 					update_mute();
+
 					if(m_resource)
 					{
 						ComPtr<resource_stream> s;
 						s.Attach(new resource_stream(m_resource, m_url));
 						tap->start(m_engine, s);
 					}
+
 					return tap;
 				}
 
@@ -1612,6 +1909,7 @@ namespace yurba::html::js::media
 				void set_rate(double rate) override
 				{
 					m_rate = rate;
+
 					if(m_engine)
 					{
 						m_engine->SetDefaultPlaybackRate(rate);
@@ -1628,6 +1926,7 @@ namespace yurba::html::js::media
 				void set_preload(int preload) override
 				{
 					m_preload = preload;
+
 					if(m_engine)
 						m_engine->SetPreload(preload == 0   ? MF_MEDIA_ENGINE_PRELOAD_NONE
 						                     : preload == 1 ? MF_MEDIA_ENGINE_PRELOAD_METADATA
@@ -1637,6 +1936,7 @@ namespace yurba::html::js::media
 				html::media_status status() override
 				{
 					html::media_status s;
+
 					if(m_unloaded)
 					{
 						// nothing of the old source: a new one is loading
@@ -1646,6 +1946,7 @@ namespace yurba::html::js::media
 						s.volume = m_volume;
 						return s;
 					}
+
 					if(m_suspended)
 					{
 						s = m_saved;
@@ -1653,8 +1954,11 @@ namespace yurba::html::js::media
 						s.volume = m_volume;
 						return s;
 					}
+
 					if(!m_engine) return s;
+
 					if(m_restoring && !m_sink->holding) m_restoring = false;
+
 					if(m_restoring)
 					{
 						// still catching up: report the saved position and the current playing state
@@ -1666,6 +1970,7 @@ namespace yurba::html::js::media
 						s.volume = m_volume;
 						return s;
 					}
+
 					s.current_time = m_engine->GetCurrentTime();
 					s.duration = m_engine->GetDuration();
 					s.paused = m_engine->IsPaused() != FALSE;
@@ -1675,46 +1980,65 @@ namespace yurba::html::js::media
 					s.network_state = m_engine->GetNetworkState();
 					s.muted = m_page_muted; // not the tab's mute
 					s.volume = m_engine->GetVolume();
+
 					ComPtr<IMFMediaError> err;
 					if(SUCCEEDED(m_engine->GetError(&err)) && err) s.error = err->GetErrorCode();
-					DWORD w = 0, h = 0;
+
+					DWORD w = 0;
+					DWORD h = 0;
 					if(m_video && SUCCEEDED(m_engine->GetNativeVideoSize(&w, &h)))
 					{
 						// non-square pixels
-						DWORD ax = 0, ay = 0;
+						DWORD ax = 0;
+						DWORD ay = 0;
 						if(SUCCEEDED(m_engine->GetVideoAspectRatio(&ax, &ay)) && ax && ay && w && h && ax * h != ay * w)
 							w = static_cast<DWORD>(static_cast<double>(h) * ax / ay + 0.5);
+
 						s.video_width = static_cast<int>(w);
 						s.video_height = static_cast<int>(h);
 					}
+
 					ComPtr<IMFMediaTimeRange> r;
 					if(SUCCEEDED(m_engine->GetBuffered(&r))) s.buffered = ranges(r.Get());
+
 					r.Reset();
 					if(SUCCEEDED(m_engine->GetSeekable(&r))) s.seekable = ranges(r.Get());
+
 					return s;
 				}
 
 				bool next_frame() override
 				{
 					std::lock_guard<std::mutex> guard(m_frame_lock);
+
 					if(!m_engine || !m_video) return false;
+
 					// a resumed engine's first frames predate the saved time: keep the old frame until it gets there
 					if(m_restoring && m_sink->holding) return false;
+
 					if(auto sink = current_frame_sink()) return next_sink_frame(*sink);
+
 					LONGLONG pts = 0;
 					if(m_engine->OnVideoStreamTick(&pts) != S_OK) return false;
-					DWORD w = 0, h = 0;
+
+					DWORD w = 0;
+					DWORD h = 0;
 					if(FAILED(m_engine->GetNativeVideoSize(&w, &h)) || !w || !h) return false;
+
 					uint64_t gen = 0;
 					ComPtr<ID3D11Device> dev = display::frame_device(&gen);
 					if(!dev) return false;
+
 					// The texture is as large as the video is drawn, not as its frames: a 2560x1728 hero video shown 1200 px
 					// wide takes 4 MB instead of 18. A canvas that reads the frames gets them whole. It shrinks only to less
 					// than half, so a box that changes size doesn't remake it every frame.
-					UINT tw, th;
+					UINT tw;
+					UINT th;
 					frame_size(w, h, tw, th);
+
 					const bool fits = m_slot.texture && w == m_width && h == m_height && gen == m_slot.generation && tw <= m_tex_width &&
 					                  th <= m_tex_height && (uint64_t) tw * th * 2 > (uint64_t) m_tex_width * m_tex_height;
+
 					if(fits)
 					{
 						tw = m_tex_width;
@@ -1724,6 +2048,7 @@ namespace yurba::html::js::media
 					{
 						m_has_frame = false;
 						m_slot.reset();
+
 						D3D11_TEXTURE2D_DESC desc = {};
 						desc.Width = tw;
 						desc.Height = th;
@@ -1733,19 +2058,24 @@ namespace yurba::html::js::media
 						desc.SampleDesc.Count = 1;
 						desc.Usage = D3D11_USAGE_DEFAULT;
 						desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
 						ComPtr<ID3D11Texture2D> texture;
 						if(FAILED(dev->CreateTexture2D(&desc, nullptr, &texture))) return false;
+
 						m_slot.set(texture, gen);
 						m_width = w;
 						m_height = h;
 						m_tex_width = tw;
 						m_tex_height = th;
 					}
+
 					RECT dst = {0, 0, static_cast<LONG>(tw), static_cast<LONG>(th)};
 					MFARGB border = {0, 0, 0, 255};
 					const MFVideoNormalizedRect part = frame_part(w, h, tw, th);
+
 					HRESULT hr = transfer_frame(dev.Get(), m_slot.texture.Get(), tw == w && th == h ? nullptr : &part, dst, border);
 					if(FAILED(hr)) return false;
+
 					m_has_frame = true;
 					return true;
 				}
@@ -1789,23 +2119,28 @@ namespace yurba::html::js::media
 						error = "InvalidStateError";
 						return -1;
 					}
+
 					bstr_holder t(type);
 					if(!m_source->IsTypeSupported(t))
 					{
 						error = "NotSupportedError";
 						return -1;
 					}
+
 					int id = m_next_buffer++;
 					buffer b;
 					b.state = std::make_shared<buffer_state>();
+
 					ComPtr<buffer_notify> notify;
 					notify.Attach(new buffer_notify(m_sink, b.state, id));
+
 					HRESULT hr = m_source->AddSourceBuffer(t, notify.Get(), &b.sb);
 					if(FAILED(hr))
 					{
 						error = hr == MF_E_NOT_INITIALIZED || hr == MF_E_INVALIDREQUEST ? "InvalidStateError" : "QuotaExceededError";
 						return -1;
 					}
+
 					m_buffers[id] = b;
 					return id;
 				}
@@ -1814,6 +2149,7 @@ namespace yurba::html::js::media
 				{
 					auto it = m_buffers.find(sb);
 					if(it == m_buffers.end()) return;
+
 					if(m_source) m_source->RemoveSourceBuffer(it->second.sb.Get());
 					m_buffers.erase(it);
 				}
@@ -1822,6 +2158,7 @@ namespace yurba::html::js::media
 				{
 					auto it = m_buffers.find(sb);
 					if(it == m_buffers.end()) return false;
+
 					const BYTE* p = nullptr;
 					DWORD n = static_cast<DWORD>(data.size());
 					{
@@ -1829,11 +2166,14 @@ namespace yurba::html::js::media
 						it->second.state->data.push_back(std::move(data));
 						p = reinterpret_cast<const BYTE*>(it->second.state->data.back().data());
 					}
+
 					if(SUCCEEDED(it->second.sb->Append(p, n))) return true;
+
 					{
 						std::lock_guard<std::mutex> guard(it->second.state->lock);
 						it->second.state->data.pop_back();
 					}
+
 					return false;
 				}
 
@@ -1841,12 +2181,21 @@ namespace yurba::html::js::media
 				{
 					auto it = m_buffers.find(sb);
 					if(it == m_buffers.end()) return false;
+
 					{
 						// the update's end pops an entry
 						std::lock_guard<std::mutex> guard(it->second.state->lock);
 						it->second.state->data.emplace_back();
 					}
-					return SUCCEEDED(it->second.sb->Remove(start, end));
+
+					if(SUCCEEDED(it->second.sb->Remove(start, end))) return true;
+
+					{
+						std::lock_guard<std::mutex> guard(it->second.state->lock);
+						it->second.state->data.pop_back();
+					}
+
+					return false;
 				}
 
 				void abort(int sb) override
@@ -1865,6 +2214,7 @@ namespace yurba::html::js::media
 				{
 					auto it = m_buffers.find(sb);
 					if(it == m_buffers.end()) return;
+
 					it->second.sb->SetAppendWindowStart(start);
 					it->second.sb->SetAppendWindowEnd(end);
 				}
@@ -1873,6 +2223,7 @@ namespace yurba::html::js::media
 				{
 					auto it = m_buffers.find(sb);
 					if(it == m_buffers.end()) return;
+
 					ComPtr<IMFSourceBufferAppendMode> mode;
 					if(SUCCEEDED(it->second.sb.As(&mode)))
 						mode->SetAppendMode(sequence ? MF_MSE_APPEND_MODE_SEQUENCE : MF_MSE_APPEND_MODE_SEGMENTS);
@@ -1882,8 +2233,10 @@ namespace yurba::html::js::media
 				{
 					auto it = m_buffers.find(sb);
 					if(it == m_buffers.end()) return {};
+
 					ComPtr<IMFMediaTimeRange> r;
 					if(FAILED(it->second.sb->GetBuffered(&r))) return {};
+
 					return ranges(r.Get());
 				}
 
@@ -1935,13 +2288,17 @@ namespace yurba::html::js::media
 	std::string can_play(const std::string& type, bool mse)
 	{
 		if(type.empty() || type.size() > 512 || !mf_start()) return "";
+
 		auto& g = media_globals::get();
 		std::lock_guard<std::mutex> guard(g.lock);
+
 		std::string key = (mse ? "m:" : "e:") + type;
 		auto it = g.answers.find(key);
 		if(it != g.answers.end()) return it->second;
+
 		std::string answer;
 		bstr_holder t(type);
+
 		if(mse)
 		{
 			if(!g.mse_probe)
@@ -1950,6 +2307,7 @@ namespace yurba::html::js::media
 				ComPtr<IMFAttributes> attrs;
 				ComPtr<probe_source_notify> notify;
 				notify.Attach(new probe_source_notify);
+
 				if(SUCCEEDED(CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&fx))) &&
 				   SUCCEEDED(MFCreateAttributes(&attrs, 3)))
 				{
@@ -1959,6 +2317,7 @@ namespace yurba::html::js::media
 					fx->CreateMediaSourceExtension(0, attrs.Get(), &g.mse_probe);
 				}
 			}
+
 			if(g.mse_probe && g.mse_probe->IsTypeSupported(t)) answer = "probably";
 		}
 		else
@@ -1969,6 +2328,7 @@ namespace yurba::html::js::media
 				ComPtr<IMFAttributes> attrs;
 				ComPtr<probe_notify> notify;
 				notify.Attach(new probe_notify);
+
 				if(SUCCEEDED(CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
 				   SUCCEEDED(MFCreateAttributes(&attrs, 2)))
 				{
@@ -1977,10 +2337,12 @@ namespace yurba::html::js::media
 					factory->CreateInstance(0, attrs.Get(), &g.probe);
 				}
 			}
+
 			MF_MEDIA_ENGINE_CANPLAY can = MF_MEDIA_ENGINE_CANPLAY_NOT_SUPPORTED;
 			if(g.probe && SUCCEEDED(g.probe->CanPlayType(t, &can)))
 				answer = can == MF_MEDIA_ENGINE_CANPLAY_PROBABLY ? "probably" : can == MF_MEDIA_ENGINE_CANPLAY_MAYBE ? "maybe" : "";
 		}
+
 		if(g.answers.size() < 1000) g.answers[key] = answer;
 		return answer;
 	}

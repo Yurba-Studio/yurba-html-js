@@ -11,9 +11,11 @@ namespace yurba::html::js
 		std::string s = in.argc > 0 ? in.cx.to_string(in[0]) : std::string();
 		int form = in.argc > 1 ? in.cx.to_int32(in[1]) : 0;
 		if(form < 0 || form > 3) form = 0;
+
 		// to_string guarantees valid UTF-8
 		std::u32string cps;
 		cps.reserve(s.size());
+
 		for(size_t i = 0; i < s.size();)
 		{
 			unsigned char c = (unsigned char) s[i];
@@ -24,11 +26,14 @@ namespace yurba::html::js
 			cps += char32_t(cp);
 			i += n;
 		}
+
 		std::u32string out = html::unicode::normalize(cps, (html::unicode::normal_form) form);
+
 		std::string r;
 		r.reserve(out.size());
 		for(char32_t ch : out)
 			html::append_char(r, ch);
+
 		return in.cx.str(r);
 	}
 
@@ -39,12 +44,15 @@ namespace yurba::html::js
 		int format = int_arg(in, 0, -1);
 		bool inflating = in.argc > 1 && in.cx.to_bool(in[1]);
 		if(format < 0 || format > 2) return in.cx.int32(0);
+
 		auto c = std::make_unique<impl::z_codec>();
 		int bits = format == 0 ? 15 + 16 : format == 1 ? 15 : -15;
 		int r =
 			inflating ? inflateInit2(&c->zs, bits) : deflateInit2(&c->zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, bits, 8, Z_DEFAULT_STRATEGY);
 		if(r != Z_OK) return in.cx.int32(0);
+
 		c->inflating = inflating;
+
 		int id = ++m->znext;
 		m->zcodecs[id] = std::move(c);
 		return in.cx.int32(id);
@@ -54,19 +62,26 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		int id = int_arg(in, 0);
+
 		// read the bytes first: getters can free the stream
 		bool threw = false;
 		std::string input = in.argc > 1 && !in[1].is_nullish() ? bytes_of(in.cx, in[1], &threw) : std::string();
 		if(threw) return value::exception();
+
 		bool finish = in.argc > 2 && in.cx.to_bool(in[2]);
+
 		auto it = m->zcodecs.find(id);
 		if(it == m->zcodecs.end()) return in.cx.throw_type_error("The compression stream is closed");
+
 		impl::z_codec& c = *it->second;
 		if(input.size() > 0x7FFFFFFF) return in.cx.throw_range_error("The chunk is too large");
+
 		std::string out;
 		unsigned char buf[32768];
+
 		c.zs.next_in = (Bytef*) input.data();
 		c.zs.avail_in = (uInt) input.size();
+
 		if(c.inflating)
 		{
 			while(c.zs.avail_in > 0 || !c.ended)
@@ -76,11 +91,13 @@ namespace yurba::html::js
 				c.zs.avail_out = sizeof(buf);
 				int r = inflate(&c.zs, Z_NO_FLUSH);
 				out.append((const char*) buf, sizeof(buf) - c.zs.avail_out);
+
 				if(r == Z_STREAM_END)
 				{
 					c.ended = true;
 					continue;
 				}
+
 				if(r == Z_BUF_ERROR) break;
 				if(r != Z_OK) return in.cx.throw_type_error("The compressed data was not valid: %s", c.zs.msg ? c.zs.msg : "corrupt data");
 				if(c.zs.avail_in == 0 && c.zs.avail_out != 0) break;
@@ -95,10 +112,12 @@ namespace yurba::html::js
 				c.zs.avail_out = sizeof(buf);
 				int r = deflate(&c.zs, finish ? Z_FINISH : Z_NO_FLUSH);
 				out.append((const char*) buf, sizeof(buf) - c.zs.avail_out);
+
 				if(r == Z_STREAM_ERROR) return in.cx.throw_type_error("The compression failed");
 				if(finish ? r == Z_STREAM_END : c.zs.avail_in == 0 && c.zs.avail_out != 0) break;
 			}
 		}
+
 		return in.cx.array_buffer(out);
 	}
 
@@ -136,15 +155,18 @@ namespace yurba::html::js
 		if(!intl_icu::display_name(str_arg(in, 0), int_arg(in, 1), str_arg(in, 2), int_arg(in, 3), in.argc > 4 && in.cx.to_bool(in[4]),
 		                           out))
 			return value::null();
+
 		return in.cx.str(out);
 	}
 
 	// [first day, minimal days, ...weekend days], 1 = Monday
 	value engine::impl::n_icu_week(const args& in)
 	{
-		int first = 0, minimal = 0;
+		int first = 0;
+		int minimal = 0;
 		std::vector<int> weekend;
 		if(!intl_icu::week_info(str_arg(in, 0), first, weekend, minimal)) return value::null();
+
 		value arr = in.cx.array();
 		in.cx.set_index(arr, 0, in.cx.int32(first));
 		in.cx.set_index(arr, 1, in.cx.int32(minimal));
@@ -164,6 +186,7 @@ namespace yurba::html::js
 	{
 		std::vector<int32_t> out;
 		if(!intl_icu::breaks(int_arg(in, 0), str_arg(in, 1), utf16_of(str_arg(in, 2)), out)) return value::null();
+
 		value arr = in.cx.array();
 		for(size_t i = 0; i < out.size(); i++)
 			in.cx.set_index(arr, (uint32_t) i, in.cx.int32(out[i]));
@@ -186,6 +209,7 @@ namespace yurba::html::js
 			for(int32_t i = 0; i < len && i < 10000; i++)
 				items.push_back(in.cx.to_string(in.cx.get_index(in[1], (uint32_t) i)));
 		}
+
 		std::string out;
 		if(!intl_icu::format_list(str_arg(in, 0), items, int_arg(in, 2), int_arg(in, 3), out)) return value::null();
 		return in.cx.str(out);
@@ -197,13 +221,11 @@ namespace yurba::html::js
 		return value::boolean(intl_icu::supported(str_arg(in, 0)));
 	}
 
-	// formatter handles are per thread
 	std::u16string engine::impl::u16_arg(const args& in, int index)
 	{
 		return in.argc > index && !in[index].is_nullish() ? in.cx.to_u16(in[index]) : std::u16string();
 	}
 
-	// text, or [text, category, field, begin, end, ...] with fields
 	// The text alone, or for formatToParts [text, then field, begin, end, flags per run]: each UTF-16 unit takes
 	// the innermost field of `category` (-1: none, a literal), and a run ends where that changes, where the
 	// source changes, or where a field starts. flags: 1 the run starts a field, 2/4 inside the start/end span of
@@ -216,16 +238,22 @@ namespace yurba::html::js
 
 		struct span
 		{
-				int32_t f, b, e;
+				int32_t f;
+				int32_t b;
+				int32_t e;
 		};
 
 		std::vector<span> spans;
 		std::vector<int32_t> owner(size_t(n), -1);
 		std::vector<uint8_t> flags(size_t(n) + 1, 0);
+
 		for(size_t i = 0; i + 3 < fields->size(); i += 4)
 		{
-			const int32_t cat = (*fields)[i], f = (*fields)[i + 1];
-			const int32_t b = std::clamp((*fields)[i + 2], 0, n), e = std::clamp((*fields)[i + 3], b, n);
+			const int32_t cat = (*fields)[i];
+			const int32_t f = (*fields)[i + 1];
+			const int32_t b = std::clamp((*fields)[i + 2], 0, n);
+			const int32_t e = std::clamp((*fields)[i + 3], b, n);
+
 			if(cat == category)
 			{
 				flags[size_t(b)] |= 1;
@@ -237,12 +265,15 @@ namespace yurba::html::js
 					flags[size_t(k)] = uint8_t((flags[size_t(k)] & 1) | (f == 0 ? 2 : 4));
 			}
 		}
+
 		// longest first, so the innermost field is written last; ties keep ICU's order
 		std::stable_sort(spans.begin(), spans.end(),
 		                 [](const span& x, const span& y) { return (x.e - x.b) != (y.e - y.b) ? (x.e - x.b) > (y.e - y.b) : x.b < y.b; });
+
 		for(const span& s : spans)
 			for(int32_t k = s.b; k < s.e; k++)
 				owner[size_t(k)] = s.f;
+
 		std::vector<int32_t> runs;
 		for(int32_t i = 0; i < n;)
 		{
@@ -250,12 +281,15 @@ namespace yurba::html::js
 			while(j < n && owner[size_t(j)] == owner[size_t(i)] && (flags[size_t(j)] & 6) == (flags[size_t(i)] & 6) &&
 			      !((flags[size_t(j)] & 1) && owner[size_t(j)] >= 0))
 				j++;
+
 			runs.insert(runs.end(), {owner[size_t(i)], i, j, flags[size_t(i)]});
 			i = j;
 		}
+
 		return c.array_of(runs.size() + 1, [&](size_t k) { return k == 0 ? c.str16(out) : c.int32(runs[k - 1]); });
 	}
 
+	// formatter handles are per thread
 	value engine::impl::n_icu_number_formatter(const args& in)
 	{
 		return in.cx.int32(intl_icu::number_formatter(str_arg(in, 0), u16_arg(in, 1), in.argc > 2 && in.cx.to_bool(in[2])));
@@ -268,6 +302,7 @@ namespace yurba::html::js
 		bool want = in.argc > 3 && in.cx.to_bool(in[3]);
 		if(!intl_icu::format_number(int_arg(in, 0, -1), num_arg(in, 1), str_arg(in, 2), out, want ? &fields : nullptr))
 			return value::null();
+
 		return formatted(in.cx, out, want ? &fields : nullptr, 2);
 	}
 
@@ -279,6 +314,7 @@ namespace yurba::html::js
 		if(!intl_icu::format_number_range(int_arg(in, 0, -1), num_arg(in, 1), str_arg(in, 2), num_arg(in, 3), str_arg(in, 4), out,
 		                                  want ? &fields : nullptr))
 			return value::null();
+
 		return formatted(in.cx, out, want ? &fields : nullptr, 2, 0x1002);
 	}
 
@@ -301,6 +337,7 @@ namespace yurba::html::js
 		intl_icu::parts fields;
 		bool want = in.argc > 2 && in.cx.to_bool(in[2]);
 		if(!intl_icu::format_date(int_arg(in, 0, -1), num_arg(in, 1), out, want ? &fields : nullptr)) return value::null();
+
 		return formatted(in.cx, out, want ? &fields : nullptr, 1);
 	}
 
@@ -313,9 +350,11 @@ namespace yurba::html::js
 	{
 		std::u16string out;
 		intl_icu::parts fields;
-		bool want = in.argc > 3 && in.cx.to_bool(in[3]), same = false;
+		bool want = in.argc > 3 && in.cx.to_bool(in[3]);
+		bool same = false;
 		if(!intl_icu::format_date_range(int_arg(in, 0, -1), num_arg(in, 1), num_arg(in, 2), out, want ? &fields : nullptr, same))
 			return value::null();
+
 		if(same) return value::boolean(false);
 		return formatted(in.cx, out, want ? &fields : nullptr, 1, 0x1005);
 	}
@@ -328,6 +367,7 @@ namespace yurba::html::js
 		if(!intl_icu::format_relative(str_arg(in, 0), int_arg(in, 1), in.argc > 2 && in.cx.to_bool(in[2]), num_arg(in, 3), int_arg(in, 4),
 		                              out, want ? &fields : nullptr))
 			return value::null();
+
 		return formatted(in.cx, out, want ? &fields : nullptr, 2);
 	}
 
@@ -340,11 +380,13 @@ namespace yurba::html::js
 			for(int32_t i = 0; i < len && i < 100000; i++)
 				items.push_back(in.cx.to_u16(in.cx.get_index(in[1], (uint32_t) i)));
 		}
+
 		std::u16string out;
 		intl_icu::parts fields;
 		bool want = in.argc > 4 && in.cx.to_bool(in[4]);
 		if(!intl_icu::format_list_parts(str_arg(in, 0), items, int_arg(in, 2), int_arg(in, 3), out, want ? &fields : nullptr))
 			return value::null();
+
 		return formatted(in.cx, out, want ? &fields : nullptr, 3, -1, 1);
 	}
 
@@ -357,10 +399,15 @@ namespace yurba::html::js
 	value engine::impl::n_icu_compare(const args& in)
 	{
 		// called per pair when sorting, so short strings use stack buffers
-		char16_t a[128], b[128];
-		size_t an = in.argc > 1 ? in.cx.write_u16(in[1], a, 128) : 0, bn = in.argc > 2 ? in.cx.write_u16(in[2], b, 128) : 0;
+		char16_t a[128];
+		char16_t b[128];
+		size_t an = in.argc > 1 ? in.cx.write_u16(in[1], a, 128) : 0;
+		size_t bn = in.argc > 2 ? in.cx.write_u16(in[2], b, 128) : 0;
+
 		if(an <= 128 && bn <= 128) return in.cx.int32(intl_icu::compare(int_arg(in, 0, -1), a, an, b, bn));
-		std::u16string x = u16_arg(in, 1), y = u16_arg(in, 2);
+
+		std::u16string x = u16_arg(in, 1);
+		std::u16string y = u16_arg(in, 2);
 		return in.cx.int32(intl_icu::compare(int_arg(in, 0, -1), x.data(), x.size(), y.data(), y.size()));
 	}
 
@@ -382,6 +429,7 @@ namespace yurba::html::js
 	{
 		value arr = in.cx.array();
 		auto map = device_input::keyboard_layout();
+
 		for(size_t i = 0; i < map.size(); i++)
 		{
 			value pair = in.cx.array();
@@ -389,6 +437,7 @@ namespace yurba::html::js
 			in.cx.set_index(pair, 1, in.cx.str(map[i].second));
 			in.cx.set_index(arr, (uint32_t) i, pair);
 		}
+
 		return arr;
 	}
 
@@ -404,11 +453,14 @@ namespace yurba::html::js
 				in.cx.set_index(arr, (uint32_t) slot, value::null());
 				continue;
 			}
+
 			const double v[8] = {double(s.packet),   double(s.buttons),  double(s.left_trigger), double(s.right_trigger),
 			                     double(s.thumb_lx), double(s.thumb_ly), double(s.thumb_rx),     double(s.thumb_ry)};
+
 			value pad = in.cx.array();
 			for(uint32_t i = 0; i < 8; i++)
 				in.cx.set_index(pad, i, in.cx.num(v[i]));
+
 			in.cx.set_index(arr, (uint32_t) slot, pad);
 		}
 		return arr;
@@ -425,12 +477,15 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		value arr = in.cx.array();
 		if(!m->doc) return arr;
+
 		const auto& faces = m->doc->font_faces();
+
 		for(size_t i = 0; i < faces.size(); i++)
 		{
 			const auto& f = faces[i];
 			value face = in.cx.array();
 			value src = in.cx.array();
+
 			for(size_t k = 0; k < f.src.size(); k++)
 			{
 				value s = in.cx.array();
@@ -439,12 +494,14 @@ namespace yurba::html::js
 				in.cx.set_index(s, 2, value::boolean(f.src[k].local));
 				in.cx.set_index(src, (uint32_t) k, s);
 			}
+
 			value ranges = in.cx.array();
 			for(size_t k = 0; k < f.unicode_range.size(); k++)
 			{
 				in.cx.set_index(ranges, uint32_t(2 * k), in.cx.num(f.unicode_range[k].first));
 				in.cx.set_index(ranges, uint32_t(2 * k + 1), in.cx.num(f.unicode_range[k].second));
 			}
+
 			in.cx.set_index(face, 0, in.cx.str(f.family));
 			in.cx.set_index(face, 1, src);
 			in.cx.set_index(face, 2, in.cx.int32(f.weight_min));
@@ -455,6 +512,7 @@ namespace yurba::html::js
 			in.cx.set_index(face, 7, in.cx.int32(f.sheet));
 			in.cx.set_index(arr, (uint32_t) i, face);
 		}
+
 		return arr;
 	}
 
@@ -489,17 +547,21 @@ namespace yurba::html::js
 	value engine::impl::n_utf8_decode(const args& in)
 	{
 		if(in.argc < 1 || in[0].is_undefined()) return in.cx.str("");
+
 		std::string bytes = bytes_of(in.cx, in[0]);
 		bool fatal = in.argc > 1 && in.cx.to_bool(in[1]);
 		bool keep = in.argc > 2 && in.cx.to_bool(in[2]);
+
 		size_t offset = 0;
 		if(!keep && bytes.size() >= 3 && (unsigned char) bytes[0] == 0xEF && (unsigned char) bytes[1] == 0xBB &&
 		   (unsigned char) bytes[2] == 0xBF)
 		{
 			offset = 3;
 		}
+
 		if(fatal && !simdutf::validate_utf8(bytes.data() + offset, bytes.size() - offset))
 			return in.cx.throw_type_error("The encoded data was not valid for encoding utf-8");
+
 		return in.cx.str(bytes.data() + offset, bytes.size() - offset);
 	}
 
@@ -507,9 +569,11 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(in.argc < 1) return value();
+
 		std::string json = in.cx.to_string(in[0]);
 		value obj = in.cx.json_parse(json, "importmap");
 		if(obj.is_exception()) return obj;
+
 		std::vector<std::string> keys;
 		if(obj.is_object() && in.cx.own_keys(obj, keys))
 		{
@@ -519,6 +583,7 @@ namespace yurba::html::js
 				if(v.is_string()) m->import_map[key] = resolve_url(m->url, in.cx.to_string(v));
 			}
 		}
+
 		return value();
 	}
 
@@ -526,6 +591,7 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(m->sandboxed(sb_scripts)) return value();
+
 		// a fetched script's bytes, read as UTF-8 like lh.utf8Decode: a JS string in between cost YouTube's 10 MB
 		// script 26 ms (decoded, then encoded back)
 		std::string code;
@@ -538,14 +604,18 @@ namespace yurba::html::js
 		{
 			code = in.cx.to_string(in[0]);
 		}
+
 		std::string filename = in.argc > 1 ? in.cx.to_string(in[1]) : "<script>";
 		bool module = in.argc > 2 && in.cx.to_bool(in[2]);
-		double line = 0, column = 0;
+
+		double line = 0;
+		double column = 0;
 		if(in.argc > 4)
 		{
 			in.cx.to_number(line, in[3]);
 			in.cx.to_number(column, in[4]);
 		}
+
 		m->eval_script(code, filename, module, int_of<int>(line), int_of<int>(column));
 		return value();
 	}
@@ -556,8 +626,12 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->rt || in.argc < 4) return value::null();
-		std::string code = in.cx.to_string(in[0]), name = in.cx.to_string(in[1]);
-		std::string list = in.cx.to_string(in[2]), url = in.cx.to_string(in[3]);
+
+		std::string code = in.cx.to_string(in[0]);
+		std::string name = in.cx.to_string(in[1]);
+		std::string list = in.cx.to_string(in[2]);
+		std::string url = in.cx.to_string(in[3]);
+
 		std::vector<std::string> params;
 		for(size_t start = 0; start <= list.size() && !list.empty();)
 		{
@@ -566,9 +640,11 @@ namespace yurba::html::js
 			params.push_back(list.substr(start, comma - start));
 			start = comma + 1;
 		}
+
 		std::vector<value> scopes;
 		for(int i = 4; i < in.argc; i++)
 			if(in[i].is_object()) scopes.push_back(in[i]);
+
 		return m->rt->compile_function(in.cx, code, name, params, scopes, url);
 	}
 
@@ -577,7 +653,9 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		std::string text = in.argc > 1 ? in.cx.to_string(in[1]) : "";
+
 		if(!m->rt) return value::null();
+
 		return m->rt->make_code_like(in.cx, in.argc > 0 ? in[0] : value(), text);
 	}
 
@@ -587,6 +665,7 @@ namespace yurba::html::js
 		NODE_ARG(el, 0);
 		auto* script = dynamic_cast<el_script*>(el.get());
 		if(!script || script->source_line() < 0) return value::null();
+
 		value a = in.cx.array();
 		in.cx.set_index(a, 0, in.cx.int32(script->source_line()));
 		in.cx.set_index(a, 1, in.cx.int32(script->source_column()));
@@ -604,13 +683,16 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(in.argc < 1 || !in.cx.is_function(in[0])) return in.cx.int32(0);
-		double delay = 0;
-		if(in.argc > 1) in.cx.to_number(delay, in[1]);
-		if(!(delay >= 0)) delay = 0;
+
+		// a long in Web IDL: Infinity is 0, 2 ** 31 is negative
+		double delay = in.argc > 1 ? std::max(0, in.cx.to_int32(in[1])) : 0;
 		bool repeat = in.argc > 2 && in.cx.to_bool(in[2]);
+		if(repeat && !own) delay = std::max(delay, 4.0); // setInterval
+
 		// HTML timer nesting clamp: 4 ms after 5 levels
 		int nesting = std::min(m->timer_nesting + 1, 100);
 		if(nesting > 5 && delay < 4) delay = 4;
+
 		timer_entry t;
 		t.nesting = nesting;
 		t.id = own ? m->next_task_id-- : m->next_timer_id++;
@@ -620,6 +702,7 @@ namespace yurba::html::js
 		t.fn.reset(in.cx, in[0]);
 		for(int i = 3; i < in.argc; i++)
 			t.args.emplace_back(in.cx, in[i]);
+
 		m->timers.push_back(std::move(t));
 		return in.cx.int32(m->timers.back().id);
 	}
@@ -628,14 +711,17 @@ namespace yurba::html::js
 	{
 		NODE_ARG(el, 0);
 		impl* m = self(in.cx);
-		impl* c = m->frame_of(el);
+		impl* c = m->tree_frame_of(el);
+
 		// a parsed iframe already has its empty document for scripts (a srcdoc one too, if the host loads no frames)
 		if(!c && connected(el) && !el->get_attr("src") && (!el->get_attr("srcdoc") || !m->h->loads_frames()))
 		{
 			m->connect_frames(el);
 			c = m->frame_of(el);
 		}
+
 		if(!c || !m->same_origin(c) || !connected(el)) return value::null();
+
 		return c->cx().global_object();
 	}
 
@@ -644,6 +730,7 @@ namespace yurba::html::js
 		auto* c = static_cast<impl*>(in.cx.caller_opaque());
 		impl* m = self(in.cx);
 		if(!c || !c->alive() || c->root_frame != m->root_frame) return value::null();
+
 		return c->cx().global_object();
 	}
 
@@ -664,11 +751,73 @@ namespace yurba::html::js
 		return arr;
 	}
 
+	auto engine::impl::ancestor(int level) -> impl*
+	{
+		impl* p = this;
+		for(; p && level > 0; level--)
+			p = p->parent_frame;
+		return p && p->alive() ? p : nullptr;
+	}
+
+	// frameParent(level = 1): the window that many levels up, null if it is of another origin
 	value engine::impl::n_frame_parent(const args& in)
 	{
 		impl* m = self(in.cx);
-		if(!m->parent_frame || !m->parent_frame->alive() || !m->same_origin(m->parent_frame)) return value::null();
-		return m->parent_frame->cx().global_object();
+		impl* p = m->ancestor(in.argc > 0 ? std::max(1, in.cx.to_int32(in[0])) : 1);
+		if(!p || p == m || !m->same_origin(p)) return value::null();
+
+		return p->cx().global_object();
+	}
+
+	// frameNamed(name): the iframe of that name this window may navigate: this window's own first, then the tab's others
+	value engine::impl::n_frame_named(const args& in)
+	{
+		impl* m = self(in.cx);
+		const std::string name = in.argc > 0 ? in.cx.to_string(in[0]) : std::string();
+		if(name.empty()) return value::null();
+
+		auto find = [&](auto& find, impl* in_tree) -> impl*
+		{
+			for(auto* c : in_tree->child_frames)
+			{
+				auto el = c->alive() ? c->frame_element.lock() : nullptr;
+				const char* n = el ? el->get_attr("name") : nullptr;
+				if(n && name == n) return c;
+				if(impl* inner = find(find, c)) return inner;
+			}
+			return nullptr;
+		};
+
+		impl* f = find(find, m);
+		if(!f && m->root_frame) f = find(find, m->root_frame);
+		if(!f) return value::null();
+
+		// as in the HTML spec: a frame of this origin, or one below a window of it
+		bool familiar = false;
+		for(impl* p = f; p && !familiar; p = p->parent_frame)
+			familiar = p == m || m->same_origin(p);
+
+		// a sandboxed frame reaches only those below it
+		if(familiar && (m->sandbox & sb_on))
+		{
+			familiar = false;
+			for(impl* p = f->parent_frame; p && !familiar; p = p->parent_frame)
+				familiar = p == m;
+		}
+
+		return familiar ? m->wrap(f->frame_element.lock()) : value::null();
+	}
+
+	// frameOwner(iframe): the iframe its document is in; null for this window's own document
+	value engine::impl::n_frame_owner(const args& in)
+	{
+		NODE_ARG(el, 0);
+		impl* m = self(in.cx);
+		impl* f = m->tree_frame_of(el);
+		if(!f || !f->parent_frame || f->parent_frame == m) return value::null();
+
+		auto owner = f->parent_frame->frame_element.lock();
+		return owner ? m->wrap(owner) : value::null();
 	}
 
 	// dom.js functions print as native code
@@ -686,6 +835,7 @@ namespace yurba::html::js
 		{
 			double heap[3] = {};
 			in.cx.heap_sizes(heap);
+
 			// what an empty page reads in Chrome 158 (666902) less what it does here without this (~3.75 MB: the
 			// main context's document wrappers and compiled dom.js); YURBA_HTML_JS_MEM_ADJUST=<bytes> to calibrate again
 			static const double adjust = []
@@ -693,15 +843,19 @@ namespace yurba::html::js
 				const char* v = getenv("YURBA_HTML_JS_MEM_ADJUST");
 				return v ? atof(v) : -3082000.0;
 			}();
+
 			r->mem_used = std::max(heap[0] - (m->rt ? m->rt->snapshot_heap() : 0.0) + adjust, 500000.0);
 			r->mem_total = r->mem_used + std::max(0.0, heap[1] - heap[0]);
 			r->mem_time = now;
 		}
+
 		double gb = m->h->memory_gb();
 		double device = 0.25;
 		while(device * 2 <= gb + 0.5 && device < 32)
 			device *= 2;
+
 		double limit = gb >= 15 ? 4395630592.0 : gb >= 7 ? 4294705152.0 : 2172649472.0;
+
 		value arr = in.cx.array();
 		double v[4] = {std::floor(r->mem_used), std::floor(r->mem_total), limit, device};
 		for(uint32_t i = 0; i < 4; i++)
@@ -740,6 +894,7 @@ namespace yurba::html::js
 		std::u16string s = in.argc > 0 ? in.cx.to_u16(in[0]) : std::u16string();
 		std::string bytes(s.size(), '\0');
 		if(simdutf::convert_utf16_to_latin1(s.data(), s.size(), bytes.data()) != s.size()) return value::null();
+
 		std::string out(simdutf::base64_length_from_binary(bytes.size()), '\0');
 		simdutf::binary_to_base64(bytes.data(), bytes.size(), out.data());
 		return in.cx.str(out.data(), out.size());
@@ -752,6 +907,7 @@ namespace yurba::html::js
 		size_t len = bytes.size();
 		if(simdutf::base64_to_binary_safe(s.data(), s.size(), bytes.data(), len).error != simdutf::error_code::SUCCESS)
 			return value::null();
+
 		std::u16string out(len, u'\0');
 		simdutf::convert_latin1_to_utf16(bytes.data(), len, out.data());
 		return in.cx.str16(out);
@@ -778,13 +934,16 @@ namespace yurba::html::js
 	value engine::impl::n_url_parse(const args& in)
 	{
 		std::string input = str_arg(in, 0);
+
 		if(in.argc < 2 || in[1].is_undefined())
 		{
 			auto u = ada::parse(input);
 			return u ? url_parts(in.cx, *u) : value::null();
 		}
+
 		auto base = ada::parse(in.cx.to_string(in[1]));
 		if(!base) return value::null();
+
 		auto u = ada::parse(input, &*base);
 		return u ? url_parts(in.cx, *u) : value::null();
 	}
@@ -794,7 +953,9 @@ namespace yurba::html::js
 	{
 		auto u = ada::parse(str_arg(in, 0));
 		if(!u) return value::null();
+
 		std::string v = str_arg(in, 2);
+
 		switch(int_arg(in, 1))
 		{
 		case 0:
@@ -828,6 +989,7 @@ namespace yurba::html::js
 			u->set_hash(v);
 			break;
 		}
+
 		return url_parts(in.cx, *u);
 	}
 
@@ -838,10 +1000,14 @@ namespace yurba::html::js
 	value engine::impl::n_define_getter(const args& in)
 	{
 		if(in.argc < 3) return value::boolean(false);
-		v8::Local<v8::Value> obj = in[0].local(), name = in[1].local(), getter = in[2].local();
+
+		v8::Local<v8::Value> obj = in[0].local();
+		v8::Local<v8::Value> name = in[1].local();
+		v8::Local<v8::Value> getter = in[2].local();
 		if(obj.IsEmpty() || name.IsEmpty() || getter.IsEmpty() || !obj->IsObject() || obj->IsProxy() || !name->IsName() ||
 		   !getter->IsFunction())
 			return value::boolean(false);
+
 		obj.As<v8::Object>()->SetAccessorProperty(name.As<v8::Name>(), getter.As<v8::Function>(), v8::Local<v8::Function>(),
 		                                          v8::DontDelete);
 		return value::boolean(true);
@@ -856,10 +1022,12 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		node_data* nd = in.argc > 0 ? m->node_of(in[0]) : nullptr;
 		if(!nd || !nd->el) return value::null();
+
 		v8::Isolate* iso = in.cx.isolate();
 		v8::LocalVector<v8::Value> items(iso);
 		items.push_back(in[0].local());
 		element* e = nd->el.get();
+
 		for(;;)
 		{
 			element* p = shown_parent(e);
@@ -873,15 +1041,19 @@ namespace yurba::html::js
 				if(w.is_exception() || w.local().IsEmpty()) return value::null();
 				items.push_back(w.local());
 			}
+
 			e = p;
 		}
+
 		if(e->is_root() && !(m->doc && e == m->doc->root().get())) return value::null(); // another document's
+
 		if(m->doc && e == m->doc->root().get())
 		{
 			value d = m->document_obj.get(in.cx);
 			if(!d.is_object()) return value::null();
 			items.push_back(d.local());
 		}
+
 		return value(v8::Array::New(iso, items.data(), items.size()));
 	}
 
@@ -900,6 +1072,7 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->parent_frame || !m->parent_frame->alive()) return in.cx.str("");
+
 		auto el = m->frame_element.lock();
 		const char* name = el ? el->get_attr("name") : nullptr;
 		return in.cx.str(name ? name : "");
@@ -917,29 +1090,33 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->parent_frame || !m->parent_frame->alive() || !m->same_origin(m->parent_frame)) return value::null();
+
 		auto el = m->frame_element.lock();
 		return el ? m->parent_frame->wrap(el) : value::null();
 	}
 
-	// framePost(iframe or null for the parent, serialized, targetOrigin, ports)
+	// framePost(iframe or the level of a window above, serialized, targetOrigin, ports)
 	value engine::impl::n_frame_post(const args& in)
 	{
 		impl* m = self(in.cx);
 		impl* dst = nullptr;
-		if(in.argc > 0 && !in[0].is_null() && !in[0].is_undefined())
+		if(in.argc > 0 && in[0].is_number())
 		{
-			NODE_ARG(el, 0);
-			dst = m->frame_of(el);
+			dst = m->ancestor(in.cx.to_int32(in[0]));
 		}
 		else
 		{
-			dst = m->parent_frame;
+			NODE_ARG(el, 0);
+			dst = m->tree_frame_of(el);
 		}
+
 		if(!dst || !dst->alive()) return value();
+
 		std::string bytes = in.argc > 1 ? bytes_of(in.cx, in[1]) : std::string();
 		std::string target = in.argc > 2 ? in.cx.to_string(in[2]) : "*";
 		if(target == "/") target = m->page_origin();
 		if(target != "*" && target != dst->page_origin()) return value(); // not delivered, as in browsers
+
 		context dc = dst->cx();
 		value data;
 		if(!bytes.empty())
@@ -952,13 +1129,25 @@ namespace yurba::html::js
 				data = value();
 			}
 		}
+
 		value source = value::null();
-		if(dst == m->parent_frame)
-		{
-			if(auto fe = m->frame_element.lock()) source = dst->wrap(fe);
-		}
+
+		// window.top of a frame may be the proxy its parent made, so the sender is who called
+		impl* from = static_cast<impl*>(in.cx.caller_opaque());
+		if(!from || !from->alive() || !m->same_origin(from) || from->root_frame != m->root_frame) from = m;
+
+		int above = 0;
+		for(impl* p = dst; p && p != from; p = p->parent_frame)
+			above++;
+
+		if(dst->ancestor(above) == from && above)
+			source = dc.int32(above);
+		else if(auto fe = from->frame_element.lock())
+			source = dst->wrap(fe);
+
 		// same-origin frames get the port objects; cross-origin ones get bridges
-		value ports = value::null(), ids = value();
+		value ports = value::null();
+		value ids = value();
 		if(in.argc > 3 && in[3].is_array())
 		{
 			if(m->same_origin(dst))
@@ -970,6 +1159,7 @@ namespace yurba::html::js
 				m->bridge_ports(dst, in.cx, in[3], ports, ids);
 			}
 		}
+
 		m->post_hook_task(dst, {dc.str("framemessage"), data, dc.str(m->page_origin()), source, ports});
 		return ids;
 	}
@@ -979,17 +1169,23 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		impl* root = m->root_frame ? m->root_frame : m;
+
 		int32_t id = 0;
 		if(in.argc < 2 || !in.cx.to_int32(id, in[0])) return value();
+
 		auto it = root->port_bridges.find((uint32_t) id);
 		if(it == root->port_bridges.end()) return value();
+
 		impl* dst = it->second.first == m ? it->second.second : it->second.second == m ? it->second.first : nullptr;
+
 		if(!dst || !m->frame_running(dst))
 		{
 			if(!dst || !dst->alive()) root->port_bridges.erase(it);
 			return value();
 		}
+
 		std::string bytes = bytes_of(in.cx, in[1]);
+
 		context dc = dst->cx();
 		value data;
 		if(!bytes.empty())
@@ -1002,8 +1198,11 @@ namespace yurba::html::js
 				data = value();
 			}
 		}
-		value ports = value::null(), ids = value();
+
+		value ports = value::null();
+		value ids = value();
 		if(in.argc > 2 && in[2].is_array() && in.cx.length(in[2]) > 0) m->bridge_ports(dst, in.cx, in[2], ports, ids);
+
 		m->post_hook_task(dst, {dc.str("portmessage"), dc.num(id), data, ports});
 		return ids;
 	}
@@ -1013,12 +1212,14 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(in.argc < 1 || !in.cx.is_function(in[0])) return value();
+
 		timer_entry t;
 		t.id = m->next_task_id--;
 		t.due = m->now();
 		t.interval = 0;
 		t.repeat = false;
 		t.fn.reset(in.cx, in[0]);
+
 		m->timers.push_back(std::move(t));
 		// this frame's loop may be asleep while another frame's script posts
 		m->h->schedule(0);
@@ -1030,6 +1231,7 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		int32_t id = 0;
 		if(in.argc > 0) in.cx.to_int32(id, in[0]);
+
 		for(auto it = m->timers.begin(); it != m->timers.end(); ++it)
 		{
 			if(it->id == id)
@@ -1039,6 +1241,7 @@ namespace yurba::html::js
 				break;
 			}
 		}
+
 		return value();
 	}
 
@@ -1050,12 +1253,14 @@ namespace yurba::html::js
 			m->observing = false;
 			return value();
 		}
+
 		m->observing = true;
 		if(!m->observers_dirty)
 		{
 			m->observers_dirty = true;
 			if(m->h) m->h->animation_frames_requested();
 		}
+
 		return value();
 	}
 
@@ -1063,6 +1268,7 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(in.argc < 1 || !in.cx.is_function(in[0])) return in.cx.int32(0);
+
 		int id = in.argc > 1 && in.cx.to_bool(in[1]) ? m->next_own_raf_id-- : m->next_raf_id++;
 		m->rafs.emplace_back(id, global(in.cx, in[0]));
 		return in.cx.int32(id);
@@ -1083,8 +1289,10 @@ namespace yurba::html::js
 	// [PCI vendor id, device id] of the GPU WebGL uses, for WebGPU's adapter info; null without one
 	value engine::impl::n_gpu_adapter(const args& in)
 	{
-		unsigned vendor = 0, device = 0;
+		unsigned vendor = 0;
+		unsigned device = 0;
 		if(!webgl::adapter_ids(vendor, device)) return in.cx.null();
+
 		value arr = in.cx.array();
 		in.cx.set_index(arr, 0, in.cx.num(vendor));
 		in.cx.set_index(arr, 1, in.cx.num(device));
@@ -1096,14 +1304,27 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		int32_t id = 0;
 		if(in.argc > 0) in.cx.to_int32(id, in[0]);
+
 		for(auto it = m->rafs.begin(); it != m->rafs.end(); ++it)
 		{
 			if(it->first == id)
 			{
 				m->rafs.erase(it);
+				return value();
+			}
+		}
+
+		if(!m->running_rafs) return value();
+
+		for(auto& f : *m->running_rafs)
+		{
+			if(f.first == id)
+			{
+				f.second.reset();
 				break;
 			}
 		}
+
 		return value();
 	}
 

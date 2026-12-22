@@ -40,21 +40,27 @@ namespace yurba::html::js
 			url_parts p;
 			size_t colon = url.find(':');
 			if(colon == std::string::npos) return p;
+
 			p.scheme = lower(url.substr(0, colon));
 			if(url.compare(colon + 1, 2, "//") != 0) return p;
+
 			size_t start = colon + 3;
 			size_t end = url.find_first_of("/?#", start);
 			std::string auth = url.substr(start, end == std::string::npos ? std::string::npos : end - start);
+
 			size_t at = auth.rfind('@');
 			if(at != std::string::npos) auth.erase(0, at + 1);
+
 			size_t port = auth.rfind(':');
 			if(port != std::string::npos && auth.find(']', port) == std::string::npos)
 			{
 				p.port = auth.substr(port + 1);
 				auth.erase(port);
 			}
+
 			if(p.port == default_port(p.scheme)) p.port.clear();
 			p.host = lower(auth);
+
 			if(end != std::string::npos && url[end] == '/')
 			{
 				size_t path_end = url.find_first_of("?#", end);
@@ -64,6 +70,7 @@ namespace yurba::html::js
 			{
 				p.path = "/";
 			}
+
 			return p;
 		}
 
@@ -87,9 +94,14 @@ namespace yurba::html::js
 		struct source_list
 		{
 				std::string text; // e.g. "img-src 'self' data:", for messages
-				bool none = false, self = false, star = false;
-				bool unsafe_inline = false, unsafe_eval = false, unsafe_hashes = false;
-				bool strict_dynamic = false, wasm_unsafe_eval = false;
+				bool none = false;
+				bool self = false;
+				bool star = false;
+				bool unsafe_inline = false;
+				bool unsafe_eval = false;
+				bool unsafe_hashes = false;
+				bool strict_dynamic = false;
+				bool wasm_unsafe_eval = false;
 				std::vector<std::string> nonces;
 				std::vector<std::pair<std::string, std::string>> hashes; // md name ("SHA256"), base64 value
 				std::vector<std::string> schemes;
@@ -113,10 +125,12 @@ namespace yurba::html::js
 		{
 			source_list list;
 			list.text = name;
+
 			for(const auto& token : tokens)
 			{
 				list.text += " " + token;
 				std::string t = lower(token);
+
 				if(t == "'none'")
 					list.none = true;
 				else if(t == "'self'")
@@ -139,6 +153,7 @@ namespace yurba::html::js
 				        (t.starts_with("'sha256-") || t.starts_with("'sha384-") || t.starts_with("'sha512-")))
 				{
 					std::string value = token.substr(8, token.size() - 9);
+
 					// base64url is accepted too
 					for(auto& c : value)
 					{
@@ -147,8 +162,10 @@ namespace yurba::html::js
 						else if(c == '_')
 							c = '/';
 					}
+
 					while(value.size() % 4)
 						value += '=';
+
 					list.hashes.emplace_back("SHA" + t.substr(4, 3), value);
 				}
 				else if(t[0] == '\'')
@@ -162,29 +179,35 @@ namespace yurba::html::js
 				{
 					host_source h;
 					std::string rest = t;
+
 					size_t sep = rest.find("://");
 					if(sep != std::string::npos)
 					{
 						h.scheme = rest.substr(0, sep);
 						rest.erase(0, sep + 3);
 					}
+
 					size_t slash = rest.find('/');
 					if(slash != std::string::npos)
 					{
 						h.path = token.substr(token.size() - (rest.size() - slash));
 						rest.erase(slash);
 					}
+
 					size_t colon = rest.rfind(':');
 					if(colon != std::string::npos && rest.find(']', colon) == std::string::npos)
 					{
 						h.port = rest.substr(colon + 1);
 						rest.erase(colon);
 					}
+
 					h.host = rest;
 					if(h.host.empty()) continue;
+
 					list.hosts.push_back(std::move(h));
 				}
 			}
+
 			return list;
 		}
 
@@ -206,16 +229,19 @@ namespace yurba::html::js
 		{
 			std::vector<policy> ret;
 			size_t start = 0;
+
 			while(start <= value.size())
 			{
 				size_t comma = value.find(',', start);
 				std::string text = value.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+
 				policy p;
 				size_t d = 0;
 				while(d <= text.size())
 				{
 					size_t semi = text.find(';', d);
 					std::string dir = text.substr(d, semi == std::string::npos ? std::string::npos : semi - d);
+
 					std::vector<std::string> tokens;
 					size_t i = 0;
 					while(i < dir.size())
@@ -225,8 +251,10 @@ namespace yurba::html::js
 						size_t b = i;
 						while(i < dir.size() && !isspace((unsigned char) dir[i]))
 							i++;
+
 						if(i > b) tokens.push_back(dir.substr(b, i - b));
 					}
+
 					if(!tokens.empty())
 					{
 						std::string name = lower(tokens[0]);
@@ -239,13 +267,16 @@ namespace yurba::html::js
 						else if(!p.directives.contains(name))
 							p.directives[name] = parse_source_list(name, tokens);
 					}
+
 					if(semi == std::string::npos) break;
 					d = semi + 1;
 				}
+
 				if(!p.directives.empty() || p.upgrade_insecure) ret.push_back(std::move(p));
 				if(comma == std::string::npos) break;
 				start = comma + 1;
 			}
+
 			return ret;
 		}
 
@@ -265,16 +296,19 @@ namespace yurba::html::js
 				{"base-uri", {"base-uri"}},
 				{"form-action", {"form-action"}},
 			};
+
 			auto it = chains.find(directive);
 			if(it == chains.end())
 			{
 				if(const source_list* l = p.find(directive.c_str())) return l;
 				return p.find("default-src");
 			}
+
 			for(const char* name : it->second)
 			{
 				if(const source_list* l = p.find(name)) return l;
 			}
+
 			return nullptr;
 		}
 
@@ -304,9 +338,11 @@ namespace yurba::html::js
 				std::string upgrade(const std::string& url) const
 				{
 					if(!upgrade_insecure()) return url;
+
 					std::string scheme = lower(url.substr(0, 5));
 					if(scheme == "http:") return "https:" + url.substr(5);
 					if(scheme.starts_with("ws:")) return "wss:" + url.substr(3);
+
 					return url;
 				}
 
@@ -333,6 +369,7 @@ namespace yurba::html::js
 						const source_list* list = effective(p, "script-src-elem");
 						if(!list) continue;
 						if(!nonce.empty() && has_nonce(*list, nonce)) continue;
+
 						if(url.empty())
 						{
 							// a script made by a trusted script is trusted with its text too, as Chrome does (bing.com
@@ -347,6 +384,7 @@ namespace yurba::html::js
 							}
 							return false;
 						}
+
 						if(list->strict_dynamic)
 						{
 							if(!parser_inserted) continue;
@@ -355,9 +393,11 @@ namespace yurba::html::js
 						{
 							continue;
 						}
+
 						if(message) *message = refused("Refused to load the script '" + url + "'", "script-src-elem", *list);
 						return false;
 					}
+
 					return true;
 				}
 
@@ -366,12 +406,14 @@ namespace yurba::html::js
 				{
 					bool attr = strcmp(directive, "style-src-elem") != 0 || !strcmp(what, "run the JavaScript URL");
 					bool script = !strncmp(directive, "script", 6);
+
 					for(const auto& p : m_policies)
 					{
 						const source_list* list = effective(p, directive);
 						if(!list) continue;
 						if(!attr && !nonce.empty() && has_nonce(*list, nonce)) continue;
 						if(inline_allowed(*list, text, attr, script)) continue;
+
 						if(message)
 						{
 							*message = refused(std::string("Refused to ") + what, directive, *list) +
@@ -379,6 +421,7 @@ namespace yurba::html::js
 							           (attr ? " with 'unsafe-hashes'" : ", or a nonce ('nonce-...')") +
 							           " is required to enable inline execution.";
 						}
+
 						return false;
 					}
 					return true;
@@ -390,14 +433,17 @@ namespace yurba::html::js
 					{
 						const source_list* list = effective(p, "script-src");
 						if(!list || list->unsafe_eval) continue;
+
 						if(message)
 						{
 							*message = "Refused to evaluate a string as JavaScript because 'unsafe-eval' is not an allowed source of "
 							           "script in the following Content Security Policy directive: \"" +
 							           list->text + "\".";
 						}
+
 						return false;
 					}
+
 					return true;
 				}
 
@@ -407,14 +453,17 @@ namespace yurba::html::js
 					{
 						const source_list* list = effective(p, "script-src");
 						if(!list || list->unsafe_eval || list->wasm_unsafe_eval) continue;
+
 						if(message)
 						{
 							*message = "Refused to compile or instantiate WebAssembly module because neither 'wasm-eval' nor 'unsafe-eval' "
 							           "is an allowed source of script in the following Content Security Policy directive: \"" +
 							           list->text + "\".";
 						}
+
 						return false;
 					}
+
 					return true;
 				}
 
@@ -427,11 +476,13 @@ namespace yurba::html::js
 					std::string used = list.text.substr(0, list.text.find(' '));
 					std::string ret =
 						start + " because it violates the following Content Security Policy directive: \"" + list.text + "\".";
+
 					if(used != directive)
 					{
 						ret +=
 							std::string(" Note that '") + directive + "' was not explicitly set, so '" + used + "' is used as a fallback.";
 					}
+
 					return ret;
 				}
 
@@ -441,6 +492,7 @@ namespace yurba::html::js
 					{
 						if(n == nonce) return true;
 					}
+
 					return false;
 				}
 
@@ -449,6 +501,7 @@ namespace yurba::html::js
 				{
 					if(list.unsafe_inline && !list.has_nonces_or_hashes() && !(script && list.strict_dynamic)) return true;
 					if(list.hashes.empty() || (attr && !list.unsafe_hashes)) return false;
+
 					std::map<std::string, std::string> digests;
 					for(const auto& h : list.hashes)
 					{
@@ -456,6 +509,7 @@ namespace yurba::html::js
 						if(it == digests.end()) it = digests.emplace(h.first, digest_base64(h.first, text)).first;
 						if(it->second == h.second) return true;
 					}
+
 					return false;
 				}
 
@@ -463,24 +517,29 @@ namespace yurba::html::js
 				{
 					url_parts u = parse_url(url);
 					if(list.none && !list.self && !list.star && list.schemes.empty() && list.hosts.empty()) return false;
+
 					if(list.star)
 					{
 						// * doesn't cover data:, blob: or filesystem:
 						if(u.scheme == "http" || u.scheme == "https" || u.scheme == "ws" || u.scheme == "wss" || u.scheme == m_self.scheme)
 							return true;
 					}
+
 					for(const auto& s : list.schemes)
 					{
 						if(scheme_matches(s, u.scheme)) return true;
 					}
+
 					if(u.host.empty()) return false;
 					if(list.self && !m_self.host.empty() && u.host == m_self.host)
 					{
 						if(u.scheme == m_self.scheme && u.port == m_self.port) return true;
+
 						bool upgrade = (m_self.scheme == "http" && (u.scheme == "https" || u.scheme == "ws" || u.scheme == "wss")) ||
 						               (m_self.scheme == "https" && u.scheme == "wss");
 						if(upgrade && (u.port.empty() || u.port == m_self.port)) return true;
 					}
+
 					for(const auto& h : list.hosts)
 					{
 						if(!h.scheme.empty())
@@ -492,6 +551,7 @@ namespace yurba::html::js
 						{
 							continue;
 						}
+
 						if(h.host != "*")
 						{
 							if(h.host.starts_with("*."))
@@ -505,12 +565,14 @@ namespace yurba::html::js
 								continue;
 							}
 						}
+
 						if(h.port != "*")
 						{
 							// a default port counts as empty, so http: also covers https: on its default port
 							std::string port = h.port == default_port(h.scheme.empty() ? u.scheme : h.scheme) ? "" : h.port;
 							if(port != u.port) continue;
 						}
+
 						if(!redirected && !h.path.empty() && h.path != "/")
 						{
 							if(h.path.back() == '/')
@@ -522,8 +584,10 @@ namespace yurba::html::js
 								continue;
 							}
 						}
+
 						return true;
 					}
+
 					return false;
 				}
 		};

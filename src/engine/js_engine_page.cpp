@@ -19,6 +19,7 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		bool on = in.argc > 0 && in.cx.to_bool(in[0]);
+
 		if(m->parent_frame)
 		{
 			impl* p = m->parent_frame;
@@ -31,6 +32,7 @@ namespace yurba::html::js
 			}
 			return value();
 		}
+
 		m->h->fullscreen(on);
 		return value();
 	}
@@ -40,14 +42,18 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		impl::media_rec* r = m->media_of(media_id(in));
 		if(!r) return value::boolean(false);
+
 		auto el = r->el.lock();
 		auto pl = r->player.lock();
 		if(!el || !pl || !el->is_video()) return value::boolean(false);
+
 		auto st = pl->status();
 		if(!m->h->pip_open(pl, st.video_width, st.video_height, !st.paused)) return value::boolean(false);
+
 		el->set_pip(true);
 		if(m->doc) m->doc->repaint_element(el);
 		m->changed(false);
+
 		return value::boolean(true);
 	}
 
@@ -64,6 +70,7 @@ namespace yurba::html::js
 				m->changed(false);
 			}
 		}
+
 		if(in.argc > 1 && in.cx.to_bool(in[1])) m->h->pip_close();
 		return value();
 	}
@@ -81,8 +88,13 @@ namespace yurba::html::js
 		{
 			auto fe = m->frame_element.lock();
 			if(!fe) return value::boolean(false);
-			const char* allow = fe->get_attr("allow");
-			if(!fe->get_attr("allowfullscreen") && !(allow && strstr(allow, "fullscreen"))) return value::boolean(false);
+
+			const std::string own = m->page_origin();
+			const std::string parent = m->parent_frame->page_origin();
+			const auto policy = cors::allow_attribute(fe->get_attr("allow"), "fullscreen", own, parent);
+
+			if(policy == cors::frame_policy::refused) return value::boolean(false);
+			if(policy == cors::frame_policy::unnamed && !fe->get_attr("allowfullscreen") && own != parent) return value::boolean(false);
 		}
 		return value::boolean(true);
 	}
@@ -94,9 +106,12 @@ namespace yurba::html::js
 		bool blocking = in.argc > 1 && in.cx.to_bool(in[1]);
 		int delta = 1;
 		if(in.argc > 2) in.cx.to_int32(delta, in[2]);
+
 		m->wheel_any = std::max(0, m->wheel_any + delta);
 		if(!blocking) return value();
+
 		element::ptr el = in.argc > 0 && !in[0].is_nullish() ? arg_node(in.cx, in[0]) : nullptr;
+
 		if(!el)
 		{
 			m->wheel_whole = std::max(0, m->wheel_whole + delta);
@@ -108,6 +123,7 @@ namespace yurba::html::js
 			b.count += delta;
 			if(b.count <= 0) m->wheel_blocking.erase(el.get());
 		}
+
 		if(m->alive() && !m->detached) m->h->wheel_listeners_changed();
 		return value();
 	}
@@ -117,6 +133,7 @@ namespace yurba::html::js
 		NODE_ARG(el, 0);
 		impl* m = self(in.cx);
 		impl* child = m->frame_of(el);
+
 		if(child && child->alive())
 		{
 			auto scope = child->enter();
@@ -132,6 +149,7 @@ namespace yurba::html::js
 		{
 			if(granted_files[i] == path) return int(i) + 1;
 		}
+
 		granted_files.push_back(path);
 		return int(granted_files.size());
 	}
@@ -142,12 +160,15 @@ namespace yurba::html::js
 		namespace fs = std::filesystem;
 		value arr = c.array();
 		uint32_t n = 0;
+
 		auto add = [&](const fs::path& p, const std::string& rel)
 		{
 			std::error_code ec;
 			if(!fs::is_regular_file(p, ec) || n >= 10000) return;
+
 			auto size = fs::file_size(p, ec);
 			auto time = fs::last_write_time(p, ec);
+
 			double ms = 0;
 			if(!ec)
 			{
@@ -155,15 +176,19 @@ namespace yurba::html::js
 				auto since = std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count();
 				ms = double(since) - 11644473600000.0;
 			}
+
 			std::string u8 = (const char*) p.u8string().c_str();
+
 			value e = c.array();
 			c.set_index(e, 0, c.int32(grant_file(u8)));
 			c.set_index(e, 1, c.str((const char*) p.filename().u8string().c_str()));
 			c.set_index(e, 2, c.num(double(size)));
 			c.set_index(e, 3, c.num(ms));
 			c.set_index(e, 4, c.str(rel));
+
 			c.set_index(arr, n++, e);
 		};
+
 		for(const auto& s : paths)
 		{
 			fs::path p = fs::path(std::u8string((const char8_t*) s.data(), s.size()));
@@ -183,6 +208,7 @@ namespace yurba::html::js
 				add(p, "");
 			}
 		}
+
 		return arr;
 	}
 
@@ -201,6 +227,7 @@ namespace yurba::html::js
 			m->root_frame->h->print_page();
 		else
 			m->h->print_page();
+
 		return value();
 	}
 
@@ -217,13 +244,17 @@ namespace yurba::html::js
 		NODE_ARG(form, 0);
 		impl* m = self(in.cx);
 		if(m->forms_blocked()) return value();
+
 		std::string action = in.argc > 1 ? in.cx.to_string(in[1]) : "";
 		std::string method = in.argc > 2 ? in.cx.to_string(in[2]) : "post";
 		std::string type = in.argc > 3 ? in.cx.to_string(in[3]) : "";
+
 		bool threw = false;
 		std::string body = in.argc > 4 ? bytes_of(in.cx, in[4], &threw) : "";
 		if(threw) return value::exception();
+
 		element::ptr submitter = in.argc > 5 ? arg_node(in.cx, in[5]) : nullptr;
+
 		m->doc->container()->navigate_form(action.c_str(), method.c_str(), type.c_str(), body, form, submitter);
 		return value();
 	}
@@ -233,16 +264,20 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		int32_t t = int_arg(in, 0);
 		if(t < 1 || size_t(t) > m->granted_files.size()) return value::null();
+
 		std::ifstream f(std::filesystem::path(
 							std::u8string((const char8_t*) m->granted_files[size_t(t) - 1].data(), m->granted_files[size_t(t) - 1].size())),
 		                std::ios::binary);
 		if(!f) return value::null();
+
 		f.seekg(0, std::ios::end);
 		auto size = (uint64_t) f.tellg();
 		if(size > (uint64_t(2) << 30)) return value::null();
+
 		f.seekg(0);
 		std::string bytes(size_t(size), '\0');
 		if(size && !f.read(bytes.data(), std::streamsize(size))) return value::null();
+
 		return in.cx.array_buffer(bytes);
 	}
 
@@ -254,7 +289,9 @@ namespace yurba::html::js
 
 	size_t engine::impl::bytes_of_utf16(const std::string& s, size_t units)
 	{
-		size_t n = 0, i = 0;
+		size_t n = 0;
+		size_t i = 0;
+
 		while(i < s.size() && n < units)
 		{
 			unsigned char c = (unsigned char) s[i];
@@ -262,6 +299,7 @@ namespace yurba::html::js
 			n += len == 4 ? 2 : 1;
 			i += len;
 		}
+
 		return std::min(i, s.size());
 	}
 
@@ -272,12 +310,14 @@ namespace yurba::html::js
 			in_run = false;
 			return false;
 		}
+
 		if(is_piece(child))
 		{
 			bool first = !in_run || child->script_data();
 			in_run = true;
 			return first;
 		}
+
 		in_run = false;
 		return true;
 	}
@@ -286,20 +326,26 @@ namespace yurba::html::js
 	size_t engine::impl::engine_offset(const element::ptr& el, double offset)
 	{
 		size_t o = int_of<size_t>(offset);
+
 		if(el->is_text())
 		{
 			std::string t;
 			el->get_text(t);
 			return bytes_of_utf16(t, o);
 		}
-		size_t i = 0, n = 0, after_last = 0;
+
+		size_t i = 0;
+		size_t n = 0;
+		size_t after_last = 0;
 		bool in_run = false;
+
 		for(const auto& child : el->children())
 		{
 			if(script_node(child, in_run) && n++ == o) return i;
 			i++;
 			if(!hidden(child)) after_last = i;
 		}
+
 		return after_last;
 	}
 
@@ -311,13 +357,17 @@ namespace yurba::html::js
 			el->get_text(t);
 			return double(utf16_of(t, offset));
 		}
-		size_t i = 0, n = 0;
+
+		size_t i = 0;
+		size_t n = 0;
 		bool in_run = false;
+
 		for(const auto& child : el->children())
 		{
 			if(i++ >= offset) break;
 			if(script_node(child, in_run)) n++;
 		}
+
 		return double(n);
 	}
 
@@ -325,8 +375,10 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->doc) return value::null();
+
 		const auto& s = m->doc->selection();
 		if(!s.start_el || !s.end_el) return value::null();
+
 		value a = in.cx.array();
 		in.cx.set_index(a, 0, m->wrap(s.start_el));
 		in.cx.set_index(a, 1, in.cx.num(script_offset(s.start_el, s.start)));
@@ -339,20 +391,24 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->doc) return value();
+
 		element::ptr a = in.argc > 0 && !in[0].is_nullish() ? arg_node(in.cx, in[0]) : nullptr;
 		element::ptr f = in.argc > 2 && !in[2].is_nullish() ? arg_node(in.cx, in[2]) : a;
+
 		if(!a)
 		{
 			m->doc->clear_selection([](const position&) {});
 			m->changed(false);
 			return value();
 		}
+
 		m->ensure_layout();
 		text_range r;
 		r.start_el = a;
 		r.start = engine_offset(a, num_arg(in, 1));
 		r.end_el = f;
 		r.end = engine_offset(f, in.argc > 3 ? num_arg(in, 3) : num_arg(in, 1));
+
 		m->doc->set_selection(r, [](const position&) {});
 		m->doc->set_caret_visible(true);
 		m->changed(false);
@@ -363,9 +419,11 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		NODE_ARG(el, 0);
+
 		m->ensure_layout();
 		position rc;
 		if(!m->doc->caret_rect(el, engine_offset(el, num_arg(in, 1)), rc)) return value::null();
+
 		value a = in.cx.array();
 		const double v[4] = {(double) (float) rc.x, (double) (float) rc.y, (double) (float) rc.width, (double) (float) rc.height};
 		for(uint32_t i = 0; i < 4; i++)
@@ -377,12 +435,15 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->doc) return value::null();
+
 		m->ensure_layout();
 		element::ptr within = in.argc > 2 && !in[2].is_nullish() ? arg_node(in.cx, in[2]) : nullptr;
+
 		element::ptr el;
 		size_t offset = 0;
 		if(!m->doc->text_position_at(pixel_t(float(num_arg(in, 0))), pixel_t(float(num_arg(in, 1))), el, offset, within))
 			return value::null();
+
 		value a = in.cx.array();
 		in.cx.set_index(a, 0, m->wrap(el));
 		in.cx.set_index(a, 1, in.cx.num(script_offset(el, offset)));
@@ -393,10 +454,13 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->doc) return in.cx.array();
+
 		element::ptr s = in.argc > 0 && !in[0].is_nullish() ? arg_node(in.cx, in[0]) : nullptr;
 		element::ptr e = in.argc > 2 && !in[2].is_nullish() ? arg_node(in.cx, in[2]) : nullptr;
 		if(!s || !e) return in.cx.array();
+
 		m->ensure_layout();
+
 		auto text_at = [](element::ptr el, size_t off, bool forward, element::ptr& out, size_t& out_off)
 		{
 			if(el->is_text())
@@ -405,13 +469,16 @@ namespace yurba::html::js
 				out_off = off;
 				return true;
 			}
+
 			std::vector<element::ptr> texts;
+
 			std::function<void(const element::ptr&)> walk = [&](const element::ptr& n)
 			{
 				if(n->is_text()) texts.push_back(n);
 				for(const auto& c : n->children())
 					walk(c);
 			};
+
 			const auto& kids = el->children();
 			if(forward)
 			{
@@ -421,6 +488,7 @@ namespace yurba::html::js
 					if(i++ >= off && texts.empty()) walk(k);
 				}
 				if(texts.empty()) return false;
+
 				out = texts.front();
 				out_off = 0;
 			}
@@ -432,19 +500,24 @@ namespace yurba::html::js
 					if(i++ < off) walk(k);
 				}
 				if(texts.empty()) return false;
+
 				out = texts.back();
 				std::string t;
 				out->get_text(t);
 				out_off = t.size();
 			}
+
 			return true;
 		};
+
 		text_range r;
 		if(!text_at(s, engine_offset(s, num_arg(in, 1)), true, r.start_el, r.start) ||
 		   !text_at(e, engine_offset(e, num_arg(in, 3)), false, r.end_el, r.end))
 			return in.cx.array();
+
 		position::vector rects;
 		m->doc->range_rects(r, rects);
+
 		value a = in.cx.array();
 		uint32_t i = 0;
 		for(const auto& rc : rects)
@@ -454,6 +527,7 @@ namespace yurba::html::js
 			in.cx.set_index(a, i++, in.cx.num((float) rc.width));
 			in.cx.set_index(a, i++, in.cx.num((float) rc.height));
 		}
+
 		return a;
 	}
 
@@ -461,28 +535,48 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->doc || in.argc < 1 || in[0].is_nullish()) return value::null();
+
 		element::ptr el = arg_node(in.cx, in[0]);
 		if(!el) return value::null();
+
 		auto host = m->doc->editing_host(el);
 		return host ? m->wrap(host) : value::null();
 	}
 
-	value engine::impl::n_clipboard_read(const args& in)
+	value engine::impl::clipboard_data(context cx)
 	{
-		impl* m = self(in.cx);
-		value a = in.cx.array();
-		if(!m->doc) return a;
-		in.cx.set_index(a, 0, in.cx.str(m->doc->container()->get_clipboard_text()));
-		in.cx.set_index(a, 1, in.cx.str(m->doc->container()->get_clipboard_html()));
+		value a = cx.array();
+		cx.set_index(a, 0, cx.str(doc->container()->get_clipboard_text()));
+		cx.set_index(a, 1, cx.str(doc->container()->get_clipboard_html()));
 		return a;
 	}
 
+	// [text, html], or null when the page may not read the clipboard. The permission is asked here again: a page can
+	// replace the promise methods the script side waits for it with.
+	value engine::impl::n_clipboard_read(const args& in)
+	{
+		impl* m = self(in.cx);
+		if(!m->doc || m->page_origin() == "null" || m->h->permission("clipboard-read", false) != 1) return value::null();
+		return m->clipboard_data(in.cx);
+	}
+
+	// the same for the user's own paste: only while their Ctrl+key is being handled
+	value engine::impl::n_clipboard_paste(const args& in)
+	{
+		impl* m = self(in.cx);
+		if(!m->doc || !m->ctrl_key_down) return value::null();
+		return m->clipboard_data(in.cx);
+	}
+
+	// false: no click or key of the user in the last 5 seconds
 	value engine::impl::n_clipboard_write(const args& in)
 	{
 		impl* m = self(in.cx);
-		if(!m->doc) return value::boolean(false);
+		if(!m->doc || m->now() - m->user_active > 5000) return value::boolean(false);
+
 		std::string text = in.argc > 0 ? in.cx.to_string(in[0]) : std::string();
 		std::string html = in.argc > 1 && in[1].is_string() ? in.cx.to_string(in[1]) : std::string();
+
 		m->doc->container()->set_clipboard_data(text, html);
 		return value::boolean(true);
 	}
@@ -491,11 +585,13 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->doc) return value::boolean(false);
+
 		if(in.argc > 0)
 		{
 			m->doc->set_design_mode(in.cx.to_bool(in[0]));
 			m->changed(false);
 		}
+
 		return value::boolean(m->doc->design_mode());
 	}
 
@@ -504,6 +600,7 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		int32_t id = int_arg(in, 0);
+
 		std::vector<std::string> names;
 		if(in.argc > 1 && in[1].is_array())
 		{
@@ -511,6 +608,7 @@ namespace yurba::html::js
 			for(uint32_t i = 0; i < n && i < 8; i++)
 				names.push_back(in.cx.to_string(in.cx.get_index(in[1], i)));
 		}
+
 		return value::boolean(!names.empty() && m->h->permission_request(uint64_t(id), names));
 	}
 
@@ -526,6 +624,7 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		value arr = in.cx.array();
 		uint32_t i = 0;
+
 		for(const auto& d : m->h->capture_devices())
 		{
 			value e = in.cx.array();
@@ -536,6 +635,7 @@ namespace yurba::html::js
 			in.cx.set_index(e, 4, value::boolean(d.is_default));
 			in.cx.set_index(arr, i++, e);
 		}
+
 		return arr;
 	}
 
@@ -550,6 +650,7 @@ namespace yurba::html::js
 		r.width = int_arg(in, 3);
 		r.height = int_arg(in, 4);
 		r.frame_rate = num_arg(in, 5);
+
 		std::shared_ptr<net_inbox> inbox = m->inbox;
 		m->h->capture_open(r,
 		                   [inbox, req](std::shared_ptr<html::capture_source> src, const std::string& error)
@@ -576,6 +677,7 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		auto it = m->tracks.find(int_arg(in, 0));
 		if(it == m->tracks.end()) return in.cx.int32(0);
+
 		int id = m->next_track++;
 		auto device = std::static_pointer_cast<track_source>(it->second.src)->device();
 		m->tracks[id] = {std::make_shared<track_source>(device), it->second.kind, it->second.remote, it->second.fed};
@@ -587,12 +689,15 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		std::string origin = m->page_origin();
 		if(origin == "null" || origin.empty()) return in.cx.int32(0);
+
 		broadcast_entry b;
 		b.key = origin + "\n" + (in.argc > 0 ? in.cx.to_string(in[0]) : std::string());
+
 		std::lock_guard<std::mutex> guard(g_broadcast_lock);
 		b.inbox = m->inbox;
 		b.id = g_broadcast_next++;
 		g_broadcast.push_back(b);
+
 		m->broadcast_ids.insert(b.id);
 		return in.cx.int32(b.id);
 	}
@@ -603,9 +708,11 @@ namespace yurba::html::js
 		int id = int_arg(in, 0);
 		std::string bytes = in.argc > 1 ? bytes_of(in.cx, in[1]) : std::string();
 		if(!m->broadcast_ids.contains(id)) return value();
+
 		std::vector<std::pair<std::shared_ptr<net_inbox>, int>> to;
 		std::function<void(const std::string&, const std::string&)> relay;
 		std::string key;
+
 		{
 			std::lock_guard<std::mutex> guard(g_broadcast_lock);
 			relay = g_broadcast_relay;
@@ -613,12 +720,14 @@ namespace yurba::html::js
 			{
 				if(b.id == id) key = b.key;
 			}
+
 			for(const auto& b : g_broadcast)
 			{
 				if(b.id == id || b.key != key) continue;
 				if(auto box = b.inbox.lock()) to.emplace_back(box, b.id);
 			}
 		}
+
 		for(auto& t : to)
 		{
 			net_event e;
@@ -627,6 +736,7 @@ namespace yurba::html::js
 			e.data = bytes;
 			t.first->push(std::move(e));
 		}
+
 		if(relay && !key.empty()) relay(key, bytes);
 		return value();
 	}
@@ -636,6 +746,7 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		int id = int_arg(in, 0);
 		if(!m->broadcast_ids.erase(id)) return value();
+
 		std::lock_guard<std::mutex> guard(g_broadcast_lock);
 		std::erase_if(g_broadcast, [&](const broadcast_entry& b) { return b.id == id; });
 		return value();
@@ -647,6 +758,7 @@ namespace yurba::html::js
 		value arr = in.cx.array();
 		auto* s = m->speech_of();
 		if(!s) return arr;
+
 		uint32_t i = 0;
 		for(const auto& v : s->voices())
 		{
@@ -657,6 +769,7 @@ namespace yurba::html::js
 			in.cx.set_index(e, 3, value::boolean(v.is_default));
 			in.cx.set_index(arr, i++, e);
 		}
+
 		return arr;
 	}
 
@@ -665,6 +778,7 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		auto* s = m->speech_of();
 		if(!s) return value::boolean(false);
+
 		html::speech_request r;
 		r.id = int_arg(in, 0);
 		r.text = in.argc > 1 ? in.cx.to_string(in[1]) : std::string();
@@ -673,6 +787,7 @@ namespace yurba::html::js
 		r.rate = num_arg(in, 4, 1);
 		r.pitch = num_arg(in, 5, 1);
 		r.volume = num_arg(in, 6, 1);
+
 		s->speak(r);
 		return value::boolean(true);
 	}
@@ -681,6 +796,7 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->speech) return value();
+
 		switch(int_arg(in, 0))
 		{
 		case 0:
@@ -709,10 +825,12 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		auto it = m->tracks.find(int_arg(in, 0));
 		if(it == m->tracks.end()) return value::null();
+
 		auto st = it->second.src->settings();
 		auto caps = it->second.src->capabilities();
 		bool ended = it->second.src->ended();
 		if(ended) m->capture_report();
+
 		value a = in.cx.array();
 		const value items[] = {in.cx.int32(it->second.kind),
 		                       value::boolean(ended),
@@ -740,6 +858,7 @@ namespace yurba::html::js
 		                       in.cx.num(caps.focus_distance.value),
 		                       in.cx.int32(caps.max_photo_width),
 		                       in.cx.int32(caps.max_photo_height)};
+
 		uint32_t i = 0;
 		for(const value& v : items)
 			in.cx.set_index(a, i++, v);
@@ -763,14 +882,20 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		auto it = m->tracks.find(int_arg(in, 0));
 		if(it == m->tracks.end() || !it->second.fed || !m->doc) return value::boolean(true);
+
 		int64_t id = 0;
 		if(in.argc > 1) in.cx.to_int64(id, in[1]);
-		int32_t w = int_arg(in, 2), h = int_arg(in, 3);
+
+		int32_t w = int_arg(in, 2);
+		int32_t h = int_arg(in, 3);
+
 		if(m->canvas_tainted(static_cast<uint_ptr>(id))) return value::boolean(false);
 		if(w <= 0 || h <= 0) return value::boolean(true);
+
 		std::vector<unsigned char> pixels;
 		if(m->doc->container()->canvas_read(static_cast<uint_ptr>(id), 0, 0, w, h, pixels) && pixels.size() >= size_t(w) * size_t(h) * 4)
 			it->second.fed->push(w, h, std::move(pixels));
+
 		return value::boolean(true);
 	}
 
@@ -795,6 +920,7 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		std::vector<element::ptr> found;
+
 		if(m->doc)
 		{
 			for(el_image* img : m->doc->image_elements())
@@ -803,6 +929,7 @@ namespace yurba::html::js
 				if(connected(el)) found.push_back(el);
 			}
 		}
+
 		return nodes_array(m, found);
 	}
 
@@ -813,16 +940,19 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		std::vector<element::ptr> found;
 		std::vector<const char*> srcs;
+
 		if(m->doc)
 		{
 			for(el_image* img : m->doc->image_elements())
 			{
 				element::ptr el = img->shared_from_this();
 				if(!connected(el)) continue;
+
 				found.push_back(el);
 				srcs.push_back(!img->get_src().empty() ? img->get_src().c_str() : img->get_attr("src"));
 			}
 		}
+
 		return in.cx.array_of(found.size() * 2,
 		                      [&](size_t i)
 		                      {
@@ -836,13 +966,16 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->doc) return value::null();
+
 		std::vector<element::ptr> found;
 		for(element* b : m->doc->base_elements())
 		{
 			element::ptr el = b->shared_from_this();
 			if(el->get_attr("href") && connected(el)) found.push_back(el);
 		}
+
 		if(found.empty()) return value::null();
+
 		element::ptr first = found.front();
 		if(found.size() > 1)
 		{
@@ -856,14 +989,17 @@ namespace yurba::html::js
 						return true;
 					}
 				}
+
 				for(const auto& child : el->children())
 				{
 					if(walk(child)) return true;
 				}
+
 				return false;
 			};
 			walk(m->doc->root());
 		}
+
 		return in.cx.str(first->get_attr("href"));
 	}
 
@@ -871,8 +1007,10 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->doc || !m->doc->root() || in.argc < 1) return value::null();
+
 		std::string id = in.cx.to_string(in[0]);
 		if(id.empty()) return value::null();
+
 		element::ptr el = m->named_lookup(id, false);
 		return el ? m->wrap(el) : value::null();
 	}
@@ -884,17 +1022,21 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(in.argc < 1 || !in[0].is_string() || !m->doc || !m->doc->root() || m->doc->mode() == quirks_mode) return value();
+
 		std::string sel = in.cx.to_string(in[0]);
 		if(sel.size() < 2 || sel[0] != '#') return value();
+
 		size_t i = 1;
 		if(sel[i] == '-') i++;
 		if(i >= sel.size()) return value();
+
 		for(size_t k = i; k < sel.size(); k++)
 		{
 			const char c = sel[k];
 			const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 			if(!letter && (k == i || !((c >= '0' && c <= '9') || c == '-'))) return value();
 		}
+
 		element::ptr el = m->named_lookup(sel.substr(1), false);
 		return el ? m->wrap(el) : value::null();
 	}
@@ -908,6 +1050,7 @@ namespace yurba::html::js
 		{
 			if(!hidden(c) && node_type(c.get()) == 1) return value::boolean(true);
 		}
+
 		return value::boolean(false);
 	}
 
@@ -934,6 +1077,7 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(in.argc < 2) return in.cx.num(0);
+
 		int64_t id = 0;
 		in.cx.to_int64(id, in[0]);
 		return in.cx.num(m->doc->container()->canvas_text_width(static_cast<uint_ptr>(id), in.cx.to_string(in[1])));
@@ -944,11 +1088,14 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(in.argc < 2 || !m->doc) return value::null();
+
 		int64_t id = 0;
 		int32_t q = 0;
 		in.cx.to_int64(id, in[0]);
 		in.cx.to_int32(q, in[1]);
+
 		if(q < canvas_query_point_in_path || q > canvas_query_color) return value::null();
+
 		canvas_call call;
 		if(in.argc > 2 && in[2].is_array())
 		{
@@ -956,17 +1103,21 @@ namespace yurba::html::js
 			int64_t len = 0;
 			in.cx.to_int64(len, len_v);
 			call.count = static_cast<int>(std::clamp<int64_t>(len, 0, sizeof(call.num) / sizeof(call.num[0])));
+
 			for(int i = 0; i < call.count; i++)
 			{
 				value v = in.cx.get_index(in[2], static_cast<uint32_t>(i));
 				in.cx.to_number(call.num[i], v);
 			}
 		}
+
 		if(in.argc > 3) call.text = in.cx.to_string(in[3]);
 		call.doc = m->doc.get();
+
 		std::vector<double> out;
 		if(!m->doc->container()->canvas_query(static_cast<uint_ptr>(id), static_cast<canvas_query_code>(q), call, out))
 			return value::null();
+
 		value arr = in.cx.array();
 		for(size_t i = 0; i < out.size(); i++)
 			in.cx.set_index(arr, static_cast<uint32_t>(i), in.cx.num(out[i]));
@@ -1012,14 +1163,17 @@ namespace yurba::html::js
 		NODE_ARG(el, 0);
 		auto ctl = control_of(el);
 		if(!ctl) return value::boolean(false);
+
 		std::string text = in.argc > 1 ? in.cx.to_string(in[1]) : "";
 		ctl->set_value(text, false);
+
 		if(connected(el))
 		{
 			self(in.cx)->doc->validity_changed(el);
 			self(in.cx)->doc->repaint_element(el);
 			self(in.cx)->changed(true, true);
 		}
+
 		return value::boolean(true);
 	}
 
@@ -1028,8 +1182,11 @@ namespace yurba::html::js
 		NODE_ARG(el, 0);
 		auto ctl = control_of(el);
 		if(!ctl) return value::null();
-		size_t start, end;
+
+		size_t start;
+		size_t end;
 		ctl->selection(start, end);
+
 		value arr = in.cx.array();
 		in.cx.set_index(arr, 0, in.cx.int32((int32_t) utf16_index(ctl->value(), start)));
 		in.cx.set_index(arr, 1, in.cx.int32((int32_t) utf16_index(ctl->value(), end)));
@@ -1042,12 +1199,17 @@ namespace yurba::html::js
 		NODE_ARG(el, 0);
 		auto ctl = control_of(el);
 		if(!ctl) return value();
-		int32_t start = 0, end = 0;
+
+		int32_t start = 0;
+		int32_t end = 0;
 		if(in.argc > 1) in.cx.to_int32(start, in[1]);
 		if(in.argc > 2) in.cx.to_int32(end, in[2]);
+
 		if(start < 0) start = 0;
 		if(end < start) end = start;
+
 		ctl->set_selection(byte_offset(ctl->value(), (size_t) start), byte_offset(ctl->value(), (size_t) end));
+
 		if(connected(el))
 		{
 			self(in.cx)->doc->repaint_element(el);
@@ -1062,6 +1224,7 @@ namespace yurba::html::js
 		NODE_ARG(el, 0);
 		auto ctl = control_of(el);
 		if(!ctl || !ctl->is_text_field()) return value::boolean(false);
+
 		const bool done = ctl->undo(in.argc > 1 && in.cx.to_bool(in[1]));
 		if(done && connected(el))
 		{
@@ -1077,16 +1240,20 @@ namespace yurba::html::js
 		NODE_ARG(el, 0);
 		auto ctl = control_of(el);
 		if(!ctl || !ctl->is_text_field()) return value::boolean(false);
+
 		std::string text = in.argc > 1 ? in.cx.to_string(in[1]) : "";
 		std::string type = in.argc > 2 ? in.cx.to_string(in[2]) : "insertText";
+
 		// inputType is kept by pointer: one of the names the engine knows
 		const char* input_type = type == "insertFromDrop" ? "insertFromDrop" : type == "insertFromPaste" ? "insertFromPaste" : "insertText";
+
 		const bool done = ctl->insert_text(text, input_type);
 		if(done && connected(el))
 		{
 			self(in.cx)->doc->repaint_element(el);
 			self(in.cx)->changed(true, true);
 		}
+
 		return value::boolean(done);
 	}
 
@@ -1095,15 +1262,18 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		element::ptr el = in.argc > 0 && !in[0].is_nullish() ? arg_node(in.cx, in[0]) : nullptr;
 		if(el && !connected(el)) return value();
+
 		// apply pending styles first, or set_focus takes them for focus restyles
 		if(el || m->doc->focused()) m->ensure_layout();
 		if(el && !m->doc->can_focus(el)) return value();
+
 		// blur() of the <iframe> the focus is in: it comes back to this frame first
 		if(!el)
 		{
 			impl* f = m->root_frame->focus_frame;
 			if(f && f != m && m->contains_frame(f)) m->move_frame_focus(m);
 		}
+
 		m->script_focus(el);
 		return value();
 	}
@@ -1129,14 +1299,17 @@ namespace yurba::html::js
 		element::ptr old = doc->focused();
 		position old_caret = doc->has_caret() ? doc->caret_box() : position();
 		html::document* d = doc.get();
+
 		if(d->set_focus(el, false, [d](const position& box) { d->add_paint_box(box); }, true))
 		{
 			if(old && connected(old)) d->repaint_element(old);
 			if(el && connected(el)) d->repaint_element(el);
+
 			if(old_caret.width > 0_px || old_caret.height > 0_px)
 			{
 				d->add_paint_box(position(old_caret.x - 2_px, old_caret.y - 2_px, old_caret.width + 4_px, old_caret.height + 4_px));
 			}
+
 			changed(false, true);
 		}
 	}
@@ -1146,6 +1319,7 @@ namespace yurba::html::js
 	void engine::impl::fix_focus()
 	{
 		if(!doc || !doc->take_focus_check()) return;
+
 		ensure_layout();
 		element::ptr el = doc->focused();
 		if(el && !doc->can_focus(el)) script_focus(nullptr);
@@ -1156,6 +1330,7 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(!m->doc->focused()) return value();
+
 		m->doc->blur_removed(in.argc > 0 && in.cx.to_bool(in[0]));
 		m->changed(false, true);
 		return value();
@@ -1174,6 +1349,7 @@ namespace yurba::html::js
 	{
 		NODE_ARG(el, 0);
 		impl* m = self(in.cx);
+
 		el->on_click();
 		m->changed(true);
 		return value();
@@ -1184,11 +1360,14 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		const auto& el = m->doc->focused();
 		if(el) return m->wrap(el);
+
 		// with no element focused here, the <iframe> the focus is in
 		impl* f = m->root_frame->focus_frame;
 		if(!f || f == m || !m->contains_frame(f)) return value::null();
+
 		while(f->parent_frame != m)
 			f = f->parent_frame;
+
 		auto owner = f->frame_element.lock();
 		return owner && connected(owner) ? m->wrap(owner) : value::null();
 	}
@@ -1198,6 +1377,7 @@ namespace yurba::html::js
 		NODE_ARG(form, 0);
 		impl* m = self(in.cx);
 		if(m->forms_blocked()) return value();
+
 		element::ptr submitter = in.argc > 1 && !in[1].is_null() && !in[1].is_undefined() ? arg_node(in.cx, in[1]) : nullptr;
 		m->doc->submit_form(form, submitter);
 		return value();
@@ -1217,6 +1397,7 @@ namespace yurba::html::js
 			}
 			return nullptr;
 		}
+
 		auto ctl = dynamic_cast<el_control*>(el.get());
 		return ctl && (ctl->is_checkable() || ctl->is_select()) ? ctl : nullptr;
 	}
@@ -1228,6 +1409,16 @@ namespace yurba::html::js
 		element::ptr option;
 		if(auto ctl = default_keeper(el, option)) ctl->keep_default();
 		return value();
+	}
+
+	// lh.noneChosen(select, none): whether a script chose none of its options; with a second argument, says it did
+	value engine::impl::n_none_chosen(const args& in)
+	{
+		NODE_ARG(el, 0);
+		auto ctl = dynamic_cast<el_control*>(el.get());
+		if(!ctl || !ctl->is_select()) return value::boolean(false);
+		if(in.argc > 1) ctl->choose_none(in.cx.to_bool(in[1]));
+		return value::boolean(ctl->none_chosen());
 	}
 
 	// lh.defaultState(el): 1, 0, or -1 when the attribute is still the default
@@ -1274,6 +1465,7 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(m->sandboxed(sb_same_origin)) return value();
+
 		m->h->set_cookie(m->url, in.argc > 0 ? in.cx.to_string(in[0]) : "");
 		return value();
 	}
@@ -1282,9 +1474,11 @@ namespace yurba::html::js
 	{
 		NODE_ARG(el, 0);
 		impl* m = self(in.cx);
-		double x = 0, y = 0;
+		double x = 0;
+		double y = 0;
 		if(in.argc > 1) in.cx.to_number(x, in[1]);
 		if(in.argc > 2) in.cx.to_number(y, in[2]);
+
 		m->ensure_layout();
 		if(auto ri = render_of(m, el))
 		{
@@ -1292,14 +1486,17 @@ namespace yurba::html::js
 			{
 				ri->h_scroll(pixel_t((float) x) - ri->get_scroll_left());
 				ri->v_scroll(pixel_t((float) y) - ri->get_scroll_top());
+
 				// scripts read scroll-driven animations right away
 				bool timelines = m->doc->scrolled();
 				if(timelines) m->doc->update_animations([](const position&) {});
+
 				m->doc->paint_changed();
 				if(!timelines) m->doc->repaint_element(el);
 				m->changed(false, !timelines);
 			}
 		}
+
 		return value();
 	}
 } // namespace yurba::html::js

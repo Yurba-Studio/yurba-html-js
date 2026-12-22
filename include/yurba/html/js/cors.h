@@ -40,11 +40,11 @@ namespace yurba::html::js
 		{
 			size_t colon = url.find(':');
 			if(colon == std::string::npos) return {};
+
 			return lower(url.substr(0, colon));
 		}
 
 		// "file://" for local files, "null" for opaque origins; blob: takes its inner URL's origin
-		// a blob: URL has the origin of the URL inside it, file: included
 		inline std::string origin_of(const std::string& url)
 		{
 			return html::url_origin(starts_with_nocase(url, "blob:") ? std::string_view(url).substr(5) : std::string_view(url));
@@ -55,6 +55,7 @@ namespace yurba::html::js
 			std::string origin = origin_of(url);
 			size_t start = origin.find("://");
 			if(start == std::string::npos) return {};
+
 			std::string host = origin.substr(start + 3);
 			if(!host.empty() && host[0] == '[') return host.substr(0, host.find(']') + 1);
 			return host.substr(0, host.find(':'));
@@ -64,6 +65,7 @@ namespace yurba::html::js
 		inline bool is_local_host(const std::string& host)
 		{
 			bool loopback_ip = host.starts_with("127.") && host.find_first_not_of("0123456789.") == std::string::npos;
+
 			return host == "localhost" || host == "[::1]" || loopback_ip ||
 			       (host.size() > 10 && host.compare(host.size() - 10, 10, ".localhost") == 0);
 		}
@@ -72,8 +74,10 @@ namespace yurba::html::js
 		{
 			std::string page = scheme_of(starts_with_nocase(page_url, "blob:") ? page_url.substr(5) : page_url);
 			if(page != "https" && page != "wss") return false;
+
 			std::string scheme = scheme_of(url);
 			if(scheme != "http" && scheme != "ws") return false;
+
 			return !is_local_host(host_of(url));
 		}
 
@@ -82,6 +86,7 @@ namespace yurba::html::js
 		{
 			std::string ret;
 			bool found = false;
+
 			for(const auto& h : headers)
 			{
 				if(lower(h.first) != name) continue;
@@ -89,6 +94,7 @@ namespace yurba::html::js
 				ret += h.second;
 				found = true;
 			}
+
 			if(has) *has = found;
 			return ret;
 		}
@@ -97,14 +103,17 @@ namespace yurba::html::js
 		{
 			std::vector<std::string> ret;
 			size_t start = 0;
+
 			while(start <= value.size())
 			{
 				size_t comma = value.find(',', start);
 				std::string item = trim(value.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
 				if(!item.empty()) ret.push_back(to_lower ? lower(item) : item);
+
 				if(comma == std::string::npos) break;
 				start = comma + 1;
 			}
+
 			return ret;
 		}
 
@@ -136,10 +145,12 @@ namespace yurba::html::js
 			                              "transfer-encoding",
 			                              "upgrade",
 			                              "via"};
+
 			for(const char* n : names)
 			{
 				if(lower_name == n) return true;
 			}
+
 			return lower_name.starts_with("proxy-") || lower_name.starts_with("sec-");
 		}
 
@@ -149,6 +160,7 @@ namespace yurba::html::js
 			{
 				if((c < 0x20 && c != '\t') || c == 0x7f || strchr("\"():<>?@[\\]{}", c)) return true;
 			}
+
 			return false;
 		}
 
@@ -156,6 +168,7 @@ namespace yurba::html::js
 		{
 			if(value.size() > 128) return false;
 			if(lower_name == "accept") return !has_unsafe_byte(value);
+
 			if(lower_name == "accept-language" || lower_name == "content-language")
 			{
 				for(unsigned char c : value)
@@ -164,21 +177,27 @@ namespace yurba::html::js
 				}
 				return true;
 			}
+
 			if(lower_name == "content-type")
 			{
 				if(has_unsafe_byte(value)) return false;
+
 				std::string essence = lower(trim(value.substr(0, value.find(';'))));
 				return essence == "application/x-www-form-urlencoded" || essence == "multipart/form-data" || essence == "text/plain";
 			}
+
 			if(lower_name == "range")
 			{
 				std::string v = lower(value);
 				if(!v.starts_with("bytes=")) return false;
+
 				size_t dash = v.find('-', 6);
 				if(dash == std::string::npos || dash == 6) return false;
 				if(v.find_first_not_of("0123456789", 6) != dash) return false;
+
 				return v.find_first_not_of("0123456789", dash + 1) == std::string::npos;
 			}
+
 			return false;
 		}
 
@@ -187,6 +206,7 @@ namespace yurba::html::js
 		{
 			std::vector<std::string> ret;
 			size_t safelisted_size = 0;
+
 			for(const auto& h : headers)
 			{
 				std::string name = lower(h.first);
@@ -198,31 +218,98 @@ namespace yurba::html::js
 				}
 				ret.push_back(name);
 			}
+
 			// Safelisted values together can't exceed 1024 bytes.
 			if(safelisted_size > 1024)
 			{
 				for(const auto& h : headers)
 					ret.push_back(lower(h.first));
 			}
+
 			std::sort(ret.begin(), ret.end());
 			ret.erase(std::unique(ret.begin(), ret.end()), ret.end());
 			return ret;
+		}
+
+		// What an iframe's allow attribute says of a feature for a frame of origin own under a page of origin parent.
+		enum class frame_policy
+		{
+			unnamed, // not in the attribute: the feature's default counts
+			allowed,
+			refused
+		};
+
+		inline frame_policy allow_attribute(const char* allow, std::string_view feature, const std::string& own, const std::string& parent)
+		{
+			const char* const spaces = " \t\n\r\f";
+			std::string_view list = allow ? allow : "";
+			bool named = false;
+
+			auto matches = [&](const std::string& entry)
+			{
+				if(entry == "*" || entry == "'src'") return true;
+				if(entry == "'self'") return own == parent;
+				if(own == "null" || entry == "'none'") return false;
+
+				// https://*.example.com: its subdomains
+				if(size_t star = entry.find("://*."); star != std::string::npos)
+				{
+					const std::string base = origin_of(entry.substr(0, star + 3) + "x" + entry.substr(star + 4));
+					const size_t host = star + 3;
+					const std::string tail = base.size() > host + 1 ? base.substr(host + 1) : std::string();
+					return !tail.empty() && own.size() > host + tail.size() && own.compare(0, host, base, 0, host) == 0 &&
+					       own.ends_with(tail);
+				}
+
+				return entry.find("://") != std::string::npos && origin_of(entry) == own;
+			};
+
+			while(!list.empty())
+			{
+				const size_t end = std::min(list.find(';'), list.size());
+				std::string_view part = list.substr(0, end);
+				list.remove_prefix(std::min(end + 1, list.size()));
+
+				auto next = [&]
+				{
+					part.remove_prefix(std::min(part.find_first_not_of(spaces), part.size()));
+					const size_t n = std::min(part.find_first_of(spaces), part.size());
+					std::string word = lower(std::string(part.substr(0, n)));
+					part.remove_prefix(n);
+					return word;
+				};
+
+				if(next() != feature) continue;
+
+				named = true;
+
+				std::string entry = next();
+				if(entry.empty()) return frame_policy::allowed; // 'src'
+
+				for(; !entry.empty(); entry = next())
+					if(matches(entry)) return frame_policy::allowed;
+			}
+
+			return named ? frame_policy::refused : frame_policy::unnamed;
 		}
 
 		inline bool check_response(const header_list& headers, const std::string& origin, bool credentials, std::string& reason)
 		{
 			bool has = false;
 			std::string acao = trim(header_value(headers, "access-control-allow-origin", &has));
+
 			if(!has)
 			{
 				reason = "No 'Access-Control-Allow-Origin' header is present on the requested resource.";
 				return false;
 			}
+
 			if(acao.contains(','))
 			{
 				reason = "The 'Access-Control-Allow-Origin' header contains multiple values '" + acao + "', but only one is allowed.";
 				return false;
 			}
+
 			if(acao == "*")
 			{
 				if(!credentials) return true;
@@ -230,11 +317,13 @@ namespace yurba::html::js
 						 "'*' when the request's credentials mode is 'include'.";
 				return false;
 			}
+
 			if(acao != origin)
 			{
 				reason = "The 'Access-Control-Allow-Origin' header has a value '" + acao + "' that is not equal to the supplied origin.";
 				return false;
 			}
+
 			if(credentials)
 			{
 				std::string acac = trim(header_value(headers, "access-control-allow-credentials"));
@@ -245,6 +334,7 @@ namespace yurba::html::js
 					return false;
 				}
 			}
+
 			return true;
 		}
 
@@ -252,20 +342,25 @@ namespace yurba::html::js
 		{
 			std::vector<std::string> expose = split_list(header_value(headers, "access-control-expose-headers"), true);
 			bool any = !credentials && std::ranges::contains(expose, "*");
+
 			static const char* safelisted[] = {"cache-control", "content-language", "content-length", "content-type",
 			                                   "expires",       "last-modified",    "pragma"};
+
 			header_list ret;
 			for(const auto& h : headers)
 			{
 				std::string name = lower(h.first);
 				if(name == "set-cookie" || name == "set-cookie2") continue;
 				bool keep = any || std::ranges::contains(expose, name);
+
 				for(const char* s : safelisted)
 				{
 					if(name == s) keep = true;
 				}
+
 				if(keep) ret.push_back(h);
 			}
+
 			return ret;
 		}
 
@@ -302,6 +397,7 @@ namespace yurba::html::js
 				reason = "Method " + method + " is not allowed by Access-Control-Allow-Methods in preflight response.";
 				return false;
 			}
+
 			bool any_header = !credentials && std::ranges::contains(headers, "*");
 			for(const auto& name : unsafe)
 			{
@@ -311,6 +407,7 @@ namespace yurba::html::js
 				reason = "Request header field " + name + " is not allowed by Access-Control-Allow-Headers in preflight response.";
 				return false;
 			}
+
 			return true;
 		}
 
@@ -318,14 +415,17 @@ namespace yurba::html::js
 		                             const std::vector<std::string>& unsafe)
 		{
 			std::lock_guard<std::mutex> guard(preflight_mutex());
+
 			auto& cache = preflight_cache();
 			auto it = cache.find(preflight_key(origin, url, credentials));
 			if(it == cache.end()) return false;
+
 			if(it->second.expires <= std::chrono::steady_clock::now())
 			{
 				cache.erase(it);
 				return false;
 			}
+
 			std::string reason;
 			return allowed_by(it->second.methods, it->second.headers, credentials, method, unsafe, reason);
 		}
@@ -336,6 +436,7 @@ namespace yurba::html::js
 			ret.emplace_back("Accept", "*/*");
 			ret.emplace_back("Origin", origin);
 			ret.emplace_back("Access-Control-Request-Method", method);
+
 			if(!unsafe.empty())
 			{
 				std::string list;
@@ -343,6 +444,7 @@ namespace yurba::html::js
 					list += (list.empty() ? "" : ",") + n;
 				ret.emplace_back("Access-Control-Request-Headers", list);
 			}
+
 			return ret;
 		}
 
@@ -356,15 +458,18 @@ namespace yurba::html::js
 				reason = "Response to preflight request doesn't pass access control check: " + why;
 				return false;
 			}
+
 			if(status < 200 || status > 299)
 			{
 				reason = "Response to preflight request doesn't pass access control check: It does not have HTTP ok status.";
 				return false;
 			}
+
 			preflight_entry entry;
 			entry.methods = split_list(header_value(headers, "access-control-allow-methods"), false);
 			entry.headers = split_list(header_value(headers, "access-control-allow-headers"), true);
 			if(!allowed_by(entry.methods, entry.headers, credentials, method, unsafe, reason)) return false;
+
 			// max-age: 5 s by default, 2 hours at most; matches Chrome
 			std::string max_age = trim(header_value(headers, "access-control-max-age"));
 			long long seconds = 5;
@@ -372,6 +477,7 @@ namespace yurba::html::js
 			{
 				seconds = std::min(atoll(max_age.c_str()), 7200LL);
 			}
+
 			if(seconds > 0)
 			{
 				entry.expires = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
@@ -380,6 +486,7 @@ namespace yurba::html::js
 				if(cache.size() > 1000) cache.clear();
 				cache[preflight_key(origin, url, credentials)] = std::move(entry);
 			}
+
 			return true;
 		}
 	} // namespace cors

@@ -36,7 +36,8 @@ if(js.has_animation_frames()) js.run_animation_frame();   // once per displayed 
 - `yurba::html::js::host` is what the engine asks of the program: network, scheduling, repaints, dialogs, permissions, devices.
   Every method except the five above has a default (deny, nothing, in-memory cookies).
 - `yurba::html::js::set_jit_enabled`, `prepare_snapshot` and `trim_caches` are process-wide setup and housekeeping.
-- `yurba::html::js::web_storage`, `idb_store` and `code_cache` keep Web Storage, IndexedDB and bytecode.
+- `yurba::html::js::web_storage`, `idb_store` and `code_cache` keep Web Storage, IndexedDB and bytecode; `lock_store` has
+  the locks of IndexedDB transactions and `navigator.locks`.
 - `yurba::html::js::jsb` is the thin V8 layer, usable for a program's own scripts.
 
 Next: [Building](02-building.md), then the [API](03-api.md).
