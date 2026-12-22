@@ -1004,12 +1004,13 @@ namespace yurba::html::js
 
 		if(root_frame && --root_frame->tasks == 0 && root_frame->rt) root_frame->rt->task_ended();
 
-		// YURBA_HTML_JS_SPARES_REFILL: the next iframes' contexts (~4 MB each) made again once the page is idle (no timer due
-		// within 100 ms, no animation frame asked for)
-		if(k_spare_refill && !loading && !parent_frame && !worker_self && own_rt && own_rt->spare_contexts() < k_spare_contexts &&
-		   rafs.empty() && (next_timer_due() < 0 || next_timer_due() - now() > 100))
+		// The next iframes' contexts (~3 MB each) made again once the page is idle (no timer due within 100 ms, no
+		// animation frame asked for): what a tab lost while it was hidden, or all with YURBA_HTML_JS_SPARES_REFILL
+		if(!loading && !parent_frame && !worker_self && own_rt)
 		{
-			own_rt->prewarm_context(k_spare_contexts);
+			const size_t wanted = k_spare_refill ? k_spare_contexts : own_rt->dropped_spares();
+			if(own_rt->spare_contexts() < wanted && rafs.empty() && (next_timer_due() < 0 || next_timer_due() - now() > 100))
+				own_rt->prewarm_context(wanted);
 		}
 
 		if(!rejections.empty()) report_rejections();

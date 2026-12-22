@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace yurba::html::js
@@ -27,6 +28,21 @@ namespace yurba::html::js
 		// kind: "script", "module" or "dom"
 		std::string key(const char* kind, const std::string& url, const std::string& source);
 		bool load(const std::string& key, std::string& bytecode);
+
+		// a stored entry as a read-only view, for one that stays in use: its pages are the file's, shared by every
+		// process that maps it
+		class mapping
+		{
+			public:
+				virtual ~mapping() = default;
+				virtual std::string_view bytes() const = 0;
+		};
+
+		// null if there is none
+		std::shared_ptr<const mapping> map(const std::string& key);
+		// The entry's file as a read-only section (a HANDLE the caller closes) and its size, for map() in another
+		// process; null if there is none. set_in_memory's cache has a section with a copy.
+		void* section(const std::string& key, uint64_t& size);
 		// Any thread: a cache was stored or used for the URL (a marker file; the content may have changed since).
 		bool url_cached(const char* kind, const std::string& url);
 		void mark_url(const char* kind, const std::string& url);
@@ -69,6 +85,8 @@ namespace yurba::html::js
 			public:
 				virtual ~backend() = default;
 				virtual bool load(const std::string& key, std::string& bytecode) = 0;
+				// section() of the other process, a handle in this one
+				virtual void* section(const std::string& key, uint64_t& size) = 0;
 				virtual void store(const std::string& key, std::string&& bytecode) = 0;
 				virtual bool seen(const std::string& key) = 0;
 				virtual bool url_cached(const char* kind, const std::string& url) = 0;

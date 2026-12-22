@@ -57,44 +57,19 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
-#include <zlib.h>
 
 #include "js_engine_impl.h"
 
-// dom/*.js, deflated by tools/embed-dom.ps1
-extern const unsigned char yurba_html_js_dom_deflated[];
-extern const unsigned int yurba_html_js_dom_deflated_len;
+// dom/*.js, embedded by tools/embed-dom.ps1
+extern const unsigned long long yurba_html_js_dom[];
 extern const unsigned int yurba_html_js_dom_len;
+extern const char yurba_html_js_dom_id[];
 
 namespace
 {
-	const std::string& dom_js_source()
+	std::string_view dom_js_source()
 	{
-		static std::string source;
-		static std::once_flag once;
-		std::call_once(once,
-		               []
-		               {
-						   source.resize(yurba_html_js_dom_len);
-
-						   z_stream zs = {};
-						   if(inflateInit2(&zs, -15) != Z_OK)
-						   {
-							   source.clear();
-							   return;
-						   }
-
-						   zs.next_in = const_cast<Bytef*>(yurba_html_js_dom_deflated);
-						   zs.avail_in = yurba_html_js_dom_deflated_len;
-						   zs.next_out = reinterpret_cast<Bytef*>(source.data());
-						   zs.avail_out = yurba_html_js_dom_len;
-
-						   int ret = inflate(&zs, Z_FINISH);
-						   inflateEnd(&zs);
-
-						   if(ret != Z_STREAM_END || zs.total_out != yurba_html_js_dom_len) source.clear();
-					   });
-		return source;
+		return {reinterpret_cast<const char*>(yurba_html_js_dom), yurba_html_js_dom_len};
 	}
 } // namespace
 
@@ -242,8 +217,7 @@ namespace yurba::html::js
 
 	bool engine::impl::run_dom_js(const context& c)
 	{
-		const std::string& source = dom_js_source();
-		return rt->run_builtin(c, source, "dom.js");
+		return rt->run_builtin(c, dom_js_source(), yurba_html_js_dom_id, "dom.js");
 	}
 
 	// dom.js only defines things; setup that reads the document runs here
@@ -782,7 +756,8 @@ namespace yurba::html::js
 		static const bool workers = !getenv("YURBA_HTML_JS_NO_WORKER_SNAPSHOT");
 
 		auto t0 = std::chrono::steady_clock::now();
-		bool ok = jsb::build_snapshot(refs, setup_snapshot, dom_js_source(), workers ? setup_worker_snapshot : nullptr);
+		bool ok =
+			jsb::build_snapshot(refs, setup_snapshot, dom_js_source(), yurba_html_js_dom_id, workers ? setup_worker_snapshot : nullptr);
 
 		if(const char* log = getenv("YURBA_HTML_JS_INITLOG"))
 		{

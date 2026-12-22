@@ -513,15 +513,15 @@
       const type = handlerTypes[n] || n;
       let handler = null;
 
-      defProp(global, 'on' + n, {
-        get: () => handler,
-        set: v => {
+      const { get, set } = Object.getOwnPropertyDescriptor({
+        get ['on' + n]() { return handler; },
+        set ['on' + n](v) {
           handler = typeof v === 'function' ? v : null;
           handlerSlot(global, type, handler !== null);
-        },
-        configurable: true,
-        enumerable: true
-      });
+        }
+      }, 'on' + n);
+
+      defProp(global, 'on' + n, { get, set, configurable: true, enumerable: true });
     }
   }
 

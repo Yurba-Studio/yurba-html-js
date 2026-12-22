@@ -14,6 +14,10 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 
 namespace fs = std::filesystem;
 
@@ -156,7 +160,7 @@ namespace yurba::html::js
 				return s;
 			}
 
-			uint64_t checksum(const std::string& data)
+			uint64_t checksum(std::string_view data)
 			{
 				return xxh64(data.data(), data.size(), 0);
 			}
@@ -564,6 +568,123 @@ namespace yurba::html::js
 			fs::last_write_time(path, fs::file_time_type::clock::now(), ec);
 			s.hits++;
 			return true;
+		}
+
+		namespace
+		{
+			class file_view : public mapping
+			{
+				public:
+					file_view(const char* view, size_t size) : m_view(view), m_size(size) {}
+
+					~file_view() override { UnmapViewOfFile(m_view); }
+
+					file_view(const file_view&) = delete;
+					file_view& operator=(const file_view&) = delete;
+
+					std::string_view bytes() const override { return {m_view + sizeof(header), m_size - sizeof(header)}; }
+
+					bool valid() const
+					{
+						header h;
+						memcpy(&h, m_view, sizeof(h));
+
+						return !memcmp(h.magic, magic, 4) && h.version == format_version && h.size == bytes().size() &&
+						       h.checksum == checksum(bytes());
+					}
+
+				private:
+					const char* m_view;
+					size_t m_size;
+			};
+
+			HANDLE memory_section(state& s, const std::string& key, uint64_t& size)
+			{
+				std::lock_guard<std::mutex> guard(s.mutex);
+
+				auto it = s.mem.find(key);
+				if(it == s.mem.end()) return nullptr;
+
+				const std::string& bytes = it->second.bytes;
+				it->second.use = ++s.mem_use;
+				size = sizeof(header) + bytes.size();
+
+				HANDLE section =
+					CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, (DWORD) (size >> 32), (DWORD) size, nullptr);
+				if(!section) return nullptr;
+
+				void* view = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, 0);
+				if(!view)
+				{
+					CloseHandle(section);
+					return nullptr;
+				}
+
+				header h;
+				memcpy(h.magic, magic, 4);
+				h.version = format_version;
+				h.size = bytes.size();
+				h.checksum = checksum(bytes);
+
+				memcpy(view, &h, sizeof(h));
+				memcpy(static_cast<char*>(view) + sizeof(h), bytes.data(), bytes.size());
+				UnmapViewOfFile(view);
+
+				return section;
+			}
+		} // namespace
+
+		void* section(const std::string& key, uint64_t& size)
+		{
+			if(auto b = remote()) return b->section(key, size);
+
+			state& s = st();
+			if(!s.enabled) return nullptr;
+			if(s.memory) return memory_section(s, key, size);
+
+			fs::path path;
+			{
+				std::lock_guard<std::mutex> guard(s.mutex);
+				path = file_of(s.dir, key);
+			}
+
+			HANDLE file =
+				CreateFileW(path.c_str(), GENERIC_READ | FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+			if(file == INVALID_HANDLE_VALUE) return nullptr;
+
+			// trim() drops the files unused the longest
+			FILETIME now;
+			GetSystemTimeAsFileTime(&now);
+			SetFileTime(file, nullptr, nullptr, &now);
+
+			LARGE_INTEGER length = {};
+			HANDLE found = nullptr;
+			if(GetFileSizeEx(file, &length) && length.QuadPart > (LONGLONG) sizeof(header) && length.QuadPart < (1ll << 31))
+			{
+				size = (uint64_t) length.QuadPart;
+				found = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+			}
+
+			// the section keeps the file open
+			CloseHandle(file);
+			return found;
+		}
+
+		std::shared_ptr<const mapping> map(const std::string& key)
+		{
+			uint64_t size = 0;
+			HANDLE from = section(key, size);
+			if(!from) return nullptr;
+
+			const char* view = size > sizeof(header) && size < (1ull << 31)
+			                       ? (const char*) MapViewOfFile(from, FILE_MAP_READ, 0, 0, (size_t) size)
+			                       : nullptr;
+			CloseHandle(from);
+			if(!view) return nullptr;
+
+			auto file = std::make_shared<file_view>(view, (size_t) size);
+			return file->valid() ? file : nullptr;
 		}
 
 		void store(const std::string& key, std::string&& bytecode)

@@ -952,6 +952,8 @@ namespace yurba::html::js
 				// made lazily) and a whole snapshot context here; bot checks time iframes they create (Google's BotGuard)
 				void prewarm_context(size_t count);
 				size_t spare_contexts() const;
+				// how many set_background(true) dropped (~3 MB each), for prewarm_context once the tab is shown and idle
+				size_t dropped_spares() const;
 				// the heap the snapshot's contexts take (each frame's and spare one, as made: dom.js's own objects), which
 				// Chrome's heap has none of; 0 without the snapshot
 				double snapshot_heap() const;
@@ -997,7 +999,8 @@ namespace yurba::html::js
 				// (outermost first) on its scope chain and its source named url
 				value compile_function(const context& c, const std::string& code, const std::string& name,
 				                       const std::vector<std::string>& params, const std::vector<value>& scopes, const std::string& url);
-				bool run_builtin(const context& c, const std::string& source, const char* name);
+				// source: see run_plain; id: names its text in the code cache
+				bool run_builtin(const context& c, std::string_view source, const char* id, const char* name);
 				// async returns a promise of {value}
 				value eval_console(const context& c, const std::string& code, bool async);
 
@@ -1006,11 +1009,11 @@ namespace yurba::html::js
 		};
 
 		// Process-wide, built once. refs: native callbacks the context uses, the same for every isolate.
-		// setup_source: what setup runs (dom.js), part of the blob's code cache key. worker_setup: a second context, for
+		// setup_source: what setup runs with run_plain (dom.js), setup_id: its part of the blob's code cache key. worker_setup: a second context, for
 		// workers' runtimes (dom.js takes other branches in a worker). One blob for both: isolates made from two blobs
 		// broke V8's shared string table (crashes in Isolate::New).
-		bool build_snapshot(const std::vector<intptr_t>& refs, bool (*setup)(const context& c), const std::string& setup_source,
-		                    bool (*worker_setup)(const context& c) = nullptr);
+		bool build_snapshot(const std::vector<intptr_t>& refs, bool (*setup)(const context& c), std::string_view setup_source,
+		                    const char* setup_id, bool (*worker_setup)(const context& c) = nullptr);
 		// Network thread: chunks of a preloaded script body for stream_script, then its end. run_script uses the
 		// worker's compile only if its code is exactly these bytes.
 		void script_data(const std::string& url, const char* data, size_t len);
@@ -1024,8 +1027,9 @@ namespace yurba::html::js
 		void thread_idle();
 		// which: 0 the snapshot, 1 its workers' context
 		bool has_snapshot(int which = 0);
-		// for snapshot setup; false: the exception is in the caller's try_catch
-		bool run_plain(const context& c, const std::string& source, const char* name);
+		// For snapshot setup; false: the exception is in the caller's try_catch. source is ASCII that lives as long as the
+		// process, always the same: V8 reads it in place, in every isolate.
+		bool run_plain(const context& c, std::string_view source, const char* name);
 
 		inline scope::scope(runtime* rt, const v8::Global<v8::Context>& g)
 		{

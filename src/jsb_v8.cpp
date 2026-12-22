@@ -273,6 +273,36 @@ namespace yurba::html::js
 				return v8::String::NewFromUtf8(iso, s.data(), v8::NewStringType::kNormal, (int) s.size()).FromMaybe(v8::String::Empty(iso));
 			}
 
+			// the embedded script (run_plain), never freed; the snapshot refers to it by its place in g_snap_refs
+			class embedded_source : public v8::String::ExternalOneByteStringResource
+			{
+				public:
+					explicit embedded_source(std::string_view text) : m_text(text) {}
+
+					const char* data() const override { return m_text.data(); }
+
+					size_t length() const override { return m_text.size(); }
+
+					size_t EstimateMemoryUsage() const override { return 0; }
+
+				protected:
+					void Dispose() override {}
+
+				private:
+					std::string_view m_text;
+			};
+
+			embedded_source* embedded(std::string_view text)
+			{
+				static embedded_source* const source = new embedded_source(text);
+				return source;
+			}
+
+			v8::Local<v8::String> embedded_str(v8::Isolate* iso, std::string_view text)
+			{
+				return v8::String::NewExternalOneByte(iso, embedded(text)).FromMaybe(v8::String::Empty(iso));
+			}
+
 			std::string utf8(v8::Isolate* iso, v8::Local<v8::Value> v)
 			{
 				if(v.IsEmpty() || !v->IsString()) return {};
@@ -782,6 +812,7 @@ namespace yurba::html::js
 				int snapshot_context = 0;
 				// prewarm_context()'s contexts, taken by the next new_context calls
 				std::vector<v8::Global<v8::Context>> spares;
+				size_t dropped_spares = 0;
 				// contexts deserialized from the snapshot and the largest heap one took (a GC while it deserializes
 				// makes a reading smaller; deserializing makes no garbage)
 				size_t snapshot_contexts = 0;
@@ -1436,8 +1467,9 @@ namespace yurba::html::js
 			std::mutex g_snap_lock;
 			std::atomic<int> g_snap_state{0}; // 0 not made, 1 ready, -1 failed
 			v8::StartupData g_snap_blob{nullptr, 0};
-			std::vector<intptr_t> g_snap_refs;      // null-terminated
-			std::atomic<bool> g_snap_worker{false}; // the blob has the workers' context
+			std::shared_ptr<const code_cache::mapping> g_snap_file; // what g_snap_blob is in, if it came from the code cache
+			std::vector<intptr_t> g_snap_refs;                      // null-terminated
+			std::atomic<bool> g_snap_worker{false};                 // the blob has the workers' context
 		} // namespace
 
 		bool has_snapshot(int which)
@@ -1445,11 +1477,11 @@ namespace yurba::html::js
 			return g_snap_state.load() > 0 && (which == 0 || g_snap_worker.load());
 		}
 
-		bool run_plain(const context& c, const std::string& source, const char* name)
+		bool run_plain(const context& c, std::string_view source, const char* name)
 		{
 			v8::Isolate* iso = c.isolate();
 			v8::ScriptOrigin origin(v8str(iso, name));
-			v8::ScriptCompiler::Source src(v8str(iso, source), origin);
+			v8::ScriptCompiler::Source src(embedded_str(iso, source), origin);
 			v8::Local<v8::Script> script;
 			if(!v8::ScriptCompiler::Compile(c.raw(), &src).ToLocal(&script)) return false;
 
@@ -1474,8 +1506,8 @@ namespace yurba::html::js
 			return buf;
 		}
 
-		bool build_snapshot(const std::vector<intptr_t>& refs, bool (*setup)(const context& c), const std::string& setup_source,
-		                    bool (*worker_setup)(const context& c))
+		bool build_snapshot(const std::vector<intptr_t>& refs, bool (*setup)(const context& c), std::string_view setup_source,
+		                    const char* setup_id, bool (*worker_setup)(const context& c))
 		{
 			std::lock_guard<std::mutex> g(g_snap_lock);
 			if(g_snap_state.load() != 0) return g_snap_state.load() > 0;
@@ -1488,6 +1520,7 @@ namespace yurba::html::js
 			// the accessors of document's named items, for a context serialized once a page named something
 			g_snap_refs.push_back(runtime::document_item_ref(0));
 			g_snap_refs.push_back(runtime::document_item_ref(1));
+			g_snap_refs.push_back(reinterpret_cast<intptr_t>(embedded(setup_source)));
 			g_snap_refs.push_back(0);
 
 			// The blob goes in the code cache: building it takes ~250 ms, and a per-process blob has its own read-only
@@ -1502,27 +1535,25 @@ namespace yurba::html::js
 
 				const std::string identity = build + "|jit" + std::to_string((int) g_jit_wanted.load()) + "|refs" +
 				                             std::to_string(refs.size()) + "|" + flags + (worker_setup ? "|worker" : "");
-				key = code_cache::key("v8snapshot", identity, setup_source);
+				key = code_cache::key("v8snapshot", identity, setup_id);
 
-				std::string bytes;
+				// mapped: V8 reads the blob for every new context, and all processes share its pages
+				auto file = code_cache::map(key);
+
 				// the last byte: how many contexts the blob has
-				if(code_cache::load(key, bytes) && bytes.size() > 1 && bytes.size() < (1u << 30))
+				if(file && file->bytes().size() > 1 && file->bytes().size() < (1u << 30))
 				{
-					g_snap_worker = bytes.back() >= 2;
-					bytes.pop_back();
-
-					char* data = new char[bytes.size()];
-					memcpy(data, bytes.data(), bytes.size());
-					v8::StartupData blob{data, (int) bytes.size()};
+					const std::string_view bytes = file->bytes();
+					v8::StartupData blob{bytes.data(), (int) bytes.size() - 1};
 
 					if(blob.IsValid())
 					{
+						g_snap_worker = bytes.back() >= 2;
 						g_snap_blob = blob;
+						g_snap_file = std::move(file);
 						g_snap_state = 1;
 						return true;
 					}
-
-					delete[] data;
 				}
 			}
 
@@ -1733,6 +1764,34 @@ namespace yurba::html::js
 			m->watchdog = std::thread([this] { m->watchdog_loop(); });
 		}
 
+		// YURBA_HTML_JS_HEAPSNAPSHOT=<file>: each isolate's heap as its page goes, in DevTools' format, over the last one
+		static void write_heap_snapshot(v8::Isolate* iso)
+		{
+			const char* path = getenv("YURBA_HTML_JS_HEAPSNAPSHOT");
+			FILE* f = path ? fopen(path, "wb") : nullptr;
+			if(!f) return;
+
+			struct stream : v8::OutputStream
+			{
+					FILE* file = nullptr;
+
+					int GetChunkSize() override { return 1 << 20; }
+
+					void EndOfStream() override {}
+
+					WriteResult WriteAsciiChunk(char* data, int size) override
+					{
+						return fwrite(data, 1, (size_t) size, file) == (size_t) size ? kContinue : kAbort;
+					}
+			} out;
+
+			out.file = f;
+
+			v8::HandleScope hs(iso);
+			iso->GetHeapProfiler()->TakeHeapSnapshot()->Serialize(&out, v8::HeapSnapshot::kJSON);
+			fclose(f);
+		}
+
 		runtime::~runtime()
 		{
 			if(m->idle)
@@ -1751,6 +1810,11 @@ namespace yurba::html::js
 
 			{
 				v8::Locker lock(m->iso);
+				{
+					v8::Isolate::Scope is(m->iso);
+					write_heap_snapshot(m->iso);
+				}
+
 				if(m->profiler)
 				{
 					v8::Isolate::Scope is(m->iso);
@@ -1880,6 +1944,8 @@ namespace yurba::html::js
 		{
 			if(!m->from_snapshot) return;
 
+			m->dropped_spares = 0;
+
 			v8::Isolate* iso = m->iso;
 			v8::Locker lock(iso);
 			v8::Isolate::Scope is(iso);
@@ -1896,6 +1962,11 @@ namespace yurba::html::js
 		size_t runtime::spare_contexts() const
 		{
 			return m->spares.size();
+		}
+
+		size_t runtime::dropped_spares() const
+		{
+			return m->idle && m->idle->background ? 0 : m->dropped_spares;
 		}
 
 		intptr_t runtime::named_object_ref()
@@ -2021,6 +2092,9 @@ namespace yurba::html::js
 			m->idle->background = background;
 			m->iso->SetPriority(background ? v8::Isolate::Priority::kBestEffort : v8::Isolate::Priority::kUserBlocking);
 			if(!background) return;
+
+			m->dropped_spares = std::max(m->dropped_spares, m->spares.size());
+			m->spares.clear();
 
 			{
 				std::lock_guard<std::mutex> g(g_idle_lock);
@@ -2366,7 +2440,7 @@ namespace yurba::html::js
 			return ok;
 		}
 
-		bool runtime::run_builtin(const context& c, const std::string& source, const char* name)
+		bool runtime::run_builtin(const context& c, std::string_view source, const char* id, const char* name)
 		{
 			v8::Isolate* iso = m->iso;
 			if(!m->builtin.IsEmpty() && m->builtin_name == name)
@@ -2386,7 +2460,7 @@ namespace yurba::html::js
 
 			if(cached.empty() && code_cache::enabled())
 			{
-				key = code_cache::key("v8dom", name, source);
+				key = code_cache::key("v8dom", name, id);
 				code_cache::load(key, cached);
 			}
 
@@ -2395,7 +2469,7 @@ namespace yurba::html::js
 				                                          v8::ScriptCompiler::CachedData::BufferNotOwned);
 
 			v8::ScriptOrigin origin(v8str(iso, name));
-			v8::ScriptCompiler::Source src(v8str(iso, source), origin, data);
+			v8::ScriptCompiler::Source src(embedded_str(iso, source), origin, data);
 			v8::Local<v8::UnboundScript> unbound;
 			if(!v8::ScriptCompiler::CompileUnboundScript(
 					iso, &src, data ? v8::ScriptCompiler::kConsumeCodeCache : v8::ScriptCompiler::kNoCompileOptions)
@@ -2415,7 +2489,7 @@ namespace yurba::html::js
 				if(out && out->length > 0)
 				{
 					std::string bytes(reinterpret_cast<const char*>(out->data), out->length);
-					if(code_cache::enabled()) code_cache::store(code_cache::key("v8dom", name, source), std::string(bytes));
+					if(code_cache::enabled()) code_cache::store(code_cache::key("v8dom", name, id), std::string(bytes));
 
 					std::lock_guard<std::mutex> g(g_builtin_lock);
 					g_builtin_cache = std::move(bytes);

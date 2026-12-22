@@ -93,7 +93,7 @@
     if (plan.extra.length && lh.hideNames) lh.hideNames(o, plan.extra);
     if (plan.missing.length && lh.chromeNamesKey) {
       define(o, lh.chromeNamesKey, {
-        value: { list: plan.names, listSet: plan.chromeNames, missing: new Set(plan.missing) },
+        value: { list: plan.names, missing: new Set(plan.missing) },
         configurable: true,
       });
     }

@@ -398,8 +398,7 @@
       return G.apply(null, args);
     };
 
-    defProp(f, 'length', { value: n, configurable: true });
-    return f;
+    return lh.method(name, n, f);
   }
 
   const RAW = {};

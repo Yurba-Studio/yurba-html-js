@@ -160,14 +160,17 @@
   if (!lh.functionToString) return;
 
   function rename(fn, name) {
+    if (fn.name === name) return;
+
     try {
       Object.defineProperty(fn, 'name', { value: name, configurable: true });
     } catch (e) { }
   }
 
+  // hidden fields keep the names they have: no page sees them
   function nameMembers(o) {
     for (const k of Reflect.ownKeys(o)) {
-      if (k === 'constructor') continue;
+      if (k === 'constructor' || k[0] === '_') continue;
 
       const d = getOwn(o, k);
       if (!d) continue;
@@ -195,17 +198,24 @@
     nameMembers(o);
   }
 
-  visit(global);
-  for (const k of Object.getOwnPropertyNames(global)) {
-    if (!/^[A-Z]/.test(k)) continue;
+  function visitAll() {
+    visit(global);
+    for (const k of Object.getOwnPropertyNames(global)) {
+      if (!/^[A-Z]/.test(k)) continue;
 
-    const d = getOwn(global, k);
-    const C = d && d.value;
-    if (typeof C !== 'function') continue;
+      const d = getOwn(global, k);
+      const C = d && d.value;
+      if (typeof C !== 'function') continue;
 
-    visit(C);
-    visit(C.prototype);
+      visit(C);
+      visit(C.prototype);
+    }
+
+    seen.clear();
   }
+
+  // without lh.sourceOf nothing below wraps them
+  if (!lh.sourceOf) visitAll();
 
   // .length is the IDL's count of required arguments; our functions often declare optional ones
   const lengths = {
@@ -278,7 +288,7 @@
     if (typeof fn !== 'function') return;
 
     try {
-      Object.defineProperty(fn, 'length', { value: n, configurable: true });
+      if (fn.length !== n) Object.defineProperty(fn, 'length', { value: n, configurable: true });
     } catch (e) { }
 
     if (fn.name === '' || (fn.name !== name && /^[A-Z]/.test(name))) rename(fn, name);
@@ -324,18 +334,11 @@
   // a function a page could construct: it has a prototype property, and it isn't a class of ours
   const constructible = f => hasOwn.call(f, 'prototype') && f.prototype && Object.getOwnPropertyNames(f.prototype).length <= 1;
 
-  function sameLength(w, f) {
-    try {
-      Object.defineProperty(w, 'length', { value: f.length, configurable: true });
-    } catch (e) { }
-    return w;
+  function asMethod(fn, key) {
+    return lh.method(fn.name && fn.name !== 'value' ? fn.name : key, fn.length, fn);
   }
 
-  function asMethod(fn, key) {
-    const w = { [key](...args) { return fn.apply(this, args); } }[key];
-    rename(w, fn.name || key);
-    return sameLength(w, fn);
-  }
+  const accessorName = (f, kind, key) => f.name.startsWith(kind) ? f.name : kind + key;
 
   // The guard is one comparison with the prototype that holds the accessor (what C.prototype.x reads); a getter that
   // throws on another non-instance gets Chrome's error instead of its own. Event dispatch and tree walks read these
@@ -353,7 +356,7 @@
       }
     }, key).get : getOwn({ get [key]() { return get.call(this); } }, key).get;
 
-    rename(w, get.name || 'get ' + key);
+    rename(w, accessorName(get, 'get ', key));
     return w;
   }
 
@@ -366,7 +369,7 @@
     }, key).set
       : getOwn({ set [key](v) { set.call(this, v); } }, key).set;
 
-    rename(w, set.name || 'set ' + key);
+    rename(w, accessorName(set, 'set ', key));
     return w;
   }
 
@@ -428,6 +431,11 @@
     // Node's getters walk the tree in hot loops: they keep their shape, without the prototype check
     if (C.prototype && C !== global.Window) shapeMembers(C.prototype, C !== global.Node);
   }
+
+  shaped.clear();
+
+  // the rest: shapeMembers names what it wraps
+  visitAll();
 
   // Chrome's WebIDL members are enumerable: for (k in document.body) lists every method and attribute; ours, class
   // members, are not

@@ -259,6 +259,89 @@
   const defProp = Object.defineProperty;
   const defGetter = (obj, name, get, set) => defProp(obj, name, { get, set, configurable: true, enumerable: true });
 
+  const rApply = Reflect.apply;
+  const foreign = (self, receiver) => self !== null && receiver !== self && receiver !== undefined && receiver !== null;
+
+  // A method named key, with length n, that runs fn. A function whose name or length is redefined gets a map and a
+  // property table of its own (170 bytes, and there are thousands), so each length has its literal.
+  // min, self: with fewer arguments, or on another receiver than self (null: any), refuse(receiver, count) answers.
+  lh.method = (key, n, fn, min = 0, self = null, refuse = undefined) => {
+    switch (n) {
+      case 0:
+        return {
+          [key]() {
+            if (arguments.length < min || foreign(self, this)) return refuse(this, arguments.length);
+
+            return rApply(fn, this, arguments);
+          }
+        }[key];
+
+      case 1:
+        return {
+          [key](a) {
+            if (arguments.length < min || foreign(self, this)) return refuse(this, arguments.length);
+
+            return rApply(fn, this, arguments);
+          }
+        }[key];
+
+      case 2:
+        return {
+          [key](a, b) {
+            if (arguments.length < min || foreign(self, this)) return refuse(this, arguments.length);
+
+            return rApply(fn, this, arguments);
+          }
+        }[key];
+
+      case 3:
+        return {
+          [key](a, b, c) {
+            if (arguments.length < min || foreign(self, this)) return refuse(this, arguments.length);
+
+            return rApply(fn, this, arguments);
+          }
+        }[key];
+
+      case 4:
+        return {
+          [key](a, b, c, d) {
+            if (arguments.length < min || foreign(self, this)) return refuse(this, arguments.length);
+
+            return rApply(fn, this, arguments);
+          }
+        }[key];
+
+      case 5:
+        return {
+          [key](a, b, c, d, e) {
+            if (arguments.length < min || foreign(self, this)) return refuse(this, arguments.length);
+
+            return rApply(fn, this, arguments);
+          }
+        }[key];
+
+      case 6:
+        return {
+          [key](a, b, c, d, e, f) {
+            if (arguments.length < min || foreign(self, this)) return refuse(this, arguments.length);
+
+            return rApply(fn, this, arguments);
+          }
+        }[key];
+    }
+
+    const f = {
+      [key](...args) {
+        if (args.length < min || foreign(self, this)) return refuse(this, args.length);
+
+        return rApply(fn, this, args);
+      }
+    }[key];
+
+    return defProp(f, 'length', { value: n, configurable: true });
+  };
+
   // a CSP without 'unsafe-eval' replaces the global one
   const NativeFunction = Function;
 

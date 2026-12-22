@@ -10246,16 +10246,16 @@
       let handler = null;
       let assigned = false;
 
-      defProp(global, 'on' + n, {
-        get: () => assigned ? handler : lh.bodyWindowHandler(n),
-        set: v => {
+      const { get, set } = Object.getOwnPropertyDescriptor({
+        get ['on' + n]() { return assigned ? handler : lh.bodyWindowHandler(n); },
+        set ['on' + n](v) {
           handler = typeof v === 'function' ? v : null;
           assigned = true;
           lh.handlerSlot(global, n, handler !== null);
-        },
-        configurable: true,
-        enumerable: true
-      });
+        }
+      }, 'on' + n);
+
+      defProp(global, 'on' + n, { get, set, configurable: true, enumerable: true });
 
       reset[n] = has => {
         handler = null;

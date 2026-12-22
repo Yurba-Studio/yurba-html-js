@@ -122,8 +122,11 @@ Two paths a map runs hundreds of times per frame have shortcuts:
 
 ### How `dom.js` gets into the library
 
-`tools/embed-dom.ps1` writes `generated/dom_js.cpp` in the build folder: the files of `src/dom/` in name order, each followed by a newline, compressed with raw DEFLATE. Every character above U+007F is written as `\uXXXX`, so
-V8 keeps the source as a one-byte string (1.45 MB instead of 2.9 MB in every isolate's heap); the escapes read the
+`tools/embed-dom.ps1` writes `generated/dom_js.cpp` in the build folder: the files of `src/dom/` in name order, each
+followed by a newline, as plain text in the program's constant data. Every character above U+007F is written as
+`\uXXXX`, so the source is one byte per character and V8 reads it where it is
+([external string](https://v8.github.io/api/head/classv8_1_1String_1_1ExternalOneByteStringResource.html)): all
+isolates and processes share the pages of the program file. The escapes read the
 same in strings, regular expressions, template literals and comments. The build runs the script whenever a file in
 `YURBA_DOM_JS` (`CMakeLists.txt`) or the script itself changes; a new file in `src/dom/` belongs in that list.
 
@@ -292,13 +295,24 @@ because isolates made from two blobs broke V8's shared string table.
 
 The blob is kept in the code cache, keyed by the DOM sources, the V8 flags and the module that links the library:
 building it takes about 600 ms, and a blob made in each process would have its own read-only space checksum, which
-makes V8 reject every cached script.
+makes V8 reject every cached script. A process that finds the blob in the cache maps the file
+(`code_cache::map`), so all processes share its pages; the process that builds it keeps its own copy until it ends.
+
+Each window's context costs about 2.3 MB of V8 heap, so `dom.js` keeps its functions small:
+
+- a function whose `name` or `length` is redefined gets a map and a property table of its own (170 bytes).
+  `lh.method(key, n, fn)` makes a method with the right name and length from the start, and an accessor takes its name
+  from a computed key (`get ['on' + n]() {}`);
+- tables that only start-up code reads (`T`, `STUBS`, `ORDER`) are dropped once read.
+
+`YURBA_HTML_JS_HEAPSNAPSHOT` shows what a context holds.
 
 ## Memory
 
 `trim_caches()` runs a memory-reducing GC (as Chrome's memory reducer) in isolates that went quiet after their load,
 drops preloaded script bodies and sheets nobody took, and lets IndexedDB data nobody used for a while leave memory.
-`engine::set_background(true)` makes V8 favour memory and shrink its heap. A media player paused for a while is asked
+`engine::set_background(true)` makes V8 favour memory and shrink its heap, and drops the contexts prepared for iframes;
+they are made again once the page is shown and idle. A media player paused for a while is asked
 to release its decoder (`media_player::suspend`), and so is a silent one playing in a hidden page after 2 s.
 
 ## Frames and workers
@@ -457,6 +471,7 @@ fixes.
 | `YURBA_HTML_JS_INITLOG=<file>` | Snapshot build time and the DOM files' time per engine |
 | `YURBA_HTML_JSPROF=1` | Script profile to stderr at exit (self and total time by function and file) |
 | `YURBA_HTML_QUERYLOG=1` | Selector query times to stderr at exit, the top 30 selectors (`YURBA_HTML_QUERYLOG_ALL`: all) |
+| `YURBA_HTML_JS_HEAPSNAPSHOT=<file>` | Heap snapshot of each isolate as its page goes, written over the one before; opens in Chrome DevTools (Memory) |
 | `YURBA_HTML_JS_CPUPROF=<file>` | Sampling CPU profile of each isolate, appended as text: functions by self and total time; `YURBA_HTML_JS_CPUPROF_SECONDS=<s>` stops it after that long, `YURBA_HTML_JS_CPUPROF_SKIP=<s>` drops the first seconds, `YURBA_HTML_JS_CPUPROF_UNDER=<function>` counts only what runs under that function, `YURBA_HTML_JS_CPUPROF_TOP=<n>` lists n functions (60), `YURBA_HTML_JS_CPUPROF_SCRIPT=<text>` profiles only while a script whose URL has that text runs |
 | `YURBA_BROWSER_MEMLOG=<file>` | Appends each isolate's heap and cage size when it is disposed |
 | `YURBA_HTML_MEDIA_IDLE_MS=<ms>` | How long a paused player waits before it releases its decoder (default 15000) |

@@ -48,9 +48,7 @@
         throw illegal();
       };
 
-      const fn = { [k](...args) { return body.apply(this, args); } }[k];
-
-      define(fn, 'length', { value: len, configurable: true });
+      const fn = lh.method(k, len, body);
       define(holder, k, { value: fn, writable: !kind.includes('r'), ...f });
     } else if (kind[0] === 'g' || kind[0] === 's') {
       const get = kind.includes('g') ? getOwn({ get [k]() { throw illegal(); } }, k).get : undefined;
@@ -166,21 +164,17 @@
       Object.prototype.isPrototypeOf.call(holder, self);
 
     if (kind[0] === 'm') {
-      const fn = {
-        [k]() {
-          if (!own(this)) throw illegal();
+      const fn = lh.method(k, parseInt(kind.slice(1), 10) || 0, function () {
+        if (!own(this)) throw illegal();
 
-          if (k in REJECTS) {
-            return Promise.reject(REJECTS[k]
-              ? new global.DOMException("Failed to execute '" + k + "' on '" + n + "': " + REJECTS[k], 'NotSupportedError')
-              : notSupported(n, k));
-          }
-
-          throw notSupported(n, k);
+        if (k in REJECTS) {
+          return Promise.reject(REJECTS[k]
+            ? new global.DOMException("Failed to execute '" + k + "' on '" + n + "': " + REJECTS[k], 'NotSupportedError')
+            : notSupported(n, k));
         }
-      }[k];
 
-      define(fn, 'length', { value: parseInt(kind.slice(1), 10) || 0, configurable: true });
+        throw notSupported(n, k);
+      });
       define(holder, k, { value: fn, writable: !kind.includes('r'), ...f });
     } else if (kind[0] === 'g' || kind[0] === 's') {
       const handler = /^on[a-z]+$/.test(k);
