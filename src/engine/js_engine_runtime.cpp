@@ -992,6 +992,23 @@ namespace yurba::html::js
 		}
 	}
 
+	void engine::impl::report_changes()
+	{
+		const bool layout = changed_layout;
+		changed_layout = changed_paint = false;
+
+		if(!loading)
+		{
+			h->content_changed(layout);
+		}
+		else if(load_pending)
+		{
+			// the host has shown the page already: it is told when the deferred scripts are done
+			changed_loading = true;
+			changed_loading_layout |= layout;
+		}
+	}
+
 	void engine::impl::end_task()
 	{
 		if(--depth > 0) return;
@@ -1021,12 +1038,7 @@ namespace yurba::html::js
 		flush_svgs();
 		if(!webgl.empty()) flush_webgl();
 
-		if(changed_layout || changed_paint)
-		{
-			bool layout = changed_layout;
-			changed_layout = changed_paint = false;
-			if(!loading) h->content_changed(layout);
-		}
+		if(changed_layout || changed_paint) report_changes();
 
 		if(!loading && !rafs.empty()) h->animation_frames_requested();
 		if(!loading && next_timer_due() >= 0 && !frozen) h->schedule(std::max(0.0, next_timer_due() - now()));
@@ -1044,12 +1056,7 @@ namespace yurba::html::js
 	{
 		if(this != except && depth == 0) flush_svgs();
 
-		if(this != except && depth == 0 && (changed_layout || changed_paint))
-		{
-			bool layout = changed_layout;
-			changed_layout = changed_paint = false;
-			if(!loading) h->content_changed(layout);
-		}
+		if(this != except && depth == 0 && (changed_layout || changed_paint)) report_changes();
 
 		for(auto* c : child_frames)
 			c->flush_frames(except);

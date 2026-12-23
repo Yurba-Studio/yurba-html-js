@@ -1354,6 +1354,9 @@ namespace yurba::html::js
 			int depth = 0; // nesting of calls into JS
 			int tasks = 0; // root only: running tasks of its document and frames
 			bool changed_layout = false;
+			// changes a shown page made before its deferred scripts were done
+			bool changed_loading = false;
+			bool changed_loading_layout = false;
 			uint32_t dom_generation = 0;
 			bool data_kinds = false; // some texts are CDATA sections, some comments instructions: the script knows which
 			// child list changes only, so style writes don't invalidate childNodes
@@ -1609,6 +1612,7 @@ namespace yurba::html::js
 			void load_detached_images();
 
 			void end_task();
+			void report_changes();
 
 			void flush_frames(impl* except);
 

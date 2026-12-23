@@ -1831,6 +1831,9 @@ namespace yurba::html::js
 		h->frames_changed();
 		changed_layout = changed_paint = false;
 
+		if(changed_loading) h->content_changed(changed_loading_layout);
+		changed_loading = changed_loading_layout = false;
+
 		if(next_timer_due() >= 0 && !frozen) h->schedule(std::max(0.0, next_timer_due() - now()));
 		if(!rafs.empty()) h->animation_frames_requested();
 

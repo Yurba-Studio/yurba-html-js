@@ -10643,6 +10643,12 @@
     });
   }
 
+  // the root's scrollbars go while another element covers the screen (master_css.h)
+  function markFullscreenRoot() {
+    const root = lh.root();
+    if (root) lh.setPseudoClass(root, '-webkit-full-screen-ancestor', !!fullscreenEl && fullscreenEl !== root);
+  }
+
   function leaveFullscreen(tellHost) {
     const el = fullscreenEl;
     if (!el) return;
@@ -10655,6 +10661,7 @@
       lh.topLayer(el, false);
     }
 
+    markFullscreenRoot();
     if (tellHost && !fullscreenEl) lh.fullscreen(false);
     if (lh.tagName(el) === 'iframe') lh.frameFullscreenExit(el);
     fullscreenChanged(el);
@@ -10675,6 +10682,7 @@
       lh.topLayer(el, true);
     }
 
+    markFullscreenRoot();
     lh.fullscreen(true);
     fullscreenChanged(el);
   }
