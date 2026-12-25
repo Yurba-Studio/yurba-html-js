@@ -2563,6 +2563,7 @@ namespace yurba::html::js
 			static value n_set_text(const args& in);
 
 			void set_text_now(node_data* nd, const std::string& text);
+			template <class Texts> void style_new_texts(const element::ptr& el, const Texts& texts);
 
 			static value n_attr_count(const args& in);
 

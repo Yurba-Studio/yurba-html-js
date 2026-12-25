@@ -1233,6 +1233,18 @@ namespace yurba::html::js
 		return value();
 	}
 
+	// texts put into el: unless text_sensitive_styles(), its matched rules don't depend on them, and they only take its
+	// text style
+	template<class Texts>
+	void engine::impl::style_new_texts(const element::ptr& el, const Texts& texts)
+	{
+		auto tag = el->as_html_tag();
+		if(!tag || !tag->styles_computed() || !el->initialized() || tag->text_sensitive_styles()) return doc->refresh_style(el, true);
+
+		for(const auto& text : texts)
+			text->compute_styles(false);
+	}
+
 	void engine::impl::set_data_now(node_data* nd, const std::string& text)
 	{
 		impl* m = this;
@@ -1262,19 +1274,7 @@ namespace yurba::html::js
 		m->repoint(nd, new_pieces.front());
 		m->link(parent, nd->el);
 
-		// unless text_sensitive_styles(), the parent's matched rules don't depend on its text: the new pieces only
-		// take its text style
-		auto ptag = parent->as_html_tag();
-		if(ptag && ptag->styles_computed() && parent->initialized() && !ptag->text_sensitive_styles())
-		{
-			for(const auto& piece : new_pieces)
-				piece->compute_styles(false);
-		}
-		else
-		{
-			m->doc->refresh_style(parent, true);
-		}
-
+		style_new_texts(parent, new_pieces);
 		m->doc->children_changed(parent);
 		m->svg_changed(parent);
 		m->changed(true, true);
@@ -1328,7 +1328,7 @@ namespace yurba::html::js
 
 		if(connected(el))
 		{
-			m->doc->refresh_style(el, true);
+			style_new_texts(el, el->children());
 			if(pseudo) m->doc->restyle_element(el);
 			m->doc->child_list_changed(el, nullptr, nullptr);
 			m->doc->children_changed(el);
