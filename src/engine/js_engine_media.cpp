@@ -154,6 +154,8 @@ namespace yurba::html::js
 	value engine::impl::n_canvas_commit(const args& in)
 	{
 		impl* m = self(in.cx);
+		m->flush_canvas_ops();
+
 		uint64_t link = int_of<uint64_t>(num_arg(in, 0));
 		int32_t w = int_arg(in, 2);
 		int32_t h = int_arg(in, 3);
@@ -175,6 +177,8 @@ namespace yurba::html::js
 	value engine::impl::n_vf_from_canvas(const args& in)
 	{
 		impl* m = self(in.cx);
+		m->flush_canvas_ops();
+
 		int64_t id = 0;
 		int32_t w = 0;
 		int32_t h = 0;

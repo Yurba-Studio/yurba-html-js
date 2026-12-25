@@ -7,7 +7,7 @@
   const defGetter = (obj, name, get, set) => defProp(obj, name, { get, set, configurable: true, enumerable: true });
   const defValue = (obj, name, value) => defProp(obj, name, { value, writable: true, configurable: true, enumerable: false });
 
-  const { mapOf, parseDecls, serializeDecls, isIndexKey, sheetApply } = lh.cssom;
+  const { mapOf, parseDecls, serializeDecls, isIndexKey, sheetChanged } = lh.cssom;
   const CSD = lh.cssom.CSSStyleDeclaration;
 
   const ComputedStyle = lh.ComputedStyle;
@@ -2396,9 +2396,8 @@
       const owner = this.ownerNode;
       if (owner) {
         if (this._engineId) this._engineId = lh.sheetReplace(owner, this._ownText());
-      } else if (this._scopes) {
-        for (const scope of this._scopes)
-          sheetApply(this, scope);
+      } else {
+        sheetChanged(this);
       }
     },
     configurable: true,
@@ -2463,9 +2462,8 @@
       if (owner) {
         if (!this._engineId) return;
         this._engineId = lh.sheetReplace(owner, this._ownText());
-      } else if (this._scopes) {
-        for (const scope of this._scopes)
-          sheetApply(this, scope);
+      } else {
+        sheetChanged(this);
       }
     },
 
@@ -2500,17 +2498,11 @@
 
         const media = owner.getAttribute('media');
         lh.addStyleSheet(text, media ? media : undefined, lh.treeScope(owner), this._engineId);
-      } else if (this._scopes) {
-        if (!simple) {
-          this._rebuild();
-          return;
-        }
-
-        for (const scope of this._scopes) {
-          const id = this._ids && this._ids.get(scope);
-          if (id) lh.addStyleSheet(text, undefined, scope, id);
-          else sheetApply(this, scope);
-        }
+      } else if (simple) {
+        sheetChanged(this, text);
+      } else {
+        this._rebuild();
+        return;
       }
 
       if (!last && !this._pending) {

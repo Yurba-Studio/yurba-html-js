@@ -6811,6 +6811,18 @@
   global.MediaQueryList = MediaQueryList;
   global.matchMedia = query => new MediaQueryList(query);
 
+  // The objects of this window: an element that was in another frame's document may still hold that window's
+  const ownComputed = new WeakSet();
+
+  function computedOf(el, key, pseudo) {
+    const had = el[key];
+    if (had && ownComputed.has(had)) return had;
+
+    const made = lh.styleObject(new lh.ComputedStyle(el, pseudo));
+    ownComputed.add(made);
+    return el[key] = made;
+  }
+
   global.getComputedStyle = function (el, pseudo) {
     if (lh.animatedInline) lh.animatedInline(el);
 
@@ -6820,10 +6832,10 @@
     }
 
     const m = pseudo == null ? null : /^::?(before|after)$/i.exec(String(pseudo).trim());
-    if (!m) return el._computed || (el._computed = lh.styleObject(new lh.ComputedStyle(el)));
+    if (!m) return computedOf(el, '_computed');
 
-    const key = '_computed_' + m[1].toLowerCase();
-    return el[key] || (el[key] = lh.styleObject(new lh.ComputedStyle(el, m[1].toLowerCase())));
+    const name = m[1].toLowerCase();
+    return computedOf(el, '_computed_' + name, name);
   };
 
   const cssEscape = s => {

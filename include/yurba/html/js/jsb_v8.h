@@ -7,6 +7,7 @@
 #include <cppgc/garbage-collected.h>
 #include <cppgc/heap-consistency.h>
 #include <cppgc/visitor.h>
+#include <algorithm>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -126,6 +127,9 @@ namespace yurba::html::js
 				bool empty() const { return m_g.IsEmpty(); }
 
 				inline value get(const context& cx) const;
+
+				// empty once nothing else holds the value
+				void weaken() { m_g.SetWeak(); }
 		};
 
 		class context
@@ -374,6 +378,37 @@ namespace yurba::html::js
 						           : get_primitive(o, v8str(key));
 
 					return value(o.As<v8::Object>()->Get(m_ctx, v8str(key)));
+				}
+
+				// an array's first max elements as numbers; how many there are
+				int numbers(const value& array, double* out, int max) const
+				{
+					v8::Local<v8::Array> a = v(array).As<v8::Array>();
+					const int count = (int) std::min<uint32_t>(a->Length(), (uint32_t) max);
+
+					struct state
+					{
+							double* out;
+							uint32_t count;
+							uint32_t done = 0;
+					} st{out, (uint32_t) count};
+
+					// runs no script, so it stops at anything but a number
+					(void) a->Iterate(
+						m_ctx,
+						[](uint32_t index, v8::Local<v8::Value> element, void* data)
+						{
+							auto& s = *static_cast<state*>(data);
+							if(index >= s.count || !element->IsNumber()) return v8::Array::CallbackResult::kBreak;
+							s.out[index] = element.As<v8::Number>()->Value();
+							s.done = index + 1;
+							return v8::Array::CallbackResult::kContinue;
+						},
+						&st);
+
+					for(uint32_t i = st.done; i < st.count; i++)
+						to_number(out[i], get_index(array, i));
+					return count;
 				}
 
 				value get_index(const value& obj, uint32_t index) const
@@ -948,6 +983,9 @@ namespace yurba::html::js
 				void set_opaque(void* opaque);
 				// a snapshot runtime returns the snapshot's context
 				v8::Global<v8::Context> new_context(void* opaque);
+				// Scripts alone hold the context from now on, and the context holds these values. When it is collected, ctx is
+				// empty and gone is set.
+				void let_go(v8::Global<v8::Context>& ctx, const std::vector<global*>& values, bool* gone);
 				// a context deserialized ahead, for the next frame: an iframe costs ~2 ms in Chrome (its interfaces are
 				// made lazily) and a whole snapshot context here; bot checks time iframes they create (Google's BotGuard)
 				void prewarm_context(size_t count);

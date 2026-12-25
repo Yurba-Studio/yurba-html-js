@@ -116,6 +116,9 @@
       return origValue.get.call(this);
     },
     set(v) {
+      if (typeof v === 'string' && lh.setTextValue(this, v)) return;
+      if (lh.tagName(this) !== 'input') throw new TypeError('Illegal invocation');
+
       if (isFileInput(this)) {
         if (v !== null && String(v) !== '') {
           throw new DOMException(

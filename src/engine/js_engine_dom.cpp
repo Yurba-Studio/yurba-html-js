@@ -479,56 +479,571 @@ namespace yurba::html::js
 		return true;
 	}
 
-	auto engine::impl::fast_table(size_t& count) -> const fast_entry*
+	value engine::impl::n_tree_watch(const args& in)
 	{
-		static const fast_entry list[] = {
-			{"nodeType", fast_member<fast_node_type>},
-			{"isConnected", fast_member<fast_is_connected>},
-			{"parentNode", fast_member<fast_parent_node>},
-			{"parentElement", fast_member<fast_parent_element>},
-			{"nextSibling", fast_member<fast_sibling<1, false>>},
-			{"previousSibling", fast_member<fast_sibling<-1, false>>},
-			{"nextElementSibling", fast_member<fast_sibling<1, true>>},
-			{"previousElementSibling", fast_member<fast_sibling<-1, true>>},
-			{"firstChild", fast_member<fast_edge_child<false>>},
-			{"lastChild", fast_member<fast_edge_child<true>>},
-			{"firstElementChild", fast_member<fast_edge_element<false>>},
-			{"lastElementChild", fast_member<fast_edge_element<true>>},
-			{"id", fast_member<fast_attr_text<false>>},
-			{"className", fast_member<fast_attr_text<true>>},
-			{"getAttribute", fast_member<fast_get_attribute>},
-			{"hasAttribute", fast_member<fast_has_attribute>},
-			{"createElement", fast_any<fast_create_element>},
+		impl* m = self(in.cx);
+		const int bit = in.cx.to_int32(in[0]);
+		m->tree_watch = in.cx.to_bool(in[1]) ? m->tree_watch | bit : m->tree_watch & ~bit;
+		return value();
+	}
+
+	auto engine::impl::node_arg(const fast_call& c, int i) -> node_data*
+	{
+		if(i >= c.info.Length()) return nullptr;
+
+		v8::Local<v8::Value> v = c.info[i];
+		if(!v->IsObject() || !v.As<v8::Object>()->IsApiWrapper()) return nullptr;
+
+		auto* shim = v8::Object::Unwrap<jsb::k_wrapper_tag, jsb::wrapper_shim>(c.iso, v.As<v8::Object>());
+		return shim ? static_cast<node_data*>(shim->data) : nullptr;
+	}
+
+	// the text to set, null for none; false when its conversion may run script
+	bool engine::impl::text_arg(const fast_call& c, std::string& text)
+	{
+		if(c.info.Length() < 1) return false;
+
+		v8::Local<v8::Value> v = c.info[0];
+		if(v->IsNull()) return true;
+		if(!v->IsString() && !v->IsNumber() && !v->IsBoolean()) return false;
+
+		text = c.cx().to_string(value(v));
+		return true;
+	}
+
+	bool engine::impl::custom_candidate(const element* el)
+	{
+		const html_tag* t = el->as_html_tag();
+		if(!t) return false;
+
+		// the engine's own boxes (::before, a field's text) have names that start with a hyphen
+		const char* name = _s(t->tag()).c_str();
+		return (*name != '-' && std::strchr(name, '-') != nullptr) || t->get_attr("is") != nullptr;
+	}
+
+	// el and what is in it: no script, link or style (scripts), no custom element (custom), and not too many to look at
+	bool engine::impl::plain_subtree(const element* el, bool scripts, bool custom, int& budget, std::vector<element*>* styles)
+	{
+		if(el->is_text() || el->is_comment()) return true;
+		if(--budget < 0) return false;
+
+		const auto tag = el->tag();
+		if(tag == _style_ && styles && !el->get_attr("type"))
+			styles->push_back(const_cast<element*>(el));
+		else if(scripts && (tag == _script_ || tag == _link_ || tag == _style_))
+			return false;
+		if(custom && custom_candidate(el)) return false;
+
+		// a sheet of a template or a drawing is dom.js's
+		if(tag == _template_ || tag == _svg_) styles = nullptr;
+
+		return std::ranges::all_of(el->children(), [&](const auto& e) { return plain_subtree(e.get(), scripts, custom, budget, styles); });
+	}
+
+	bool engine::impl::plain_insert(const element* parent, const element* node, std::vector<element*>& styles, bool custom) const
+	{
+		int budget = 256;
+		const bool loads = (tree_watch & (watch_loaded | watch_names)) == watch_loaded;
+		const bool refuse_custom = !custom && (tree_watch & watch_custom);
+		if(!plain_subtree(node, true, refuse_custom, budget, loads ? &styles : nullptr)) return false;
+		if(styles.empty()) return true;
+
+		for(const element* p = parent; p; p = p->parent_ptr())
+		{
+			if(p->tag() == _template_ || p->tag() == _svg_) return false;
+		}
+		return true;
+	}
+
+	void engine::impl::queue_style_loads(const std::vector<element*>& styles)
+	{
+		if(styles.empty()) return;
+		if(style_loads.empty()) post_hook_task(this, {cx().str("styleloads")});
+
+		for(element* el : styles)
+			style_loads.push_back(el->shared_from_this());
+	}
+
+	// (heard): the elements to fire load at. Without heard, no listener for load anywhere, those with an onload attribute.
+	value engine::impl::n_take_style_loads(const args& in)
+	{
+		impl* m = self(in.cx);
+		const bool heard = in.argc > 0 && in.cx.to_bool(in[0]);
+		const auto list = std::exchange(m->style_loads, {});
+
+		std::vector<element::ptr> found;
+		for(const auto& w : list)
+		{
+			auto el = w.lock();
+			if(el && (heard || el->get_attr("onload"))) found.push_back(std::move(el));
+		}
+		return nodes_array(m, found);
+	}
+
+	// el in the document may have a custom element in it, whose disconnectedCallback dom.js calls
+	bool engine::impl::custom_inside(const element::ptr& el) const
+	{
+		int budget = 256;
+		return (tree_watch & watch_custom) && connected(el) && !plain_subtree(el.get(), false, true, budget);
+	}
+
+	bool engine::impl::focus_inside(const element* el)
+	{
+		const impl* f = root_frame->focus_frame;
+		if(f && f != this) return true;
+
+		for(const element* e = doc->focused().get(); e; e = e->parent_ptr())
+		{
+			if(e == el) return true;
+		}
+		return false;
+	}
+
+	// remove() (Self) and removeChild(node)
+	template<bool Self>
+	bool engine::impl::fast_remove(const fast_call& c, node_data* nd)
+	{
+		impl* m = c.m();
+		node_data* child = Self ? nd : node_arg(c, 0);
+		if(!child || !m->tree_quiet()) return false;
+
+		const element::ptr node = child->el;
+		element* p = node->parent_ptr();
+		if(!p || hidden(p) || (!Self && p != nd->el.get()) || node_type(p) != 1 || !light_plain(node.get(), p)) return false;
+		if(m->focus_inside(node.get()) || m->custom_inside(node)) return false;
+
+		m->remove_node(p->shared_from_this(), node);
+		if constexpr(!Self) c.info.GetReturnValue().Set(c.info[0]);
+		return true;
+	}
+
+	// textContent of an element or a text; a script's, and a host's or a slot's light children are dom.js's
+	bool engine::impl::fast_set_text_content(const fast_call& c, node_data* nd)
+	{
+		const element::ptr el = nd->el;
+		const int type = node_type(el.get());
+		if(type == 3) return fast_set_data(c, nd);
+
+		impl* m = c.m();
+		if(type != 1 || !m->tree_quiet() || el->shadow_scope() != 0 || el->tag() == _slot_ || el->tag() == _script_) return false;
+		if(m->focus_inside(el.get()) || m->custom_inside(el)) return false;
+
+		std::string text;
+		if(!text_arg(c, text)) return false;
+
+		m->set_text_now(nd, text);
+		return true;
+	}
+
+	bool engine::impl::fast_set_data(const fast_call& c, node_data* nd)
+	{
+		impl* m = c.m();
+		std::string text;
+		if(node_type(nd->el.get()) != 3 || !m->tree_quiet() || !text_arg(c, text)) return false;
+
+		m->set_data_now(nd, text);
+		return true;
+	}
+
+	// an attribute dom.js's attributeChanged() does something for
+	static bool scripted_attr(std::string_view name)
+	{
+		static constexpr std::string_view names[] = {"style",     "disabled", "tabindex", "contenteditable", "hidden", "open",
+		                                             "popover",   "src",      "loop",     "preload",         "type",   "popovertarget",
+		                                             "commandfor"};
+		return name.starts_with("on") || name.starts_with("aria-") || std::ranges::find(names, name) != std::end(names);
+	}
+
+	bool engine::impl::fast_remove_attribute(const fast_call& c, node_data* nd)
+	{
+		impl* m = c.m();
+		const element::ptr el = nd->el;
+		char name[64];
+		bool lowered = false;
+		if(node_type(el.get()) != 1 || (m->tree_watch & (watch_observers | watch_attr_nodes))) return false;
+		if(!attr_name_arg(c, name, lowered) || lowered || scripted_attr(name)) return false;
+		if((m->tree_watch & watch_custom) && custom_candidate(el.get())) return false;
+
+		const auto* attr = attr_key::find_qualified(el->attributes(), name);
+		if(!attr) return true;
+		if(attr_key::encoded(attr->first)) return false;
+
+		const std::string old = attr->second.c_str();
+		m->remove_attr_now(c.cx(), el, name);
+		attr_changed_now(c.cx(), el, name, old, "");
+		return true;
+	}
+
+	bool engine::impl::fast_checked(const fast_call& c, node_data* nd)
+	{
+		const html_tag* tag = nd->el->as_html_tag();
+		if(!tag || tag->tag() != _input_) return false;
+
+		c.info.GetReturnValue().Set(tag->checked());
+		return true;
+	}
+
+	bool engine::impl::fast_set_checked(const fast_call& c, node_data* nd)
+	{
+		if(nd->el->tag() != _input_ || c.info.Length() < 1 || !c.info[0]->IsBoolean()) return false;
+
+		auto ctl = control_of(nd->el);
+		if(!ctl) return false;
+
+		for(const auto& changed : ctl->change_checked(c.info[0]->IsTrue()))
+			attr_changed_now(c.cx(), changed, "checked", "", "");
+		return true;
+	}
+
+	// (element, token, want): DOMTokenList's changeClass() in 01-core.js
+	value engine::impl::n_change_class(const args& in)
+	{
+		NODE_ARG(el, 0);
+		impl* m = self(in.cx);
+		if(m->tree_watch & (watch_observers | watch_attr_nodes)) return in.cx.int32(-1);
+		if((m->tree_watch & watch_custom) && custom_candidate(el.get())) return in.cx.int32(-1);
+
+		static constexpr std::string_view spaces = " \t\n\f\r";
+		const std::string token = in.argc > 1 ? in.cx.to_string(in[1]) : "";
+		if(token.empty() || token.find_first_of(spaces) != std::string::npos) return in.cx.int32(-1);
+
+		const auto attr = el->attributes().find("class");
+		const std::string old = attr != el->attributes().end() ? attr->second.c_str() : "";
+
+		bool has = false;
+		std::vector<std::string_view> others;
+		for(size_t at = old.find_first_not_of(spaces); at != std::string::npos;)
+		{
+			const size_t end = std::min(old.find_first_of(spaces, at), old.size());
+			const std::string_view one = std::string_view(old).substr(at, end - at);
+			if(one == token)
+				has = true;
+			else if(!std::ranges::contains(others, one))
+				others.push_back(one);
+			at = old.find_first_not_of(spaces, end);
+		}
+
+		const int want = in.argc > 2 ? in.cx.to_int32(in[2]) : -1;
+		const bool on = want < 0 ? !has : want == 1;
+		if(on == has) return in.cx.int32(on);
+
+		if(on) others.push_back(token);
+		std::string text;
+		for(const auto one : others)
+		{
+			if(!text.empty()) text += ' ';
+			text += one;
+		}
+
+		set_attr_now(in.cx, el, "class", text);
+		attr_changed_now(in.cx, el, "class", old, text);
+		return in.cx.int32(on);
+	}
+
+	// appendChild(node), insertBefore(node, ref) of a node without a parent. What dom.js does around an insert is for moves,
+	// observers, ranges, a host's children and, in the document, for scripts, sheets and custom elements: all those are the
+	// JavaScript version's.
+	template<bool WithRef>
+	bool engine::impl::fast_insert(const fast_call& c, node_data* nd)
+	{
+		impl* m = c.m();
+		if(!m->tree_quiet() || c.info.Length() < (WithRef ? 2 : 1)) return false;
+
+		node_data* child = node_arg(c, 0);
+		if(!child || child == nd) return false;
+
+		// copies: the insert can give a text's wrapper another element
+		const element::ptr parent = nd->el;
+		const element::ptr node = child->el;
+
+		element::ptr ref;
+		if constexpr(WithRef)
+		{
+			if(!c.info[1]->IsNull())
+			{
+				node_data* at = node_arg(c, 1);
+				if(!at || at->el->parent_ptr() != parent.get()) return false;
+				ref = at->el;
+			}
+		}
+
+		value r;
+		if(!m->insert_plain(c.cx(), parent, node, ref, value(c.info[0]), false, r)) return false;
+		if(!r.is_exception()) c.info.GetReturnValue().Set(c.info[0]);
+		return true;
+	}
+
+	bool engine::impl::insert_plain(const context& cx, const element::ptr& parent, const element::ptr& node, const element::ptr& ref,
+	                                const value& wrapper, bool custom, value& result)
+	{
+		const int type = node_type(node.get());
+		if(node_type(parent.get()) != 1 || (type != 1 && type != 3 && type != 11) || node->parent_ptr()) return false;
+
+		const bool shadows = (tree_watch & watch_shadow) != 0;
+		if(shadows && (parent->shadow_scope() != 0 || parent->tag() == _slot_)) return false;
+
+		std::vector<element*> styles;
+		if(type != 3 && connected(parent) && !plain_insert(parent.get(), node.get(), styles, custom)) return false;
+
+		// it may have been in a shadow tree or a slot
+		if(shadows && type == 11)
+		{
+			for(const auto& e : node->children())
+				e->set_scope_mark(0, false);
+		}
+		else if(shadows)
+		{
+			node->set_scope_mark(0, false);
+		}
+
+		result = insert_node(cx, parent, node, ref, wrapper, false);
+		if(!result.is_exception()) queue_style_loads(styles);
+		return true;
+	}
+
+	// (parent, element): insert_plain() at the end of parent. False when it is dom.js's; else the elements that can be custom
+	// ones, or null when the parent is outside the document.
+	value engine::impl::n_insert_custom(const args& in)
+	{
+		impl* m = self(in.cx);
+		const element::ptr parent = in.argc > 0 ? arg_node(in.cx, in[0]) : nullptr;
+		const element::ptr node = in.argc > 1 ? arg_node(in.cx, in[1]) : nullptr;
+		if(!parent || !node || parent == node || !m->tree_quiet()) return value::boolean(false);
+
+		value r;
+		if(!m->insert_plain(in.cx, parent, node, nullptr, in[1], true, r)) return value::boolean(false);
+		if(r.is_exception()) return r;
+
+		return connected(parent) ? nodes_array(m, custom_candidates(node)) : value::null();
+	}
+
+	// append(node); several nodes and strings are the JavaScript version's
+	bool engine::impl::fast_append(const fast_call& c, node_data* nd)
+	{
+		if(c.info.Length() != 1 || !fast_insert<false>(c, nd)) return false;
+
+		c.info.GetReturnValue().SetUndefined();
+		return true;
+	}
+
+	// HTML elements by their name alone, wherever they are
+	static constexpr std::string_view k_html_tags =
+		"div span p li ul ol img button input section article header footer nav main table tr td th tbody thead label select option "
+		"textarea form h1 h2 h3 h4 h5 h6 strong em b i small code pre iframe video canvas br hr body html head meta link template slot "
+		"dialog details summary figure picture source aside blockquote dl dt dd";
+
+	static bool html_tag_name(std::string_view tag)
+	{
+		static const std::set<std::string_view> names = []
+		{
+			std::set<std::string_view> ret;
+			for(size_t at = 0; at < k_html_tags.size();)
+			{
+				const size_t end = std::min(k_html_tags.find(' ', at), k_html_tags.size());
+				ret.insert(k_html_tags.substr(at, end - at));
+				at = end + 1;
+			}
+			return ret;
+		}();
+		return names.contains(tag);
+	}
+
+	value engine::impl::n_html_tags(const args& in)
+	{
+		return in.cx.str(std::string(k_html_tags));
+	}
+
+	// An element of the HTML namespace for certain. False for SVG's and MathML's, and for a name that means one thing or
+	// the other with nothing around it to say which: the script knows those (01-core.js namespaceOf).
+	bool engine::impl::surely_html(const element* el)
+	{
+		if(html_tag_name(el->get_tagName())) return true;
+
+		for(const element* e = el; e && node_type(e) == 1; e = shown_parent(e))
+		{
+			const std::string_view tag = e->get_tagName();
+			if(tag == "svg" || tag == "math") return false;
+			if(tag == "foreignobject" || tag == "foreignObject") return e != el;
+			if(e != el && html_tag_name(tag)) return true;
+		}
+
+		return false;
+	}
+
+	void engine::impl::ret_string(const fast_call& c, const std::string& text)
+	{
+		if(text.size() <= string_cache::k_max && text.find('\0') == std::string::npos) return c.ret_text(text.c_str(), false);
+		c.info.GetReturnValue().Set(c.cx().str(text).local());
+	}
+
+	bool engine::impl::fast_owner_document(const fast_call& c, node_data* nd)
+	{
+		// one outside the tree may be of a page made by a script: dom.js knows, unless it came here from another page
+		impl* m = c.m()->engine_of(nd->el);
+		if(m == c.m() && !connected(nd->el)) return false;
+
+		value d = m->document_obj.get(c.cx());
+		if(!d.is_object()) return false;
+
+		c.info.GetReturnValue().Set(d.local());
+		return true;
+	}
+
+	bool engine::impl::fast_data(const fast_call& c, node_data* nd)
+	{
+		const int type = node_type(nd->el.get());
+		if(type != 3 && type != 8) return false;
+
+		std::string text;
+		if(type == 8)
+			nd->el->get_text(text);
+		else
+			text = c.m()->run_text(nd->el);
+
+		ret_string(c, text);
+		return true;
+	}
+
+	bool engine::impl::fast_node_value(const fast_call& c, node_data* nd)
+	{
+		if(!fast_data(c, nd)) c.info.GetReturnValue().SetNull();
+		return true;
+	}
+
+	// no shadow host or slot in it
+	bool engine::impl::plain_tree(const element* el)
+	{
+		if(el->shadow_scope() != 0 || el->tag() == _slot_) return false;
+
+		for(const auto& child : el->children())
+		{
+			if(!plain_tree(child.get())) return false;
+		}
+		return true;
+	}
+
+	bool engine::impl::fast_text_content(const fast_call& c, node_data* nd)
+	{
+		if(fast_data(c, nd)) return true;
+		if((c.m()->tree_watch & watch_shadow) && !plain_tree(nd->el.get())) return false;
+
+		std::string text;
+		collect_text(nd->el, text);
+		ret_string(c, text);
+		return true;
+	}
+
+	bool engine::impl::fast_has_child_nodes(const fast_call& c, node_data* nd)
+	{
+		element* el = nd->el.get();
+		if(el->shadow_scope() != 0 || el->tag() == _slot_) return false;
+
+		c.info.GetReturnValue().Set(edge_child_of(el, false) != nullptr);
+		return true;
+	}
+
+	bool engine::impl::fast_contains(const fast_call& c, node_data* nd)
+	{
+		node_data* other = node_arg(c, 0);
+		if(!other) return false;
+
+		bool found = false;
+		for(const element* e = other->el.get(); e && !found;)
+		{
+			found = e == nd->el.get();
+
+			const element* p = shown_parent(e);
+			if(!found && !light_plain(e, p)) return false;
+			e = p;
+		}
+
+		c.info.GetReturnValue().Set(found);
+		return true;
+	}
+
+	auto engine::impl::native_members(size_t& count) -> const native_member*
+	{
+		static const native_member list[] = {
+			{"Node", "nodeType", getter, fast_member<fast_node_type>},
+			{"Node", "isConnected", getter, fast_member<fast_is_connected>},
+			{"Node", "parentNode", getter, fast_member<fast_parent_node>},
+			{"Node", "parentElement", getter, fast_member<fast_parent_element>},
+			{"Node", "nextSibling", getter, fast_member<fast_sibling<1, false>>},
+			{"Node", "previousSibling", getter, fast_member<fast_sibling<-1, false>>},
+			{"Node", "firstChild", getter, fast_member<fast_edge_child<false>>},
+			{"Node", "lastChild", getter, fast_member<fast_edge_child<true>>},
+			{"Node", "appendChild", method, fast_member<fast_insert<false>>},
+			{"Node", "insertBefore", method, fast_member<fast_insert<true>>},
+			{"Node", "removeChild", method, fast_member<fast_remove<false>>},
+			{"Node", "textContent", setter, fast_member<fast_set_text_content>, every_subclass},
+			{"Node", "nodeValue", setter, fast_member<fast_set_data>, every_subclass},
+			{"Node", "nodeName", getter, fast_member<fast_name<true, true>>, every_subclass},
+			{"Node", "ownerDocument", getter, fast_member<fast_owner_document>},
+			{"Node", "nodeValue", getter, fast_member<fast_node_value>, every_subclass},
+			{"Node", "textContent", getter, fast_member<fast_text_content>, every_subclass},
+			{"Node", "hasChildNodes", method, fast_member<fast_has_child_nodes>},
+			{"Node", "contains", method, fast_member<fast_contains>},
+			{"CharacterData", "nextElementSibling", getter, fast_member<fast_sibling<1, true>>},
+			{"CharacterData", "previousElementSibling", getter, fast_member<fast_sibling<-1, true>>},
+			{"CharacterData", "remove", method, fast_member<fast_remove<true>>},
+			{"CharacterData", "data", setter, fast_member<fast_set_data>},
+			{"CharacterData", "data", getter, fast_member<fast_data>},
+			{"DocumentFragment", "querySelector", method, fast_member<fast_query_selector>},
+			{"DocumentFragment", "firstElementChild", getter, fast_member<fast_edge_element<false>>},
+			{"DocumentFragment", "lastElementChild", getter, fast_member<fast_edge_element<true>>},
+			{"Element", "nextElementSibling", getter, fast_member<fast_sibling<1, true>>},
+			{"Element", "previousElementSibling", getter, fast_member<fast_sibling<-1, true>>},
+			{"Element", "firstElementChild", getter, fast_member<fast_edge_element<false>>},
+			{"Element", "lastElementChild", getter, fast_member<fast_edge_element<true>>},
+			{"Element", "id", getter, fast_member<fast_attr_text<false>>},
+			{"Element", "className", getter, fast_member<fast_attr_text<true>>},
+			{"Element", "removeAttribute", method, fast_member<fast_remove_attribute>},
+			{"Element", "append", method, fast_member<fast_append>},
+			{"Element", "querySelector", method, fast_member<fast_query_selector>},
+			{"Element", "remove", method, fast_member<fast_remove<true>>},
+			{"Element", "getAttribute", method, fast_member<fast_get_attribute>},
+			{"Element", "hasAttribute", method, fast_member<fast_has_attribute>},
+			{"Element", "tagName", getter, fast_member<fast_name<true, false>>},
+			{"Element", "localName", getter, fast_member<fast_name<false, false>>},
+			{"HTMLInputElement", "checked", getter, fast_member<fast_checked>},
+			{"HTMLInputElement", "checked", setter, fast_member<fast_set_checked>},
+			{"Document", "createElement", method, fast_any<fast_create_element>, any_receiver},
 		};
 		count = sizeof(list) / sizeof(list[0]);
 		return list;
 	}
 
-	// (id, fallback, name, length): the native member of that id, which calls fallback for what it doesn't
-	// answer; undefined for an id this build lacks
+	// The table for 30-fast.js: "interface member kind flags" of each row, a line each
+	value engine::impl::n_native_members(const args& in)
+	{
+		static constexpr const char* kinds[] = {"get", "set", "method"};
+
+		size_t n = 0;
+		const native_member* e = native_members(n);
+
+		std::string ret;
+		for(size_t i = 0; i < n; i++, e++)
+			ret += std::string(e->iface) + ' ' + e->name + ' ' + kinds[e->kind] + ' ' + std::to_string((int) e->flags) + '\n';
+		return in.cx.str(ret);
+	}
+
+	// (row, fallback, name, length): the native of that row, which calls fallback for what it doesn't answer
 	value engine::impl::n_fast_member(const args& in)
 	{
 		if(in.argc < 4 || !in[1].local()->IsInt32()) return value();
 
-		const std::string id = in.cx.to_string(in[0]);
-
 		size_t n = 0;
-		const fast_entry* e = fast_table(n);
+		const native_member* list = native_members(n);
+		const int row = in.cx.to_int32(in[0]);
+		if(row < 0 || row >= (int) n) return value();
 
-		for(size_t i = 0; i < n; i++, e++)
-		{
-			if(id != e->id) continue;
+		v8::Local<v8::Function> fn;
+		if(!v8::Function::New(in.cx.raw(), list[row].callback, in[1].local(), in.cx.to_int32(in[3]), v8::ConstructorBehavior::kThrow)
+		        .ToLocal(&fn))
+			return value::exception();
 
-			v8::Local<v8::Function> fn;
-			if(!v8::Function::New(in.cx.raw(), e->callback, in[1].local(), in.cx.to_int32(in[3]), v8::ConstructorBehavior::kThrow)
-			        .ToLocal(&fn))
-				return value::exception();
-
-			if(in[2].is_string()) fn->SetName(in[2].local().As<v8::String>());
-			return value(fn);
-		}
-
-		return value();
+		if(in[2].is_string()) fn->SetName(in[2].local().As<v8::String>());
+		return value(fn);
 	}
 
 	value engine::impl::n_data_kinds(const args& in)
@@ -694,7 +1209,7 @@ namespace yurba::html::js
 			return;
 		}
 
-		if(hidden(el) && el->tag() != __tag_field_text_ && el->tag() != __tag_placeholder_) return;
+		if(hidden(el)) return; // what a field shows is not its text
 
 		for(const auto& child : el->children())
 		{
@@ -714,23 +1229,20 @@ namespace yurba::html::js
 	{
 		NODE_ARG_COPY(el, 0);
 		impl* m = self(in.cx);
-		std::string text = in.argc > 1 ? in.cx.to_string(in[1]) : "";
+		m->set_data_now(m->node_of(in[0]), in.argc > 1 ? in.cx.to_string(in[1]) : "");
+		return value();
+	}
 
-		if(auto script = dynamic_cast<el_script*>(el.get()))
-		{
-			m->set_script_text(el, script, text);
-			return value();
-		}
-		if(!el->is_text()) return value();
+	void engine::impl::set_data_now(node_data* nd, const std::string& text)
+	{
+		impl* m = this;
+		const element::ptr el = nd->el;
 
-		auto* nd = m->node_of(in[0]);
+		if(auto script = dynamic_cast<el_script*>(el.get())) return m->set_script_text(el, script, text);
+		if(!el->is_text()) return;
+
 		auto parent = el->parent();
-
-		if(!parent)
-		{
-			static_cast<el_text*>(el.get())->set_text(text);
-			return value();
-		}
+		if(!parent) return static_cast<el_text*>(el.get())->set_text(text);
 
 		m->child_generation++; // the pieces move within the parent (sibling_snapshot)
 		auto pieces = m->run_pieces(el);
@@ -766,7 +1278,6 @@ namespace yurba::html::js
 		m->doc->children_changed(parent);
 		m->svg_changed(parent);
 		m->changed(true, true);
-		return value();
 	}
 
 	void engine::impl::remove_all_children(const element::ptr& el)
@@ -785,6 +1296,14 @@ namespace yurba::html::js
 	{
 		NODE_ARG(el, 0);
 		impl* m = self(in.cx);
+		m->set_text_now(m->node_of(in[0]), in.argc > 1 ? in.cx.to_string(in[1]) : "");
+		return value();
+	}
+
+	void engine::impl::set_text_now(node_data* nd, const std::string& text)
+	{
+		impl* m = this;
+		const element::ptr el = nd->el;
 		items_sync sync{m};
 
 		m->dom_generation++;
@@ -792,15 +1311,8 @@ namespace yurba::html::js
 		if(connected(el)) m->tree_generation++; // the named index holds only the document's nodes
 		m->doc_items_check = true;
 
-		std::string text = in.argc > 1 ? in.cx.to_string(in[1]) : "";
-
-		if(auto script = dynamic_cast<el_script*>(el.get()))
-		{
-			m->set_script_text(el, script, text);
-			return value();
-		}
-
-		if(el->is_text()) return n_set_data(in);
+		if(auto script = dynamic_cast<el_script*>(el.get())) return m->set_script_text(el, script, text);
+		if(el->is_text()) return set_data_now(nd, text);
 
 		const bool pseudo = el->may_have_pseudo_children(); // removed below; restyle_element makes them again
 		m->remove_all_children(el);
@@ -823,8 +1335,6 @@ namespace yurba::html::js
 			m->svg_changed(el);
 			m->changed(true, true);
 		}
-
-		return value();
 	}
 
 	value engine::impl::n_attr_count(const args& in)
@@ -1002,6 +1512,11 @@ namespace yurba::html::js
 		m->attr_of_image(el, name);
 		el->set_attr(name.c_str(), text.c_str());
 
+		for(auto& index : m->attr_indexes)
+		{
+			if(index.name == name) m->index_attr(index, el, text);
+		}
+
 		// only these names matter to an image: the cast is left out for the others (it ran on every setAttribute)
 		const bool image = (name == "src" || name == "srcset" || name == "sizes") && dynamic_cast<el_image*>(el.get()) != nullptr;
 
@@ -1065,16 +1580,21 @@ namespace yurba::html::js
 			return nullptr;
 		}
 
-		string_map none;
-		element::ptr el = doc->create_element(src->get_tagName(), none);
-		if(!el) return nullptr;
+		const html_tag* from = src->as_html_tag();
+		if(!from)
+		{
+			st.unsupported = true;
+			return nullptr;
+		}
+
+		element::ptr el = doc->copy_element(*from);
 
 		// create_element makes an el_image of every <img> (a tag test, not a cast per element)
 		const bool image = el->tag() == _img_;
-		for(const auto& [name, val] : src->attributes())
+		if(image)
 		{
-			if(image) attr_of_image(el, name);
-			el->set_attr(name.c_str(), val.c_str());
+			for(const auto& attr : el->attributes())
+				attr_of_image(el, attr.first);
 		}
 
 		// detached: nothing else would load it
@@ -1155,7 +1675,8 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		bool deep = in.argc > 1 && in.cx.to_bool(in[1]);
 
-		if(el->is_text() || el->is_comment() || el->get_tagName()[0] == '#') return value::null();
+		const bool fragment = el->get_tagName()[0] == '#';
+		if(el->is_text() || el->is_comment() || (fragment && !deep)) return value::null();
 
 		clone_state st;
 		auto copy = m->clone_element(el, deep, st);
@@ -1172,8 +1693,17 @@ namespace yurba::html::js
 		{
 			el_control* a = control_of(from);
 			el_control* b = control_of(to);
-			if(a && b) b->set_value(a->value(), false);
+			if(!a || !b) continue;
+
+			b->copy_checked(*a);
+
+			// the copied attribute has given it its value
+			if(from->tag() == _input_ && !a->value_dirty() && a->value() == b->value()) continue;
+			b->set_value(a->value(), false);
 		}
+
+		// a text at the start would join one it is put after: its wrapper keeps it a node of its own
+		if(fragment && !copy->children().empty() && is_piece(copy->children().front())) st.wraps.push_back(copy->children().front());
 
 		value ret = m->wrap(copy);
 		for(const auto& piece : st.wraps)
@@ -1200,19 +1730,24 @@ namespace yurba::html::js
 		value old = attr_text(in, attr, false);
 		if(old.is_exception()) return old;
 
-		self(in.cx)->dom_generation++;
-		items_sync sync{self(in.cx)};
+		self(in.cx)->remove_attr_now(in.cx, el, name);
+		return old;
+	}
+
+	void engine::impl::remove_attr_now(const context& cx, const element::ptr& el, const std::string& name)
+	{
+		dom_generation++;
+		items_sync sync{this};
 		if(name == "id" || name == "name")
 		{
-			self(in.cx)->tree_generation++;
-			self(in.cx)->doc_items_check = true;
-			self(in.cx)->note_tree(el);
+			tree_generation++;
+			doc_items_check = true;
+			note_tree(el);
 		}
 
-		self(in.cx)->attr_of_image(el, name);
+		attr_of_image(el, name);
 		el->remove_attr(name.c_str());
-		frame_attr_changed(in.cx, el, name);
-		return old;
+		frame_attr_changed(cx, el, name);
 	}
 
 	void engine::impl::frame_attr_changed(const context& ctx, const element::ptr& el, const std::string& name)
@@ -1271,6 +1806,27 @@ namespace yurba::html::js
 		NODE_ARG(parent, 0);
 		NODE_ARG_COPY(node, 1);
 		impl* m = self(in.cx);
+		return m->insert_node(in.cx, parent, node, in.argc > 2 ? arg_node(in.cx, in[2]) : nullptr, in[1],
+		                      in.argc > 3 && in.cx.to_bool(in[3]));
+	}
+
+	// the ::after of parent, which stays its last child; a <table> checks what is appended to it
+	static element::ptr after_box(const element::ptr& parent)
+	{
+		if(!parent->may_have_pseudo_children() || parent->children().empty() || parent->tag() == _table_) return nullptr;
+
+		const auto& last = parent->children().back();
+		return last->tag() == __tag_after_ ? last : nullptr;
+	}
+
+	// node_value: node's wrapper, which moves to its first piece if it is a text; slot_move: node goes into its slot
+	value engine::impl::insert_node(const context& cx, const element::ptr& parent, const element::ptr& node, const element::ptr& ref,
+	                                const value& node_value, bool slot_move)
+	{
+		impl* m = this;
+		if(parent->is_text() || parent->is_comment())
+			return cx.throw_dom("HierarchyRequestError", "This node type does not support this method.");
+
 		items_sync sync{m};
 
 		m->dom_generation++;
@@ -1278,12 +1834,11 @@ namespace yurba::html::js
 		m->stat_inserts++;
 		if(impl::has_image(node)) m->img_generation++;
 
-		element::ptr ref = in.argc > 2 ? arg_node(in.cx, in[2]) : nullptr;
 		if(node == parent) return value::boolean(false);
 
 		for(auto p = parent; p; p = p->parent())
 		{
-			if(p == node) return in.cx.throw_dom("HierarchyRequestError", "The new child element contains the parent");
+			if(p == node) return cx.throw_dom("HierarchyRequestError", "The new child element contains the parent");
 		}
 
 		std::string moved_text = node->is_text() ? m->run_text(node) : std::string();
@@ -1330,11 +1885,16 @@ namespace yurba::html::js
 		impl* t = m->root_frame ? m->root_frame->impl_of(tdoc) : nullptr;
 		if(!t) t = m;
 
+		// each element keeps the scope it was last asked for, and the marks alone don't say that it changed trees
+		if((m->tree_watch & watch_shadow) && !node->is_text() && node->tree_scope() != parent->tree_scope())
+			document::bump_shadow_generation();
+
 		if(node->get_document() && node->get_document() != tdoc)
 		{
 			node->adopt(tdoc);
 		}
 
+		const element::ptr before = ref ? ref : after_box(parent);
 		bool is_fragment = node->get_tagName()[0] == '#';
 		elements_list inserted;
 		if(is_fragment)
@@ -1346,7 +1906,7 @@ namespace yurba::html::js
 			for(const auto& child : children)
 			{
 				if(child->script_data()) m->unlink(node, child);
-				if(!parent->insertBefore(child, ref)) continue;
+				if(!parent->insertBefore(child, before)) continue;
 
 				m->link(parent, child);
 				inserted.push_back(child);
@@ -1355,14 +1915,14 @@ namespace yurba::html::js
 		else if(node->is_text())
 		{
 			// a detached text node is one element
-			auto* nd = m->node_of(in[1]);
+			auto* nd = m->node_of(node_value);
 			auto pieces = t->make_pieces(moved_text);
 			for(const auto& piece : pieces)
 			{
 				// The script marked the node as a shadow tree's top node or a slotted child; the pieces are new
 				// elements. Without the mark a text node of a shadow root counted as the host's own child.
 				piece->set_scope_mark(node->scope_root(), node->is_slotted());
-				parent->insertBefore(piece, ref);
+				parent->insertBefore(piece, before);
 				inserted.push_back(piece);
 			}
 
@@ -1371,10 +1931,10 @@ namespace yurba::html::js
 		}
 		else
 		{
-			if(!parent->insertBefore(node, ref))
+			if(!parent->insertBefore(node, before))
 			{
-				return in.cx.throw_type_error("insertBefore: <%s> does not accept <%s>%s", parent->get_tagName(), node->get_tagName(),
-				                              ref ? " before the reference node" : "");
+				return cx.throw_type_error("insertBefore: <%s> does not accept <%s>%s", parent->get_tagName(), node->get_tagName(),
+				                           ref ? " before the reference node" : "");
 			}
 
 			m->link(parent, node);
@@ -1442,7 +2002,7 @@ namespace yurba::html::js
 				}
 				tdoc->queue_inserted(roots);
 			}
-			else if(in.argc > 3 && in.cx.to_bool(in[3]) && node->initialized())
+			else if(slot_move && node->initialized())
 			{
 				tdoc->queue_slotted(node);
 			}
@@ -1474,7 +2034,7 @@ namespace yurba::html::js
 			}
 		}
 
-		return in.cx.int32(flags);
+		return cx.int32(flags);
 	}
 
 	value engine::impl::n_set_inner_html(const args& in)
@@ -1491,15 +2051,24 @@ namespace yurba::html::js
 		m->doc_items_check = true;
 		m->img_generation++;
 
-		// removing children drops ::before/::after; the restyle below recreates them
-		const bool pseudo = parent->may_have_pseudo_children();
+		// ::before/::after stay, unless the parent's own style depends on its text: then the restyle below recreates them
+		const auto ptag = parent->as_html_tag();
+		const bool pseudo = parent->may_have_pseudo_children() && (!ptag || ptag->text_sensitive_styles());
 
 		{
 			elements_list old(parent->children().begin(), parent->children().end());
-			parent->remove_all_children();
+			if(pseudo)
+				parent->remove_all_children();
+			else
+				parent->remove_content_children();
+
 			for(const auto& child : old)
-				m->unlink(parent, child);
+			{
+				if(child->parent() != parent) m->unlink(parent, child);
+			}
 		}
+
+		const element::ptr after = after_box(parent);
 		m->doc->focus_removed(parent);
 
 		elements_list inserted;
@@ -1509,10 +2078,10 @@ namespace yurba::html::js
 			{
 				for(const auto& piece : m->make_pieces(m->run_text(node)))
 				{
-					if(parent->appendChild(piece)) inserted.push_back(piece);
+					if(parent->insertBefore(piece, after)) inserted.push_back(piece);
 				}
 			}
-			else if(parent->appendChild(node))
+			else if(parent->insertBefore(node, after))
 			{
 				inserted.push_back(node);
 			}
@@ -1591,6 +2160,21 @@ namespace yurba::html::js
 		NODE_ARG(parent, 0);
 		NODE_ARG(node, 1);
 		impl* m = self(in.cx);
+		if(node->parent() != parent) return value::boolean(false);
+
+		m->remove_node(parent, node);
+		return value::boolean(true);
+	}
+
+	void engine::impl::remove_node(const element::ptr& parent, const element::ptr& node)
+	{
+		// another frame's nodes are that frame's to update; this one's cached queries may hold them too
+		impl* m = engine_of(parent);
+		if(m != this)
+		{
+			dom_generation++;
+			child_generation++;
+		}
 
 		items_sync sync{m};
 
@@ -1598,8 +2182,6 @@ namespace yurba::html::js
 		m->child_generation++;
 		if(connected(parent)) m->tree_generation++; // the named index holds only the document's nodes
 		m->doc_items_check = true;
-
-		if(node->parent() != parent) return value::boolean(false);
 
 		elements_list pieces;
 		if(node->is_text())
@@ -1627,8 +2209,6 @@ namespace yurba::html::js
 			m->svg_changed(parent);
 			m->changed(true, true);
 		}
-
-		return value::boolean(true);
 	}
 
 	value engine::impl::n_connected(const args& in)
@@ -1637,14 +2217,11 @@ namespace yurba::html::js
 		return in.cx.boolean(connected(el));
 	}
 
-	value engine::impl::n_query_all(const args& in)
+	// The first match in tree order, or null; all: every match, into it. scope: the tree the results must be in, -1 any
+	element::ptr engine::impl::query(const element::ptr& el, const query_text& q, int32_t scope, std::vector<element::ptr>* all)
 	{
-		NODE_ARG(el, 0);
-		impl* m = self(in.cx);
-		m->stat_queries++;
-
-		std::string sel = in.argc > 1 ? in.cx.to_string(in[1]) : "";
-		bool one = in.argc > 2 && in.cx.to_bool(in[2]);
+		stat_queries++;
+		const css_selector::vector& list = *q.list;
 
 		struct timed
 		{
@@ -1656,51 +2233,36 @@ namespace yurba::html::js
 				{
 					if(on) g_query_log.add(sel, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 				}
-		} timing{sel};
+		} timing{*q.text};
 
-		// tree scope the results must be in; -1 = any
-		int32_t scope = -1;
-		if(in.argc > 3 && in[3].is_number()) in.cx.to_int32(scope, in[3]);
-
-		const css_selector::vector& list = m->selector(sel);
-		if(list.empty()) return in.cx.throw_dom("SyntaxError", "'%s' is not a valid selector.", sel.c_str());
-
-		const bool cacheable = !sel.contains(':');
-		std::string key;
-		if(cacheable)
+		if(q.cacheable)
 		{
-			uint32_t shadow = document::shadow_generation();
-			if(m->query_cache_dom != m->dom_generation || m->query_cache_shadow != shadow)
+			const uint32_t shadow = document::shadow_generation();
+			if(query_cache_dom != dom_generation || query_cache_shadow != shadow)
 			{
-				m->query_cache.clear();
-				m->query_cache_dom = m->dom_generation;
-				m->query_cache_shadow = shadow;
+				query_cache.clear();
+				query_cache_dom = dom_generation;
+				query_cache_shadow = shadow;
 			}
 
-			key = sel;
-			key += one ? "\x1f"
-			             "1"
-			           : "\x1f"
-			             "0";
-			key += std::to_string(scope);
-
-			for(const auto& c : m->query_cache)
+			for(const auto& c : query_cache)
 			{
-				if(c.key != key || c.root.lock() != el) continue;
-				if(one) return c.found.empty() ? value::null() : m->wrap(c.found.front());
-				return nodes_array(m, c.found);
+				if(c.list != q.list || c.scope != scope || c.all != (all != nullptr) || c.root.lock() != el) continue;
+				if(all) *all = c.found;
+				return c.found.empty() ? nullptr : c.found.front();
 			}
 		}
 
 		std::vector<element::ptr> found;
+		element::ptr first_match;
 
 		// :scope is the element asked, also one that is in no document; for the document it is the root
-		query_scope qscope(el->parent() || el != m->doc->root() ? el.get() : nullptr);
+		query_scope qscope(el->parent() || el != doc->root() ? el.get() : nullptr);
 		// light parents: `host > slotted` and descendant combinators past a slot match as in Chrome
 		tree_query tquery(scope);
 
 		const bool lone = list.size() == 1 && !list[0]->has_left();
-		const css_element_selector first = list.empty() ? css_element_selector() : list[0]->right();
+		const css_element_selector first = list[0]->right();
 		const bool tag_only = lone && first.m_attrs.empty() && first.m_tag != star_id;
 		const string_id tag = tag_only ? first.m_tag : empty_id;
 		// "*": every element, skipping selector matching
@@ -1718,16 +2280,66 @@ namespace yurba::html::js
 		}
 
 		// document.querySelector('#x') without shadow trees: use the id index instead of walking the document
-		if(one && only_id != empty_id && scope < 0 && el == m->doc->root())
+		if(!all && only_id != empty_id && scope < 0 && el == doc->root())
 		{
-			element::ptr hit = m->named_lookup(_s(only_id), false);
-			if(!hit) return value::null();
-			if(hit != el && !hidden(hit)) return m->wrap(hit);
+			element::ptr named = named_lookup(_s(only_id), false);
+			if(!named || (named != el && !hidden(named))) return named;
 		}
 
+		// '.list .toggle', '[data-id="5"]': only elements with the class or the attribute are asked
+		string_id last_class = only_class;
+		const std::string* last_attr = nullptr;
+		if(list.size() == 1 && last_class == empty_id)
+		{
+			for(const auto& a : first.m_attrs)
+			{
+				if(a.type == select_class)
+					last_class = a.name;
+				else if(a.type == select_attr)
+					last_attr = &_s(a.name);
+			}
+		}
+
+		// a name with a namespace is left to select()
+		auto may_have_attr = [&](const html_tag* t)
+		{
+			return std::ranges::any_of(t->attrs(), [&](const auto& a) { return a.first == *last_attr || attr_key::encoded(a.first); });
+		};
+
+		// '[data-id="5"]' over and over: from the index of the attribute's values
+		bool indexed = false;
+		if(q.cacheable && lone && first.m_attrs.size() == 1 && !doc->has_shadow_trees() && connected(el))
+		{
+			const auto& a = first.m_attrs[0];
+			const std::string& name = _s(a.name);
+			if(a.type == select_attr && a.matcher == attribute_equals && !a.caseless_match && a.prefix == empty_id &&
+			   name.starts_with("data-"))
+			{
+				std::vector<element::ptr> maybe;
+				indexed = attr_candidates(name, a.value(), maybe);
+				for(auto& e : maybe)
+				{
+					const element* up = e->parent_ptr();
+					while(up && up != el.get() && !hidden(up))
+						up = up->parent_ptr();
+
+					if(up == el.get() && !hidden(e) && e->select(list, true) != select_no_match) found.push_back(std::move(e));
+				}
+
+				std::ranges::sort(found, [](const element::ptr& x, const element::ptr& y) { return x != y && precedes(x, y); });
+				if(!all && !found.empty()) first_match = found.front();
+			}
+		}
+
+		std::optional<ancestor_memo> memo;
+		if(q.cacheable && !lone) memo.emplace();
+
 		// raw pointers avoid atomic refcounting per node
-		std::vector<std::pair<const element*, child_list::const_iterator>> walk;
-		walk.emplace_back(el.get(), el->children().begin());
+		auto walk = std::move(query_walk);
+		walk.clear();
+
+		size_t looked = 0;
+		if(!indexed) walk.emplace_back(el.get(), el->children().begin());
 		while(!walk.empty())
 		{
 			auto& top = walk.back();
@@ -1739,19 +2351,27 @@ namespace yurba::html::js
 
 			const element::ptr& child = *top.second;
 			++top.second;
+			looked++;
+
+			bool candidate = true;
+			if(last_class != empty_id || last_attr)
+			{
+				const html_tag* t = child->as_html_tag();
+				candidate = t && (last_class != empty_id ? std::ranges::contains(t->classes(), last_class) : may_have_attr(t));
+				if(!candidate && child->children().empty()) continue;
+			}
 
 			if(child->is_text() || child->is_comment() || hidden(child)) continue;
 
 			bool match;
-			if(any_element)
+			if(!candidate)
+				match = false;
+			else if(any_element)
 				match = child->as_html_tag() != nullptr;
 			else if(tag_only)
 				match = child->tag() == tag;
 			else if(only_class != empty_id)
-			{
-				const html_tag* t = child->as_html_tag();
-				match = t && std::ranges::contains(t->classes(), only_class);
-			}
+				match = true;
 			else if(only_id != empty_id)
 				match = child->id() == only_id;
 			else
@@ -1760,21 +2380,88 @@ namespace yurba::html::js
 			if(match && scope >= 0 && child->tree_scope() != scope) match = false;
 			if(match)
 			{
+				if(!all)
+				{
+					first_match = child;
+					break;
+				}
 				found.push_back(child);
-				if(one) break;
 			}
 
 			if(!child->children().empty()) walk.emplace_back(child.get(), child->children().begin());
 		}
 
-		if(cacheable)
+		query_walk = std::move(walk);
+
+		if(all && !found.empty()) first_match = found.front();
+
+		// a small tree is searched again faster than the answer is kept
+		if(q.cacheable && (indexed || looked > 24))
 		{
-			if(m->query_cache.size() >= 32) m->query_cache.erase(m->query_cache.begin());
-			m->query_cache.push_back({el, key, found});
+			if(query_cache.size() >= 32) query_cache.erase(query_cache.begin());
+
+			if(!all) found.assign(first_match ? 1 : 0, first_match);
+			query_cache.push_back({el, q.list, scope, all != nullptr, found});
 		}
 
-		if(one) return found.empty() ? value::null() : m->wrap(found.front());
-		return nodes_array(m, found);
+		if(all) *all = std::move(found);
+		return first_match;
+	}
+
+	value engine::impl::n_query_all(const args& in)
+	{
+		NODE_ARG(el, 0);
+		impl* m = self(in.cx)->engine_of(el);
+		const bool one = in.argc > 2 && in.cx.to_bool(in[2]);
+
+		// tree scope the results must be in; -1 = any
+		int32_t scope = -1;
+		if(in.argc > 3 && in[3].is_number()) in.cx.to_int32(scope, in[3]);
+
+		const bool text = in.argc > 1 && in[1].local()->IsString();
+		const query_text q =
+			text ? m->query_of(in.cx, in[1].local().As<v8::String>()) : m->query_of(in.argc > 1 ? in.cx.to_string(in[1]) : std::string());
+		if(q.list->empty())
+		{
+			const std::string sel = in.argc > 1 ? in.cx.to_string(in[1]) : "";
+			return in.cx.throw_dom("SyntaxError", "'%s' is not a valid selector.", sel.c_str());
+		}
+		if(one) return self(in.cx)->wrap(m->query(el, q, scope, nullptr));
+
+		std::vector<element::ptr> found;
+		m->query(el, q, scope, &found);
+		return nodes_array(self(in.cx), found);
+	}
+
+	// querySelector(text) of an element or a fragment; an invalid selector is the JavaScript version's, which throws
+	bool engine::impl::fast_query_selector(const fast_call& c, node_data* nd)
+	{
+		const int type = node_type(nd->el.get());
+		if((type != 1 && type != 11) || c.info.Length() < 1 || !c.info[0]->IsString()) return false;
+
+		const element::ptr el = nd->el;
+		impl* m = c.m()->engine_of(el);
+		const query_text q = m->query_of(c.cx(), c.info[0].As<v8::String>());
+		if(q.list->empty()) return false;
+
+		c.ret(m->query(el, q, (m->tree_watch & watch_shadow) != 0 ? el->tree_scope() : -1, nullptr).get());
+		return true;
+	}
+
+	std::vector<element::ptr> engine::impl::custom_candidates(const element::ptr& el)
+	{
+		std::vector<element::ptr> found;
+
+		auto look = [&found](const auto& again, const element::ptr& e) -> void
+		{
+			if(e->is_text() || e->is_comment() || hidden(e)) return;
+			if(custom_candidate(e.get())) found.push_back(e);
+
+			for(const auto& child : e->children())
+				again(again, child);
+		};
+		look(look, el);
+		return found;
 	}
 
 	// the node and descendants that can be custom elements (hyphenated name or an is attribute), without wrapping
@@ -1782,42 +2469,13 @@ namespace yurba::html::js
 	value engine::impl::n_custom_candidates(const args& in)
 	{
 		NODE_ARG(el, 0);
-		impl* m = self(in.cx);
-		std::vector<element::ptr> found;
-
-		auto candidate = [](const element* e)
-		{
-			const html_tag* t = e->as_html_tag();
-			return t && (std::strchr(_s(t->tag()).c_str(), '-') != nullptr || t->get_attr("is") != nullptr);
-		};
-
-		if(!el->is_text() && !el->is_comment() && !hidden(el) && candidate(el.get())) found.push_back(el);
-
-		std::vector<std::pair<const element*, child_list::const_iterator>> walk;
-		walk.emplace_back(el.get(), el->children().begin());
-		while(!walk.empty())
-		{
-			auto& top = walk.back();
-			if(top.second == top.first->children().end())
-			{
-				walk.pop_back();
-				continue;
-			}
-
-			const element::ptr& child = *top.second;
-			++top.second;
-			if(child->is_text() || child->is_comment() || hidden(child)) continue;
-			if(candidate(child.get())) found.push_back(child);
-			if(!child->children().empty()) walk.emplace_back(child.get(), child->children().begin());
-		}
-
-		return nodes_array(m, found);
+		return nodes_array(self(in.cx), custom_candidates(el));
 	}
 
 	value engine::impl::n_matches(const args& in)
 	{
 		NODE_ARG(el, 0);
-		impl* m = self(in.cx);
+		impl* m = self(in.cx)->engine_of(el);
 		std::string sel = in.argc > 1 ? in.cx.to_string(in[1]) : "";
 
 		const css_selector::vector& list = m->selector(sel);
@@ -1835,7 +2493,7 @@ namespace yurba::html::js
 	value engine::impl::n_closest(const args& in)
 	{
 		NODE_ARG(el, 0);
-		impl* m = self(in.cx);
+		impl* m = self(in.cx)->engine_of(el);
 		std::string sel = in.argc > 1 ? in.cx.to_string(in[1]) : "";
 
 		const css_selector::vector& list = m->selector(sel);
@@ -1849,7 +2507,7 @@ namespace yurba::html::js
 		{
 			// elements only (nodeType === 1)
 			if(n->is_text() || n->is_comment() || n->get_tagName()[0] == '#') break;
-			if(n->select(list, true) != select_no_match) return m->wrap(n);
+			if(n->select(list, true) != select_no_match) return self(in.cx)->wrap(n);
 		}
 
 		return value::null();
@@ -1868,7 +2526,7 @@ namespace yurba::html::js
 	int engine::impl::attr_changed_now(const context& cx, const element::ptr& el, const std::string& name, const std::string& old_value,
 	                                   const std::string& new_value)
 	{
-		impl* m = self(cx);
+		impl* m = self(cx)->engine_of(el);
 		m->dom_generation++;
 		m->stat_attrs++;
 		items_sync sync{m};
@@ -2037,6 +2695,7 @@ namespace yurba::html::js
 
 	void engine::impl::style_changed_now(impl* m, const element::ptr& el, bool layout, bool layer_only, bool at_once)
 	{
+		m = m->engine_of(el);
 		m->dom_generation++;
 
 		if(connected(el))
@@ -2072,6 +2731,46 @@ namespace yurba::html::js
 		m->doc->add_stylesheet(text.c_str(), nullptr, media.empty() ? nullptr : media.c_str(), scope, sheet);
 		m->changed(true);
 		return value();
+	}
+
+	// (scope, sheet...): document::add_sheets_like()
+	value engine::impl::n_sheets_like(const args& in)
+	{
+		impl* m = self(in.cx);
+		const int scope = in.argc > 0 ? in.cx.to_int32(in[0]) : 0;
+
+		std::vector<int> sheets;
+		for(int i = 1; i < in.argc; i++)
+			sheets.push_back(in.cx.to_int32(in[i]));
+
+		const int first = m->doc->add_sheets_like(scope, sheets);
+		if(first)
+		{
+			// nothing of a tree outside the document is drawn
+			const auto host = m->doc->shadow_host(scope);
+			m->changed(true, !host || !connected(host));
+		}
+		return in.cx.int32(first);
+	}
+
+	value engine::impl::n_adopt_again(const args& in)
+	{
+		int32_t scope = 0;
+		int32_t sheet = 0;
+		int32_t count = 0;
+		if(in.argc > 0) in.cx.to_int32(scope, in[0]);
+		if(in.argc > 1) in.cx.to_int32(sheet, in[1]);
+		if(in.argc > 2) in.cx.to_int32(count, in[2]);
+
+		impl* m = self(in.cx);
+		const int first = m->doc->add_sheets_of_tree(scope, sheet, (size_t) std::max(count, 0));
+		if(first)
+		{
+			const auto host = m->doc->shadow_host(scope);
+			m->changed(true, !host || !connected(host));
+		}
+
+		return in.cx.int32(first);
 	}
 
 	value engine::impl::n_remove_stylesheet(const args& in)
@@ -2386,8 +3085,17 @@ namespace yurba::html::js
 		if(in.argc > 1) in.cx.to_int32(scope, in[1]);
 
 		el->set_shadow_scope(scope);
-		self(in.cx)->changed(true);
+		self(in.cx)->changed(true, !connected(el));
 		return value();
+	}
+
+	value engine::impl::n_tree_host(const args& in)
+	{
+		int32_t scope = 0;
+		if(in.argc > 0) in.cx.to_int32(scope, in[0]);
+
+		impl* m = self(in.cx);
+		return m->wrap(m->doc->shadow_host(scope));
 	}
 
 	void engine::impl::activate_styles(const element::ptr& el)
@@ -2462,12 +3170,50 @@ namespace yurba::html::js
 		return value();
 	}
 
+	// (host, node, scope): node, which has no parent, becomes the last of the host's shadow tree. False when dom.js has
+	// something to do around the insert (fast_insert); it has seen that the host has no light children
+	value engine::impl::n_shadow_append(const args& in)
+	{
+		NODE_ARG(host, 0);
+		NODE_ARG_COPY(node, 1);
+		impl* m = self(in.cx);
+		const int type = node_type(node.get());
+		if(!m->tree_quiet() || node->parent_ptr() || (type != 1 && type != 3 && type != 11)) return value::boolean(false);
+
+		std::vector<element*> styles;
+		if(type != 3 && connected(host) && !m->plain_insert(host.get(), node.get(), styles)) return value::boolean(false);
+
+		int32_t scope = 0;
+		if(in.argc > 2) in.cx.to_int32(scope, in[2]);
+
+		std::vector<element::ptr> added;
+		if(type == 11)
+			added.assign(node->children().begin(), node->children().end());
+		else
+			added.push_back(node);
+
+		for(const auto& e : added)
+			e->set_scope_mark(scope, false);
+
+		const value r = m->insert_node(in.cx, host, node, nullptr, in[1], false);
+		if(r.is_exception()) return r;
+
+		if(type != 3)
+		{
+			for(const auto& e : added)
+				activate_styles(e);
+			m->changed(true, !connected(host)); // nothing of a tree outside the document is drawn
+			m->queue_style_loads(styles);
+		}
+		return value::boolean(true);
+	}
+
 	void engine::impl::ensure_style(const element::ptr& el)
 	{
 		doc->flush_paint_styles();
 		flush_svgs();
 		flush_script_animations();
-		if(!doc->ensure_style(el)) ensure_layout();
+		if(!doc->ensure_style(el)) ensure_layout(false);
 		doc->ensure_hidden_style(el);
 	}
 } // namespace yurba::html::js

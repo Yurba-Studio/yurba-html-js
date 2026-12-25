@@ -186,6 +186,24 @@
   });
 
   lh.docInit(() => {
+    if (/^about:bookmarks([?#]|$)/.test(lh.url())) {
+      global.BookmarksHost = {
+        remove(url) { lh.dtCommand('bookmarks-remove', String(url)); },
+        onupdate: null,
+      };
+
+      lh.dtHostMessage = json => {
+        if (json.indexOf('{"bookmarks":') !== 0) return false;
+
+        const host = global.BookmarksHost;
+        if (host && typeof host.onupdate === 'function') host.onupdate(JSON.parse(json).bookmarks);
+
+        return true;
+      };
+    }
+  });
+
+  lh.docInit(() => {
     if (/^about:settings([?#]|$)/.test(lh.url())) {
       const dnsWaits = [];
       const adblockWaits = [];

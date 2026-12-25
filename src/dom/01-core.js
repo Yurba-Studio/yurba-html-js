@@ -476,6 +476,101 @@
     fastEventProtos = new WeakMap();
   };
 
+  // new Event() writes the whole hidden state as one literal, also for the classes over it: growing an object field by
+  // field through their constructors cost more than the dispatch. Each of those says its kind right before super().
+  const UI = 1;
+  const POINTER = 2; // the mouse's too: a MouseEvent has no attribute that shows a pointer's field
+  const KEY = 3;
+  let nextKind = 0;
+  let filledKind = 0; // what the last Event constructor filled
+
+  function asKind(kind, init) {
+    if (nextKind === 0) nextKind = kind;
+    return init;
+  }
+
+  const uiFields = ['view', 'detail'];
+  const mouseFields = [
+    'clientX', 'clientY', '_pageX', '_pageY', 'screenX', 'screenY', 'x', 'y', 'button', 'buttons', 'ctrlKey', 'shiftKey', 'altKey',
+    'metaKey', 'relatedTarget', 'movementX', 'movementY',
+  ];
+  const pointerFields = [
+    'pointerId', 'pointerType', 'isPrimary', 'width', 'height', 'pressure', 'tiltX', 'tiltY', 'twist', 'tangentialPressure',
+    'altitudeAngle', 'azimuthAngle',
+  ];
+  const keyFields = [
+    'key', 'code', 'keyCode', 'charCode', 'ctrlKey', 'shiftKey', 'altKey', 'metaKey', 'repeat', 'location', 'isComposing',
+  ];
+
+  // the names whose accessors 26-native.js makes, which it can't find in the constructors
+  lh.stateFields = { __proto__: null, UIEvent: uiFields, MouseEvent: mouseFields, PointerEvent: pointerFields, KeyboardEvent: keyFields };
+
+  // names whose accessors on proto keep their value in the hidden state by that name
+  function inState(proto, names) {
+    return names.every(k => {
+      for (let p = proto; p; p = Object.getPrototypeOf(p))
+        if (roHasOwn(p, k)) return k[0] === '_' || lh.idlGetters.has(roGetOwn(p, k).get);
+      return false;
+    });
+  }
+
+  const shapedKinds = [false, false, false, false];
+
+  function kindShaped(kind) {
+    if (shapedKinds[kind]) return true;
+
+    let ok = inState(UIEvent.prototype, uiFields);
+    if (kind === POINTER) ok = ok && inState(MouseEvent.prototype, mouseFields) && inState(PointerEvent.prototype, pointerFields);
+    else if (kind === KEY) ok = ok && inState(KeyboardEvent.prototype, keyFields);
+    return (shapedKinds[kind] = ok);
+  }
+
+  const uiState = (type, init) => ({
+    type, bubbles: !!init.bubbles, cancelable: !!init.cancelable, composed: !!init.composed,
+    defaultPrevented: false, target: null, currentTarget: null, eventPhase: 0, timeStamp: domTime(lh.now()),
+    _stop: false, _stopImmediate: false, _passive: false, _path: null, _targets: null, _flags: null, _dispatched: false,
+    view: init.view || null, detail: init.detail || 0,
+  });
+
+  const pointerState = (type, init) => ({
+    type, bubbles: !!init.bubbles, cancelable: !!init.cancelable, composed: !!init.composed,
+    defaultPrevented: false, target: null, currentTarget: null, eventPhase: 0, timeStamp: domTime(lh.now()),
+    _stop: false, _stopImmediate: false, _passive: false, _path: null, _targets: null, _flags: null, _dispatched: false,
+    view: init.view || null, detail: init.detail || 0,
+
+    clientX: init.clientX || 0, clientY: init.clientY || 0,
+    _pageX: 'pageX' in init ? init.pageX : null, _pageY: 'pageY' in init ? init.pageY : null,
+    screenX: init.screenX || 0, screenY: init.screenY || 0, x: init.clientX || 0, y: init.clientY || 0,
+    button: init.button || 0, buttons: init.buttons || 0,
+    ctrlKey: !!init.ctrlKey, shiftKey: !!init.shiftKey, altKey: !!init.altKey, metaKey: !!init.metaKey,
+    relatedTarget: init.relatedTarget || null, movementX: init.movementX || 0, movementY: init.movementY || 0,
+
+    pointerId: init.pointerId || 0, pointerType: init.pointerType || '', isPrimary: !!init.isPrimary,
+    width: init.width || 1, height: init.height || 1, pressure: init.pressure || 0,
+    tiltX: init.tiltX || 0, tiltY: init.tiltY || 0, twist: init.twist || 0, tangentialPressure: init.tangentialPressure || 0,
+    altitudeAngle: 'altitudeAngle' in init ? +init.altitudeAngle : Math.PI / 2, azimuthAngle: init.azimuthAngle || 0,
+  });
+
+  const keyState = (type, init) => ({
+    type, bubbles: !!init.bubbles, cancelable: !!init.cancelable, composed: !!init.composed,
+    defaultPrevented: false, target: null, currentTarget: null, eventPhase: 0, timeStamp: domTime(lh.now()),
+    _stop: false, _stopImmediate: false, _passive: false, _path: null, _targets: null, _flags: null, _dispatched: false,
+    view: init.view || null, detail: init.detail || 0,
+
+    key: init.key || '', code: init.code || '', keyCode: init.keyCode || 0, charCode: init.charCode || 0,
+    ctrlKey: !!init.ctrlKey, shiftKey: !!init.shiftKey, altKey: !!init.altKey, metaKey: !!init.metaKey,
+    repeat: !!init.repeat, location: init.location || 0, isComposing: !!init.isComposing,
+  });
+
+  const kindStates = [null, uiState, pointerState, keyState];
+
+  // the same fields one by one, for an event Event's constructor didn't fill
+  function setFields(ev, kind, names, init) {
+    const from = kindStates[kind]('', init || {});
+    for (const k of names)
+      lh.ro(ev, k)[k] = from[k];
+  }
+
   // The hidden state of an event whose dispatch writes and reads can go straight to it: one new Event() made (it has
   // _dispatched), with the attributes dispatch writes taking their writes in the state (what lh.ro says for each, kept
   // per prototype) and none of them shadowed by a property of the event's own. Dispatch reads type, bubbles and the
@@ -744,6 +839,9 @@
 
   class Event {
     constructor(type, init) {
+      const kind = nextKind;
+      nextKind = 0;
+
       // a subclass passes its own arguments on (super(type, init)): no type there means the page gave none
       if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') {
         const n = new.target && isEventInterface(new.target.name, new.target) ? new.target.name : 'Event';
@@ -758,6 +856,14 @@
       if (!lh.defineGetter(this, 'isTrusted', isTrustedProp.get)) defProp(this, 'isTrusted', isTrustedProp);
       init = lh.evDict(init, new.target) || {};
 
+      if (lh.eventShaped === true && kind !== 0 && kindShaped(kind)) {
+        const s = kindStates[kind](String(type), init);
+        lh.freshState(this, s);
+        filledKind = kind;
+        return;
+      }
+
+      filledKind = 0;
       if (lh.eventShaped === true) {
         // same fields as below, written straight into the state behind the accessors
         lh.freshState(this, {
@@ -849,12 +955,9 @@
 
   class UIEvent extends Event {
     constructor(type, init) {
-      super(type, init = lh.evDict(init, new.target));
-      init = init || {};
-
-      lh.ro(this, 'view').view = init.view || null;
-      lh.ro(this, 'detail').detail = init.detail || 0;
-      if (init.sourceCapabilities) this._caps = init.sourceCapabilities;
+      super(type, asKind(UI, init = lh.evDict(init, new.target)));
+      if (filledKind === 0) setFields(this, UI, uiFields, init);
+      if (init && init.sourceCapabilities) this._caps = init.sourceCapabilities;
     }
 
     // one getter on UIEvent.prototype, as Chrome's: a key's code, a mouse button + 1, else 0
@@ -867,7 +970,7 @@
 
   function mousePage(ev, k) {
     const v = ev[k === 'x' ? '_pageX' : '_pageY'];
-    return v !== null ? v : mouseField(ev, k === 'x' ? 'clientX' : 'clientY') + lh.viewport()[k === 'x' ? 2 : 3];
+    return v !== null ? v : mouseField(ev, k === 'x' ? 'clientX' : 'clientY') + lh.viewport(false)[k === 'x' ? 2 : 3];
   }
 
   function mouseOffset(ev, k) {
@@ -887,33 +990,8 @@
 
   class MouseEvent extends UIEvent {
     constructor(type, init) {
-      super(type, init = lh.evDict(init, new.target));
-      init = init || {};
-      const cx = init.clientX || 0;
-      const cy = init.clientY || 0;
-
-      lh.ro(this, 'clientX').clientX = cx;
-      lh.ro(this, 'clientY').clientY = cy;
-      this._pageX = 'pageX' in init ? init.pageX : null;
-      this._pageY = 'pageY' in init ? init.pageY : null;
-
-      lh.ro(this, 'screenX').screenX = init.screenX || 0;
-      lh.ro(this, 'screenY').screenY = init.screenY || 0;
-
-      lh.ro(this, 'x').x = cx;
-      lh.ro(this, 'y').y = cy;
-
-      lh.ro(this, 'button').button = init.button || 0;
-      lh.ro(this, 'buttons').buttons = init.buttons || 0;
-
-      lh.ro(this, 'ctrlKey').ctrlKey = !!init.ctrlKey;
-      lh.ro(this, 'shiftKey').shiftKey = !!init.shiftKey;
-      lh.ro(this, 'altKey').altKey = !!init.altKey;
-      lh.ro(this, 'metaKey').metaKey = !!init.metaKey;
-
-      lh.ro(this, 'relatedTarget').relatedTarget = init.relatedTarget || null;
-      lh.ro(this, 'movementX').movementX = init.movementX || 0;
-      lh.ro(this, 'movementY').movementY = init.movementY || 0;
+      super(type, asKind(POINTER, init = lh.evDict(init, new.target)));
+      if (filledKind !== POINTER) setFields(this, POINTER, mouseFields, init);
     }
 
     get pageX() { return mousePage(this, 'x'); }
@@ -934,23 +1012,8 @@
   class PointerEvent extends MouseEvent {
     // Chrome's defaults for a script's event; the engine's own pass the mouse's pointerId, type and isPrimary
     constructor(type, init) {
-      super(type, init = lh.evDict(init, new.target));
-      init = init || {};
-
-      lh.ro(this, 'pointerId').pointerId = init.pointerId || 0;
-      lh.ro(this, 'pointerType').pointerType = init.pointerType || '';
-      lh.ro(this, 'isPrimary').isPrimary = !!init.isPrimary;
-
-      lh.ro(this, 'width').width = init.width || 1;
-      lh.ro(this, 'height').height = init.height || 1;
-      lh.ro(this, 'pressure').pressure = init.pressure || 0;
-
-      lh.ro(this, 'tiltX').tiltX = init.tiltX || 0;
-      lh.ro(this, 'tiltY').tiltY = init.tiltY || 0;
-      lh.ro(this, 'twist').twist = init.twist || 0;
-      lh.ro(this, 'tangentialPressure').tangentialPressure = init.tangentialPressure || 0;
-      lh.ro(this, 'altitudeAngle').altitudeAngle = 'altitudeAngle' in init ? +init.altitudeAngle : Math.PI / 2;
-      lh.ro(this, 'azimuthAngle').azimuthAngle = init.azimuthAngle || 0;
+      super(type, asKind(POINTER, init = lh.evDict(init, new.target)));
+      if (filledKind !== POINTER) setFields(this, POINTER, pointerFields, init);
     }
 
     getCoalescedEvents() {
@@ -992,22 +1055,8 @@
 
   class KeyboardEvent extends UIEvent {
     constructor(type, init) {
-      super(type, init = lh.evDict(init, new.target));
-      init = init || {};
-
-      lh.ro(this, 'key').key = init.key || '';
-      lh.ro(this, 'code').code = init.code || '';
-      lh.ro(this, 'keyCode').keyCode = init.keyCode || 0;
-      lh.ro(this, 'charCode').charCode = init.charCode || 0;
-
-      lh.ro(this, 'ctrlKey').ctrlKey = !!init.ctrlKey;
-      lh.ro(this, 'shiftKey').shiftKey = !!init.shiftKey;
-      lh.ro(this, 'altKey').altKey = !!init.altKey;
-      lh.ro(this, 'metaKey').metaKey = !!init.metaKey;
-
-      lh.ro(this, 'repeat').repeat = !!init.repeat;
-      lh.ro(this, 'location').location = init.location || 0;
-      lh.ro(this, 'isComposing').isComposing = !!init.isComposing;
+      super(type, asKind(KEY, init = lh.evDict(init, new.target)));
+      if (filledKind !== KEY) setFields(this, KEY, keyFields, init);
     }
 
     getModifierState(k) {
@@ -1303,6 +1352,21 @@
   let listenerWatch = null; // told of each new listener's type, for a while (07-media.js)
   lh.watchListeners = (fn) => { listenerWatch = fn; };
 
+  // counts the maps made: a dispatch whose listeners made one asks every node on the rest of its path (runRoute)
+  let listenerMaps = 0;
+  let closedRoots = 0;
+  let rootsMade = false;
+
+  function newListenerMap(target) {
+    listenerMaps++;
+    if (lh.heard !== undefined) {
+      if (rootsMade && target instanceof ShadowRoot) lh.heard(target.host, 2);
+      else lh.heard(target, 1);
+    }
+
+    return target[listenersKey] = Object.create(null);
+  }
+
   function countListener(type, delta) {
     listenerCounts[type] = (listenerCounts[type] || 0) + delta;
     if (listenerWatch !== null && delta > 0) listenerWatch(type);
@@ -1343,7 +1407,7 @@
 
       if (!listener) return;
 
-      const map = this[listenersKey] || (this[listenersKey] = Object.create(null));
+      const map = this[listenersKey] || newListenerMap(this);
       const list = map[type];
       if (list !== undefined) {
         for (const l of list)
@@ -1446,7 +1510,7 @@
 
   // an on* handler runs where it was first set (slot entry), else before the listeners
   function handlerSlot(target, type, on) {
-    const map = target[listenersKey] || (on ? (target[listenersKey] = Object.create(null)) : undefined);
+    const map = target[listenersKey] || (on ? newListenerMap(target) : undefined);
     if (map === undefined) return;
 
     const list = map[type];
@@ -1531,6 +1595,24 @@
     if (--listenerDepth === 0 && freshDispatch) lh.microtaskCheckpoint();
   }
 
+  // The getters of the window's and the document's on* handlers by name. Any other name is no handler, nor is what the page
+  // put in the property's place (function onclick() {}). Set by 30-fast.js, once all are there.
+  let windowHandlers = null;
+  let documentHandlers = null;
+  const noArgs = [];
+
+  lh.setTopHandlers = (ofWindow, ofDocument) => {
+    windowHandlers = ofWindow;
+    documentHandlers = ofDocument;
+  };
+
+  function handlerOf(target, p) {
+    if (windowHandlers === null || (target !== global && target !== document)) return target[p];
+
+    const get = (target === global ? windowHandlers : documentHandlers)[p];
+    return get === undefined ? null : etApply(get, target, noArgs);
+  }
+
   // which: 1 capture, 2 bubble + on* handler, 3 all (at target)
   function invokeListeners(target, event, phase, which) {
     const map = target[listenersKey];
@@ -1559,7 +1641,7 @@
       let p = handlerProps[type];
       // cached: a fresh 'on' + type string would be hashed again on every node
       if (p === undefined) p = handlerProps[type] = 'on' + type;
-      const h = p ? target[p] : null;
+      const h = p ? handlerOf(target, p) : null;
       if (typeof h === 'function') handler = h;
     }
 
@@ -1611,6 +1693,15 @@
     }
   }
 
+  // the document over the top node of a tree: the page's, or one made by script
+  function treeDocument(n) {
+    if (!lh.isNode(n) || lh.nodeType(n) !== 1) return null;
+
+    const d = detachedRoots.get(n);
+    if (d !== undefined && d._root === n) return d;
+    return lh.connected(n) ? document : null;
+  }
+
   // _targets[i]: listener target for _path[i], retargeted outside shadow trees (null without any).
   // _flags: 1 closed shadow root, 2 slot of a closed tree; null if none.
   function eventPath(target, event) {
@@ -1638,8 +1729,7 @@
           continue;
         }
 
-        const p = n.parentNode;
-        n = p ? p : (n.nodeType === 1 && n.isConnected ? document : null);
+        n = n.parentNode || treeDocument(n);
       }
 
       event._path = path;
@@ -1691,7 +1781,7 @@
 
       const p = lh.parent(n);
       if (!p) {
-        n = n.nodeType === 1 && lh.connected(n) ? document : null;
+        n = treeDocument(n);
         continue;
       }
 
@@ -1824,7 +1914,7 @@
 
   function dispatchEvent(target, event) {
     const s = fastEventState(event);
-    if (s !== null && !shadowRoots) return dispatchFast(target, event, s);
+    if (s !== null) return dispatchFast(target, event, s);
 
     const outerFastEvent = fastEvent;
     const outerFastState = fastState;
@@ -1839,7 +1929,58 @@
     }
   }
 
-  // without shadow trees, on the state itself (fastEventState): the path is the parents, the target never changes
+  // a listener or an on* handler for type on the document or the window
+  function heardAtTop(type) {
+    let p = handlerProps[type];
+    if (p === undefined) p = handlerProps[type] = 'on' + type;
+
+    for (let t = document; ; t = global) {
+      const map = t[listenersKey];
+      if (map !== undefined && (map[type] !== undefined || legacyTypes[type] !== undefined)) return true;
+      if (p && typeof handlerOf(t, p) === 'function') return true;
+      if (t === global || type === 'load') return false;
+    }
+  }
+
+  // Capture, target, bubble. heard: the path's indexes with something to call (lh.eventRoute), good until a listener
+  // makes another node's map; null: ask them all.
+  function runRoute(target, event, s, path, targets, heard) {
+    const maps = listenerMaps;
+    let k = heard === null ? 0 : heard.length - 1;
+
+    for (let i = path.length - 1; i > 0 && !s._stop; i--) {
+      if (heard !== null && maps === listenerMaps) {
+        while (k >= 0 && heard[k] > i) k--;
+        if (k < 0 || heard[k] === 0) break;
+        i = heard[k];
+      }
+
+      const t = targets === null ? target : targets[i];
+      s.target = t;
+      invokeListeners(path[i], event, t === path[i] ? 2 : 1, 1);
+    }
+
+    s.target = target;
+    if (!s._stop && (heard === null || heard[0] === 0 || maps !== listenerMaps)) invokeListeners(target, event, 2, 3);
+    if (targets === null && !s.bubbles) return;
+
+    k = 0;
+    for (let i = 1; i < path.length && !s._stop; i++) {
+      if (heard !== null && maps === listenerMaps) {
+        while (k < heard.length && heard[k] < i) k++;
+        if (k === heard.length) break;
+        i = heard[k];
+      }
+
+      const t = targets === null ? target : targets[i];
+      if (t !== path[i] && !s.bubbles) continue;
+
+      s.target = t;
+      invokeListeners(path[i], event, t === path[i] ? 2 : 3, 2);
+    }
+  }
+
+  // on the state itself (fastEventState)
   function dispatchFast(target, event, s) {
     const outerEvent = currentEvent;
     const outerFastEvent = fastEvent;
@@ -1854,19 +1995,40 @@
 
     const writes = currentWrites;
     try {
-      eventPath(target, event);
-      const path = s._path;
+      // a closed root's flags (composedPathOf) are the JavaScript walk's
+      const flags = (s.composed ? 1 : 0) | (s.type === 'load' ? 4 : 0);
+      let route = closedRoots === 0 ? lh.eventRoute(target, flags) : null;
 
-      for (let i = path.length - 1; i > 0 && !s._stop; i--)
-        invokeListeners(path[i], event, 1, 1);
-      if (!s._stop) invokeListeners(target, event, 2, 3);
-      if (s.bubbles) {
-        for (let i = 1; i < path.length && !s._stop; i++)
-          invokeListeners(path[i], event, 3, 2);
+      if (typeof route === 'number' || (route !== null && route.length === 2)) {
+        const plain = typeof route === 'number';
+        if ((plain ? route : route[0]) === 0 || !heardAtTop(s.type)) {
+          if (!plain) s.target = route[1];
+          return !s.defaultPrevented;
+        }
+        route = lh.eventRoute(target, flags | 2);
+      }
+
+      if (route === null) {
+        eventPath(target, event);
+        runRoute(target, event, s, s._path, s._targets, null);
+      } else {
+        const path = route[0];
+        const targets = route[1];
+        if (targets !== null) {
+          for (let i = 0; i < path.length; i++)
+            if (path[i] === null) path[i] = targets[i + 1] !== undefined ? path[i + 1]._shadow : rootNodeOf(target);
+        }
+
+        s._path = path;
+        s._targets = targets;
+        runRoute(target, event, s, path, targets, route[2]);
       }
 
       return !s.defaultPrevented;
     } finally {
+      const targets = s._targets;
+      if (targets !== null) s.target = targets[targets.length - 1];
+
       if (currentWrites !== writes) {
         s.currentTarget = null;
         s.eventPhase = 0;
@@ -2097,13 +2259,7 @@
   const HTML_NS = 'http://www.w3.org/1999/xhtml';
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const MATHML_NS = 'http://www.w3.org/1998/Math/MathML';
-  const htmlOnlyTags = new Set([
-    'div', 'span', 'p', 'li', 'ul', 'ol', 'img', 'button', 'input', 'section', 'article', 'header', 'footer', 'nav', 'main',
-    'table', 'tr', 'td', 'th', 'tbody', 'thead', 'label', 'select', 'option', 'textarea', 'form', 'h1', 'h2', 'h3', 'h4',
-    'h5', 'h6', 'strong', 'em', 'b', 'i', 'small', 'code', 'pre', 'iframe', 'video', 'canvas', 'br', 'hr', 'body', 'html',
-    'head', 'meta', 'link', 'template', 'slot', 'dialog', 'details', 'summary', 'figure', 'picture', 'source', 'aside',
-    'blockquote', 'dl', 'dt', 'dd'
-  ]);
+  const htmlOnlyTags = new Set(lh.htmlTags().split(' '));
   const svgTagCase = {
     __proto__: null, altglyph: 'altGlyph', altglyphdef: 'altGlyphDef', altglyphitem: 'altGlyphItem',
     animatecolor: 'animateColor', animatemotion: 'animateMotion', animatetransform: 'animateTransform', clippath: 'clipPath',
@@ -2170,6 +2326,7 @@
     if (prefix === null && namespaceOf(el, lh.tagName(el)) === ns && (ns === HTML_NS || el.localName === local)) return;
 
     namesGiven = true;
+    lh.treeWatch(128, true);
     el._names = { ns, prefix, local };
     classByNamespace(el, ns);
   }
@@ -2686,6 +2843,7 @@
     if (nodes === undefined) {
       attrNodes.set(el, nodes = new Map());
       attrNodesMade = true;
+      lh.treeWatch(32, true);
     }
 
     return nodes;
@@ -4758,6 +4916,11 @@
     return s;
   }
 
+  // want: 1 add, 0 remove, -1 the other of the two. Whether the class is there now, or -1: nothing was done, the list
+  // does it itself (another attribute, a token that is refused, observers, a custom element, indexes to keep)
+  const changeClass = (st, token, want) =>
+    st.n === 0 && st.attr === 'class' && typeof token === 'string' ? lh.changeClass(st.el, token, want) : -1;
+
   class DOMTokenList {
     // g: the engine's attribute generation when v was read (styleGenerations[1]): while no attribute of any element
     // changed since, v is still the attribute's text and the call reads nothing
@@ -4835,6 +4998,8 @@
     }
 
     add(...ts) {
+      if (ts.length === 1 && changeClass(this[tokenState], ts[0], 1) >= 0) return;
+
       const list = ts.map(t => checkToken(t, 'add'));
       const tokens = this._tokens();
       let next = null;
@@ -4850,6 +5015,8 @@
     }
 
     remove(...ts) {
+      if (ts.length === 1 && changeClass(this[tokenState], ts[0], 0) >= 0) return;
+
       const drop = ts.length === 1 ? null : ts.map(t => checkToken(t, 'remove'));
       const one = ts.length === 1 ? checkToken(ts[0], 'remove') : null;
 
@@ -4860,6 +5027,9 @@
 
     // one read of the tokens and one write, not contains() and then remove() or add() reading them again
     toggle(t, force) {
+      const now = changeClass(this[tokenState], t, force === undefined ? -1 : force ? 1 : 0);
+      if (now >= 0) return now === 1;
+
       t = checkToken(t, 'toggle');
       const tokens = this._tokens();
       const has = tokens.includes(t);
@@ -4953,6 +5123,7 @@
     form: ['noreferrer', 'noopener', 'opener'],
   };
   const newTokenList = (el, attr) => new DOMTokenList(el, attr);
+  const classListKey = lh.privateSymbol('classList');
 
   class NamedNodeMap {
     constructor(el) {
@@ -7008,8 +7179,12 @@
       const t = lh.nodeType(this);
       if (t === 9) return null;
 
-      if (shadowRoots && this._shadow) return lightChildren(this).map(c => c.textContent).join('');
-      return lh.text(this);
+      if (!shadowRoots) return lh.text(this);
+
+      let text = '';
+      for (const c of lightChildren(this))
+        if (lh.nodeType(c) !== 8) text += c.textContent;
+      return text;
     }
 
     set textContent(v) {
@@ -7124,17 +7299,9 @@
       if (xmlMade && this._kind) return setKind(t === 3 ? lh.createText(lh.data(this)) : lh.createComment(lh.data(this)), this._kind);
       if (t === 3) return document.createTextNode(lh.data(this));
       if (t === 8) return document.createComment(lh.data(this));
-      if (t === 11) {
-        const f = document.createDocumentFragment();
-        if (deep) {
-          for (const c of this.childNodes)
-            f.appendChild(c.cloneNode(true));
-        }
-        return f;
-      }
 
       // whole subtree natively; null for scripts and templates, which are cloned below
-      const copy = lh.cloneTree(this, !!deep);
+      const copy = t === 11 && (!deep || xmlMade) ? null : lh.cloneTree(this, !!deep);
       // the native clone copies what was typed into the fields too
       if (copy !== null) {
         if (namesGiven) copyNames(this, copy, !!deep);
@@ -7146,6 +7313,15 @@
           }
         }
         return copy;
+      }
+
+      if (t === 11) {
+        const f = document.createDocumentFragment();
+        if (deep) {
+          for (const c of this.childNodes)
+            f.appendChild(c.cloneNode(true));
+        }
+        return f;
       }
 
       // attributes first, so attributeChangedCallback sees them
@@ -7178,7 +7354,12 @@
     }
 
     contains(other) {
-      if (!other || other.nodeType === 9) return false;
+      if (other === null || other === undefined) return false;
+      if (typeof other !== 'object' || !('nodeType' in other)) {
+        throw lh.bindingError(TypeError, "Failed to execute 'contains' on 'Node': ", "parameter 1 is not of type 'Node'.");
+      }
+
+      if (!lh.isNode(other)) return other === this;
 
       let n = other;
       while (n) {
@@ -7387,8 +7568,8 @@
   }
 
   // keeps per-node state out of Object.keys, for-in and JSON.stringify
-  for (const k of ['_childNodes', '_children', '_classList', '_style', '_dataset', '_attrStyleMap', '_computed', '_cssAnimCache',
-    '_sheet', '_sheets', '_relList', '_loadFired', '_scriptRun', '_explicitAsync', '_content', '_upgraded', '_clickCanceled',
+  for (const k of ['_childNodes', '_children', '_style', '_dataset', '_attrStyleMap', '_computed', '_cssAnimCache',
+    '_sheet', '_sheets', '_relList', '_loadFired', '_scriptRun', '_explicitAsync', '_content', '_clickCanceled',
     '_media', '_textTracks', '_remote', '_muted', '_volume', '_waSource', '_complete', '_failed', '_natural', '_files',
     '_modal', '_returnValue', '_popoverOpen', '_popoverOwner', '_popoverFocused', '_popoverHiding', '_popoverSource',
     '_popoverInvokerOf', '_pendingToggle', '_hrefAnim', '_targetAnim', '_classAnim', '_slotHost', '_scopeId', '_light',
@@ -7399,6 +7580,14 @@
       configurable: true,
     });
   }
+
+  // set on each custom element, read each time one comes or goes
+  const upgradedKey = lh.privateSymbol('upgraded');
+  defProp(Node.prototype, '_upgraded', {
+    get() { return this[upgradedKey]; },
+    set(v) { this[upgradedKey] = v; },
+    configurable: true,
+  });
 
   for (const [k, v] of Object.entries({
     ELEMENT_NODE: 1, ATTRIBUTE_NODE: 2, TEXT_NODE: 3, CDATA_SECTION_NODE: 4, PROCESSING_INSTRUCTION_NODE: 7, COMMENT_NODE: 8,
@@ -7613,7 +7802,10 @@
   const childElements = node => lightChildren(node).filter(n => lh.nodeType(n) === 1);
 
   // form controls whose click() does nothing while they are disabled, by themselves or by their fieldset
-  const clickableControls = new Set(['button', 'input', 'select', 'textarea']);
+
+  // click()'s dictionary, marked as read already (lh.dict)
+  const clickInit = { bubbles: true, cancelable: true, composed: true, view: global, pointerId: -1 };
+  dictCopies.add(clickInit);
 
   function adjacentPosition(value, method) {
     const pos = String(value).toLowerCase();
@@ -7845,7 +8037,11 @@
     set id(v) { attrSet(this, 'id', v); }
     get className() { return lh.getAttr(this, 'class') || ''; }
     set className(v) { attrSet(this, 'class', v); }
-    get classList() { return this._classList || (this._classList = newTokenList(cacheOwner(this), 'class')); }
+    get classList() {
+      const list = this[classListKey];
+      return list !== undefined ? list : (this[classListKey] = newTokenList(cacheOwner(this), 'class'));
+    }
+
     set classList(v) { attrSet(this, 'class', String(v)); }
 
     // [SameObject]; the map reads attributes lazily
@@ -7891,7 +8087,7 @@
       }
 
       const root = new ShadowRoot(this, init && init.mode === 'closed' ? 'closed' : 'open', init);
-      shadowRoots++;
+      if (shadowRoots++ === 0) lh.treeWatch(2, true);
       defProp(this, '_shadow', { value: root, configurable: true });
       return root;
     }
@@ -7945,9 +8141,10 @@
     }
 
     setAttribute(name, value) {
-      const given = String(name);
+      // not String(): a symbol is refused
+      const given = `${name}`;
       name = given.toLowerCase();
-      value = String(value);
+      value = `${value}`;
 
       if (name !== given && !lowersAttrNames(this)) {
         const key = casedAttrKey(this, given) || plainAttrKey(this, given);
@@ -8233,13 +8430,13 @@
 
     getBoundingClientRect() {
       const r = lh.rect(this, true);
-      const vp = lh.viewport();
+      const vp = lh.viewport(true, this);
       return new DOMRect(r[0] - vp[2], r[1] - vp[3], r[2], r[3]);
     }
 
     getClientRects() {
       const f = lh.clientRects(this);
-      const vp = lh.viewport();
+      const vp = lh.viewport(true, this);
       const list = [];
 
       for (let i = 0; i + 3 < f.length; i += 4)
@@ -8256,11 +8453,11 @@
 
     // true: without scrollWidth/scrollHeight, which walk the subtree (YouTube's player reads clientWidth on each progress tick)
     get clientWidth() {
-      return this === document.scrollingElement ? Math.floor(lh.viewport(false)[0]) : Math.round(lh.scrollInfo(this, true)[4]);
+      return this === document.scrollingElement ? Math.floor(lh.viewport(false, this)[0]) : Math.round(lh.scrollInfo(this, true)[4]);
     }
 
     get clientHeight() {
-      return this === document.scrollingElement ? Math.floor(lh.viewport(false)[1]) : Math.round(lh.scrollInfo(this, true)[5]);
+      return this === document.scrollingElement ? Math.floor(lh.viewport(false, this)[1]) : Math.round(lh.scrollInfo(this, true)[5]);
     }
 
     get clientLeft() { return clientEdge(this, 'border-left-width'); }
@@ -8352,8 +8549,20 @@
         return v.endsWith('%') ? n / 100 * (i % 2 ? w : h) : n;
       });
 
-      for (let a = this.parentElement; a && a !== document.documentElement && a !== document.body; a = a.parentElement) {
+      // a fixed box moves with nothing around it but a box that contains it
+      let fixed = ms.position === 'fixed';
+
+      for (let a = flatParent(this); a && a !== document.documentElement && a !== document.body; a = flatParent(a)) {
+        if (a.nodeType !== 1) continue;
+
         const cs = getComputedStyle(a);
+
+        if (fixed) {
+          if (cs.transform === 'none' && cs.filter === 'none' && cs.perspective === 'none') continue;
+          fixed = false;
+        }
+
+        if (cs.position === 'fixed') fixed = true;
         if (!/(auto|scroll|hidden)/.test(cs.overflow + ' ' + cs.overflowX + ' ' + cs.overflowY)) continue;
 
         const si = lh.scrollInfo(a);
@@ -8371,6 +8580,8 @@
 
         if (dx || dy) elementScroll(a, si[0] + dx, si[1] + dy);
       }
+
+      if (fixed) return;
 
       const er = box();
       const vp = lh.viewport();
@@ -8397,7 +8608,7 @@
         return;
       }
 
-      lh.focus(this);
+      if (lh.focus(this)) return;
       if (lh.activeElement() !== this || (options && options.preventScroll)) return;
 
       for (let n = this; n; n = n.parentElement)
@@ -8411,9 +8622,11 @@
     }
 
     click() {
-      if (clickableControls.has(this.localName) && this.matches(':disabled')) return;
+      const tag = this.localName;
+      const at = lh.clickAt(this); // 1 disabled, 2 in a button with a command or a popover, 4 in a reset button
+      if (at & 1) return;
 
-      if (this.localName === 'input' && (this.type === 'checkbox' || this.type === 'radio') && !this.disabled) {
+      if (tag === 'input' && (this.type === 'checkbox' || this.type === 'radio') && !this.disabled) {
         const was = this.checked;
         const wasMixed = this._indeterminate;
         let wasRadio = null;
@@ -8425,7 +8638,7 @@
 
         if (wasMixed) this.indeterminate = false;
         this.checked = this.type === 'radio' ? true : !was;
-        if (!dispatchEvent(this, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true }))) {
+        if (!dispatchEvent(this, new PointerEvent('click', clickInit))) {
           this.checked = was;
           if (wasMixed) this.indeterminate = true;
           if (wasRadio) wasRadio.checked = true;
@@ -8440,15 +8653,17 @@
         return;
       }
 
-      // read by the file input's dialog
-      this._clickCanceled = !dispatchEvent(this, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, detail: 1 }));
-      if (this._clickCanceled) return;
+      const canceled = !dispatchEvent(this, new PointerEvent('click', clickInit));
+      if (tag === 'input') this._clickCanceled = canceled; // for the file input's dialog
+      if (canceled) return;
 
-      invokerAction(this);
-      if (resetAction(this)) return;
+      if (lh.clickAt(this) !== 0) {
+        invokerAction(this);
+        if (resetAction(this)) return;
+      }
 
       if (lh.connected(this)) lh.activate(this);
-      else if (this.localName === 'a' && attrHas(this, 'href')) {
+      else if (tag === 'a' && attrHas(this, 'href')) {
         // links never inserted still work: the usual way to save a blob: file
         const href = this.href;
         if (attrHas(this, 'download')) {
@@ -8678,9 +8893,9 @@
       return;
     }
 
-    const before = lh.scrollInfo(el);
+    const before = lh.scrollInfo(el, true);
     lh.scrollElement(el, x, y);
-    const after = lh.scrollInfo(el);
+    const after = lh.scrollInfo(el, true);
 
     if (before[0] !== after[0] || before[1] !== after[1]) queueScrollEvents(el);
   }
@@ -9663,6 +9878,11 @@
     return makeNodeList(document.querySelectorAll('label[for="' + quoted + '"]'));
   }
 
+  const inputOnly = (el) => {
+    if (lh.tagName(el) !== 'input') throw new TypeError('Illegal invocation');
+    return el;
+  };
+
   class HTMLInputElement extends HTMLElement {
     get type() { return (lh.getAttr(this, 'type') || 'text').toLowerCase(); }
     set type(v) { attrSet(this, 'type', v); }
@@ -9694,39 +9914,11 @@
 
     get defaultValue() { return lh.getAttr(this, 'value') || ''; }
     set defaultValue(v) { attrSet(this, 'value', v); }
-    get checked() { return attrHas(this, 'checked'); }
-
-    set checked(v) {
-      v = !!v;
-      if (v === attrHas(this, 'checked')) return;
-
-      lh.keepDefault(this);
-
-      if (v && this.type === 'radio' && this.name) {
-        const scope = this.form || document;
-        for (const r of scope.querySelectorAll('input[type=radio]'))
-          if (r !== this && r.name === this.name && r.hasAttribute('checked')) {
-            lh.keepDefault(r);
-            lh.removeAttr(r, 'checked');
-            lh.attrChanged(r, 'checked', '', null);
-          }
-      }
-
-      if (v) lh.setAttr(this, 'checked', '');
-      else lh.removeAttr(this, 'checked');
-
-      lh.attrChanged(this, 'checked', v ? null : '', v ? '' : null);
-    }
-
-    // the attribute says what is checked now; what it said before the first change is kept by the engine
-    get defaultChecked() {
-      const d = lh.defaultState(this);
-      return d < 0 ? attrHas(this, 'checked') : d === 1;
-    }
+    get checked() { return lh.isChecked(inputOnly(this)); }
+    set checked(v) { lh.setChecked(inputOnly(this), !!v); }
+    get defaultChecked() { return attrHas(this, 'checked'); }
 
     set defaultChecked(v) {
-      if (lh.setDefaultState(this, !!v)) return;
-
       if (v) attrSet(this, 'checked', '');
       else attrRemove(this, 'checked');
     }
@@ -10011,19 +10203,6 @@
   // the options of a select as they are now
   const optionsNow = select => makeNodeList(lh.queryAll(select, 'option', false));
 
-  // The options that are selected. A select that shows one line always has one: the first that is not disabled when
-  // no option says it is selected.
-  function selectedNow(select, all) {
-    const on = all.filter(o => o.hasAttribute('selected'));
-
-    // a single select has one selected option: the last one marked, as the parser leaves it in Chrome
-    if (on.length > 1 && !select.multiple) return [on[on.length - 1]];
-    if (on.length || select.multiple || select.size > 1 || lh.noneChosen(select)) return on;
-
-    const first = all.find(o => !o.matches(':disabled'));
-    return first ? [first] : [];
-  }
-
   function setOptionCount(select, n) {
     n = Math.min(Number(n) >>> 0, 100000);
     const all = lh.queryAll(select, 'option', false);
@@ -10094,43 +10273,18 @@
 
     get length() { return optionsNow(this).length; }
     set length(n) { setOptionCount(this, n); }
-    get selectedOptions() { return makeNodeList(selectedNow(this, optionsNow(this))); }
-
-    get selectedIndex() {
-      const all = optionsNow(this);
-      const on = selectedNow(this, all);
-      return on.length ? all.indexOf(on[0]) : -1;
-    }
-
-    set selectedIndex(i) {
-      i = Number(i) | 0;
-      lh.keepDefault(this);
-      const all = optionsNow(this);
-
-      all.forEach((o, k) => {
-        o.selected = k === i;
-      });
-
-      lh.noneChosen(this, !(i in all));
-    }
+    get selectedOptions() { return makeNodeList(optionsNow(this).filter(o => lh.isChecked(o))); }
+    get selectedIndex() { return lh.selectedIndex(this); }
+    set selectedIndex(i) { lh.selectAt(this, Number(i) | 0); }
 
     get value() {
-      const on = selectedNow(this, optionsNow(this));
-      return on.length ? on[0].value : '';
+      const on = optionsNow(this).find(o => lh.isChecked(o));
+      return on ? on.value : '';
     }
 
     set value(v) {
       v = String(v);
-      lh.keepDefault(this);
-
-      let found = false;
-      for (const o of optionsNow(this)) {
-        const on = !found && o.value === v;
-        o.selected = on;
-        if (on) found = true;
-      }
-
-      lh.noneChosen(this, !found);
+      lh.selectAt(this, optionsNow(this).findIndex(o => o.value === v));
     }
 
     get form() { return formOwnerOf(this); }
@@ -10268,50 +10422,11 @@
     get label() { return lh.getAttr(this, 'label') || this.text; }
     set label(v) { attrSet(this, 'label', v); }
 
-    get selected() {
-      if (attrHas(this, 'selected')) return true;
-
-      // the first option of a one-line select that has none selected; an option after another enabled one is not it
-      const prev = this.previousElementSibling;
-      if (prev && lh.tagName(prev) === 'option' && !prev.hasAttribute('disabled')) return false;
-
-      const s = this.closest('select');
-      return !!s && selectedNow(s, optionsNow(s))[0] === this;
-    }
-
-    set selected(v) {
-      v = !!v;
-      if (v === attrHas(this, 'selected')) return;
-
-      lh.keepDefault(this);
-
-      if (v) {
-        const s = this.closest('select');
-        if (s) lh.noneChosen(s, false);
-        if (s && !s.multiple) {
-          for (const o of optionsNow(s)) {
-            if (o !== this && o.hasAttribute('selected')) {
-              lh.removeAttr(o, 'selected');
-              lh.attrChanged(o, 'selected', '', null);
-            }
-          }
-        }
-      }
-
-      if (v) lh.setAttr(this, 'selected', '');
-      else lh.removeAttr(this, 'selected');
-
-      lh.attrChanged(this, 'selected', v ? null : '', v ? '' : null);
-    }
-
-    get defaultSelected() {
-      const d = lh.defaultState(this);
-      return d < 0 ? attrHas(this, 'selected') : d === 1;
-    }
+    get selected() { return lh.isChecked(this); }
+    set selected(v) { lh.setChecked(this, !!v); }
+    get defaultSelected() { return attrHas(this, 'selected'); }
 
     set defaultSelected(v) {
-      if (lh.setDefaultState(this, !!v)) return;
-
       if (v) attrSet(this, 'selected', '');
       else attrRemove(this, 'selected');
     }
@@ -11248,6 +11363,7 @@
     el._popoverOpen = true;
     el._popoverOwner = owner;
     openPopovers.add(el);
+    lh.treeWatch(16, true);
 
     if (source) {
       el._popoverSource = source;
@@ -11301,6 +11417,7 @@
 
       el._popoverOpen = false;
       openPopovers.delete(el);
+      if (openPopovers.size === 0) lh.treeWatch(16, false);
 
       if (el._popoverSource) {
         el._popoverSource._popoverInvokerOf = null;
@@ -11365,31 +11482,32 @@
   }
 
   function resetAction(target) {
-    for (let n = target; n && lh.nodeType(n) === 1; n = lh.parent(n)) {
-      const tag = lh.tagName(n);
-      if (tag !== 'button' && tag !== 'input') continue;
-
-      if (
-        String(lh.getAttr(n, 'type') || '').toLowerCase() !== 'reset' ||
-        !n.form ||
-        lh.getAttr(n, 'disabled') !== null ||
-        inDisabledFieldset(n)
-      ) {
-        return false;
-      }
-
-      n.form.reset();
-      return true;
+    const n = target && lh.nodeType(target) === 1 ? lh.controlAbove(target) : null;
+    if (
+      n === null ||
+      String(lh.getAttr(n, 'type') || '').toLowerCase() !== 'reset' ||
+      !n.form ||
+      lh.getAttr(n, 'disabled') !== null ||
+      inDisabledFieldset(n)
+    ) {
+      return false;
     }
 
-    return false;
+    n.form.reset();
+    return true;
   }
 
   function invokerAction(target) {
-    for (let n = target; n && lh.nodeType(n) === 1; n = lh.parent(n)) {
+    for (let e = target; e && lh.nodeType(e) === 1;) {
+      const n = lh.controlAbove(e);
+      if (n === null) return;
+      e = lh.parent(n);
+
       const tag = lh.tagName(n);
       if (tag !== 'button' && !(tag === 'input' && /^(button|submit|reset|image)$/i.test(lh.getAttr(n, 'type') || ''))) continue;
 
+      // most buttons have no command and no popover: the fieldset and the form needn't be looked for
+      if (lh.getAttr(n, 'commandfor') === null && lh.getAttr(n, 'popovertarget') === null) return;
       if (lh.getAttr(n, 'disabled') !== null || inDisabledFieldset(n)) return;
 
       const buttonType = String(lh.getAttr(n, 'type') || '').toLowerCase();
@@ -12106,7 +12224,7 @@
   };
 
   // style elements and adopted sheets style only their tree scope
-  let documentSheets = [];
+  let documentSheets = null; // the document's list (adoptedState)
   let shadowScopeIds = 0;
 
   function sheetApply(s, scope) {
@@ -12123,6 +12241,9 @@
     if (text && s._mediaText) text = '@media ' + s._mediaText + ' {\n' + text + '\n}';
 
     if (text) lh.addStyleSheet(text, undefined, scope, id);
+
+    // the engine's id of the sheet as it is now in a shadow tree, for lh.sheetsLike()
+    if (scope > 0) s._like = text ? id : 0;
   }
 
   function sheetDrop(s, scope) {
@@ -12134,29 +12255,264 @@
     }
   }
 
-  function adoptSheets(sheets, scope, old) {
-    if (old) {
-      for (const s of old) {
-        if (!s || sheets.includes(s) || !s._scopes) continue;
+  // The adoptedStyleSheets of a tree. sheets: what scripts put there; applied: what the engine has, in cascade order.
+  // scope -1: a document without a window, which can have no sheet of this one.
+  const adoptedState = scope => ({ scope, sheets: [], applied: [], list: null });
 
-        s._scopes.delete(scope);
-        if (!s.ownerNode) sheetDrop(s, scope);
+  const notAllowed = (prefix, message) => new DOMException(prefix + message, 'NotAllowedError');
+
+  function toSheet(v, prefix) {
+    if (v instanceof CSSStyleSheet && v._rules) return v;
+
+    // another window's
+    if (Object.prototype.toString.call(v) === '[object CSSStyleSheet]') {
+      throw notAllowed(prefix, 'Sharing constructed stylesheets in multiple documents is not allowed');
+    }
+
+    throw lh.bindingError(TypeError, prefix, "Failed to convert value to 'CSSStyleSheet'.");
+  }
+
+  function checkAdopted(state, s, prefix) {
+    if (s.ownerNode || s._ownerRule) throw notAllowed(prefix, "Can't adopt non-constructed stylesheets.");
+    if (state.scope < 0) throw notAllowed(prefix, 'Sharing constructed stylesheets in multiple documents is not allowed');
+  }
+
+  // Lists that trees adopted, for the next trees given the same sheets (a component's instances): checked, no sheet twice.
+  // first: the engine's id of the first sheet in the last of those trees, the other ids follow it; trees: pairs of a tree
+  // and its first id that the sheets don't know of yet
+  const sharedLists = [];
+
+  function settleShared(list) {
+    const { sheets, trees } = list;
+    for (let at = 0; at < trees.length; at += 2) {
+      for (let i = 0; i < sheets.length; i++) {
+        sheets[i]._scopes.add(trees[at]);
+        sheets[i]._ids.set(trees[at], (sheets[i]._like = trees[at + 1] + i));
       }
     }
 
-    for (const s of sheets) {
-      if (!s || !s._rules) continue;
+    trees.length = 0;
+  }
 
+  // the trees that adopted the sheet, if any
+  function adoptersOf(s) {
+    sharedLists.forEach(settleShared);
+    return s._scopes;
+  }
+
+  function sameSheets(a, b) {
+    if (a.length !== b.length) return false;
+
+    for (let i = 0; i < a.length; i++)
+      if (a[i] !== b[i]) return false;
+
+    return true;
+  }
+
+  function shareList(sheets, first) {
+    const known = sharedLists.find(l => sameSheets(l.sheets, sheets));
+    if (known) {
+      known.first = first;
+      return;
+    }
+
+    if (sharedLists.length === 8) sharedLists.shift();
+    sharedLists.push({ sheets, first, trees: [] });
+  }
+
+  // a tree without sheets gets a shared list; false: not one, or it is not in the engine as it was
+  function adoptShared(state, v) {
+    for (const list of sharedLists) {
+      if (!sameSheets(list.sheets, v)) continue;
+
+      const first = lh.adoptAgain(state.scope, list.first, list.sheets.length);
+      if (first === 0) return false;
+
+      for (const s of list.sheets)
+        state.sheets.push(s);
+
+      state.applied = list.sheets;
+      list.first = first;
+      list.trees.push(state.scope, first);
+      return true;
+    }
+
+    return false;
+  }
+
+  // from the first difference on, sheets are taken out and put in again: the engine adds a sheet after the tree's others
+  function syncAdopted(state) {
+    sharedLists.forEach(settleShared);
+
+    const { scope, sheets, applied } = state;
+    // the last of equal ones counts
+    const wanted = sheets.length === 1 ? [sheets[0]] : sheets.filter((s, i) => sheets.lastIndexOf(s) === i);
+
+    let same = 0;
+    while (same < applied.length && applied[same] === wanted[same]) same++;
+
+    for (const s of applied.slice(same)) {
+      s._scopes.delete(scope);
+      sheetDrop(s, scope);
+    }
+
+    // sheets another tree has: one call for all of them, without their text
+    const fresh = same === 0 ? wanted : wanted.slice(same);
+    const like = scope > 0 && fresh.length !== 0 ? fresh.map(s => s._like || 0) : null;
+    const first = like !== null && !like.includes(0) ? lh.sheetsLike(scope, ...like) : 0;
+
+    for (let i = 0; i < fresh.length; i++) {
+      const s = fresh[i];
       if (!s._scopes) s._scopes = new Set();
-
-      if (s._scopes.has(scope)) continue;
-
       s._scopes.add(scope);
 
-      if (s.ownerNode) continue;
-
-      sheetApply(s, scope);
+      if (first === 0) sheetApply(s, scope);
+      else s._ids.set(scope, (s._like = first + i));
     }
+
+    if (first !== 0 && same === 0) shareList(wanted, first);
+    state.applied = wanted;
+  }
+
+  function adoptedOf(scope) {
+    if (scope === 0) return documentSheets;
+
+    const host = lh.treeHost(scope);
+    return host && host._shadow ? host._shadow._adopted || null : null;
+  }
+
+  // The rules of an adopted sheet changed: its trees get them in its place. added: the text of a rule put after the others,
+  // when that is all that changed
+  function sheetChanged(s, added) {
+    const scopes = adoptersOf(s);
+    if (!scopes) return;
+
+    s._like = 0; // what a tree has under it is the old text
+    for (const scope of [...scopes]) {
+      const state = adoptedOf(scope);
+      const at = state === null ? -1 : state.applied.indexOf(s);
+      if (at < 0) {
+        scopes.delete(scope); // the tree is gone
+        sheetDrop(s, scope);
+        continue;
+      }
+
+      const id = s._ids.get(scope);
+      if (added !== undefined && id && at === state.applied.length - 1) {
+        lh.addStyleSheet(added, undefined, scope, id);
+        continue;
+      }
+
+      // the engine puts a sheet after the tree's others: those after this one come again too
+      for (const other of state.applied.slice(at)) {
+        other._scopes.delete(scope);
+        sheetDrop(other, scope);
+      }
+
+      state.applied = state.applied.slice(0, at);
+      syncAdopted(state);
+    }
+  }
+
+  function setAdopted(state, i, v) {
+    if (i > state.sheets.length) return false;
+
+    const s = toSheet(v, '');
+    checkAdopted(state, s, '');
+    state.sheets[i] = s;
+    syncAdopted(state);
+    return true;
+  }
+
+  function setAdoptedLength(state, v) {
+    const n = v >>> 0;
+    if (n !== +v) throw new RangeError('The provided length is invalid.');
+    if (n > state.sheets.length) return false;
+
+    state.sheets.length = n;
+    syncAdopted(state);
+    return true;
+  }
+
+  const refuses = (d, k, value) => k in d && d[k] !== value;
+
+  // WebIDL's ObservableArray. As in Chrome each change is a trap's, so the array methods work through them.
+  function adoptedList(state) {
+    if (state.list !== null) return state.list;
+
+    state.list = new Proxy(state.sheets, {
+      set(sheets, k, v) {
+        if (isArrayIndex(k)) return setAdopted(state, +k, v);
+        if (k === 'length') return setAdoptedLength(state, v);
+        return Reflect.set(sheets, k, v);
+      },
+
+      defineProperty(sheets, k, d) {
+        const index = isArrayIndex(k);
+        if (!index && k !== 'length') return Reflect.defineProperty(sheets, k, d);
+
+        if ('get' in d || 'set' in d || refuses(d, 'configurable', index) || refuses(d, 'enumerable', index) || refuses(d, 'writable', true)) {
+          return false;
+        }
+
+        if (!('value' in d)) return true;
+        return index ? setAdopted(state, +k, d.value) : setAdoptedLength(state, d.value);
+      },
+
+      deleteProperty(sheets, k) {
+        if (k === 'length') return false;
+        if (!isArrayIndex(k)) return Reflect.deleteProperty(sheets, k);
+        return +k === sheets.length - 1 && setAdoptedLength(state, +k);
+      },
+
+      preventExtensions() { return false; },
+    });
+
+    return state.list;
+  }
+
+  function replaceAdopted(state, v, iface) {
+    const prefix = "Failed to set the 'adoptedStyleSheets' property on '" + iface + "': ";
+    if (v === null || (typeof v !== 'object' && typeof v !== 'function')) {
+      throw lh.bindingError(TypeError, prefix, 'The provided value cannot be converted to a sequence.');
+    }
+    // an array is read by its indexes, whatever its iterator is, as in Chrome
+    const array = Array.isArray(v);
+    if (array && (sameSheets(state.sheets, v) || (state.sheets.length === 0 && adoptShared(state, v)))) return;
+
+    if (!array && typeof v[Symbol.iterator] !== 'function') {
+      throw lh.bindingError(TypeError, prefix, 'The object must have a callable @@iterator property.');
+    }
+
+    const wanted = [];
+    if (array) {
+      for (let i = 0; i < v.length; i++)
+        wanted.push(toSheet(v[i], prefix));
+    } else {
+      for (const s of v)
+        wanted.push(toSheet(s, prefix));
+    }
+
+    // those before a refused one stay, as in Chrome
+    state.sheets.length = 0;
+    try {
+      for (const s of wanted) {
+        checkAdopted(state, s, prefix);
+        state.sheets.push(s);
+      }
+    } finally {
+      syncAdopted(state);
+    }
+  }
+
+  const otherAdopted = new WeakMap(); // of documents without a window
+
+  function documentAdopted(d) {
+    if (d === document) return documentSheets || (documentSheets = adoptedState(0));
+
+    let state = otherAdopted.get(d);
+    if (!state) otherAdopted.set(d, (state = adoptedState(-1)));
+    return state;
   }
 
   // outer templates first: inner ones are inside the content they move
@@ -12229,12 +12585,8 @@
 
       if (this.ownerNode) {
         lh.addStyleSheet(String(rule), undefined, lh.treeScope(this.ownerNode), lh.styleSheetId(this.ownerNode, false));
-      } else if (this._scopes) {
-        for (const scope of this._scopes) {
-          const id = this._ids && this._ids.get(scope);
-          if (id) lh.addStyleSheet(String(rule), undefined, scope, id);
-          else sheetApply(this, scope);
-        }
+      } else {
+        sheetChanged(this, String(rule));
       }
 
       return index;
@@ -12279,9 +12631,8 @@
 
         for (const r of this._rules)
           lh.addStyleSheet(r.cssText, undefined, scope, id);
-      } else if (this._scopes) {
-        for (const scope of this._scopes)
-          sheetApply(this, scope);
+      } else {
+        sheetChanged(this);
       }
     }
   }
@@ -12292,7 +12643,12 @@
   }
 
   class CharacterData extends Node {
-    get data() { return lh.data(this); }
+    get data() {
+      const t = lh.nodeType(this);
+      if (t !== 3 && t !== 8) throw new TypeError('Illegal invocation');
+      return lh.data(this);
+    }
+
     set data(v) { setCharacterData(this, v == null ? '' : String(v)); }
     get textContent() { return lh.data(this); }
     set textContent(v) { setCharacterData(this, v == null ? '' : String(v)); }
@@ -12412,7 +12768,7 @@
 
     getBoundingClientRect() {
       const r = lh.rect(this, true);
-      const vp = lh.viewport();
+      const vp = lh.viewport(true, this);
 
       return new DOMRect(r[0] - vp[2], r[1] - vp[3], r[2], r[3]);
     }
@@ -12441,26 +12797,26 @@
     constructor(host, mode, init) {
       super();
 
-      this.host = host;
-      lh.ro(this, 'mode').mode = mode;
-      this.delegatesFocus = !!(init && init.delegatesFocus);
+      rootsMade = true;
+      if (mode === 'closed') closedRoots++;
 
-      // clonable is only reported: cloneNode() doesn't copy shadow roots
-      this.serializable = !!(init && init.serializable);
-      this.clonable = !!(init && init.clonable);
-      this.slotAssignment = 'named';
+      const scope = ++shadowScopeIds;
+      lh.shadowHost(host, scope);
 
-      this._scopeId = ++shadowScopeIds;
-
-      lh.shadowHost(host, this._scopeId);
-
-      this._light = lh.childNodes(host);
-      this._inserting = false;
-      this._sheets = [];
-
-      // Chrome's are prototype getters: nothing shows in Object.keys, and the public ones are read-only
-      for (const k of Object.keys(this))
-        defProp(this, k, { enumerable: false, writable: k[0] === '_' });
+      // all at once, the accessors are in 23-shape.js
+      lh.freshState(this, {
+        host,
+        mode,
+        delegatesFocus: !!(init && init.delegatesFocus),
+        serializable: !!(init && init.serializable),
+        clonable: !!(init && init.clonable), // only reported: cloneNode() doesn't copy shadow roots
+        slotAssignment: 'named',
+        _scopeId: scope,
+        _light: lh.childNodes(host),
+        _inserting: false,
+        _adopted: null,
+        _declarative: false,
+      });
     }
 
     get nodeType() { return 11; }
@@ -12503,7 +12859,7 @@
       return this.childNodes.length > 0;
     }
 
-    get textContent() { return this.childNodes.map(n => n.textContent).join(''); }
+    get textContent() { return this.childNodes.map(n => (lh.nodeType(n) === 8 ? '' : n.textContent)).join(''); }
 
     set textContent(v) {
       v = v == null ? '' : String(v);
@@ -12535,6 +12891,8 @@
     }
 
     _insert(node, ref) {
+      if (ref === null && !distributing && this._light.length === 0 && lh.shadowAppend(this.host, node, this._scopeId)) return node;
+
       const t = lh.nodeType(node);
       const nodes = t === 11 ? lh.childNodes(node) : [node];
 
@@ -12578,8 +12936,13 @@
     }
 
     append(...nodes) {
+      if (nodes.length === 1 && isNode(nodes[0])) {
+        this._insert(nodes[0], null);
+        return;
+      }
+
       for (const n of toNodes(nodes))
-        this.appendChild(n);
+        this._insert(n, null);
     }
 
     prepend(...nodes) {
@@ -12603,6 +12966,7 @@
 
     _distribute() {
       const light = this._light;
+      if (light.length === 0) return;
 
       // only this tree's own slots: not those inside light children, nor those of a shadow tree nested in this one. A
       // slot of this tree given to a nested host sits under that host's slot, which a physical walk finds first:
@@ -12658,7 +13022,7 @@
 
     querySelector(sel) {
       try {
-        return lightQueryOne(this, this.host, String(sel));
+        return lh.queryAll(this.host, typeof sel === 'string' ? sel : String(sel), true, this._scopeId);
       } catch (e) {
         throw selectorError(e, 'querySelector', this);
       }
@@ -12705,14 +13069,10 @@
 
     get activeElement() { return activeIn(this); }
     get styleSheets() { return []; }
-    get adoptedStyleSheets() { return this._sheets; }
+    get adoptedStyleSheets() { return adoptedList(this._adopted || (this._adopted = adoptedState(this._scopeId))); }
 
     set adoptedStyleSheets(v) {
-      const old = this._sheets;
-
-      this._sheets = [...v];
-
-      adoptSheets(this._sheets, this._scopeId, old);
+      replaceAdopted(this._adopted || (this._adopted = adoptedState(this._scopeId)), v, 'ShadowRoot');
     }
 
     elementFromPoint(x, y) {
@@ -12776,8 +13136,9 @@
   const doctypeSlot = lh.privateSymbol('doctype');
 
   class DocumentType {
-    constructor(name, pub, sys) {
-      this[doctypeSlot] = [String(name), pub || '', sys || ''];
+    // of: the document it is in
+    constructor(name, pub, sys, of) {
+      this[doctypeSlot] = [String(name), pub || '', sys || '', of || null];
     }
 
     get name() {
@@ -12801,7 +13162,7 @@
     }
 
     get parentNode() {
-      return document;
+      return this[doctypeSlot][3];
     }
 
     get parentElement() {
@@ -12809,11 +13170,14 @@
     }
 
     get ownerDocument() {
-      return document;
+      return this[doctypeSlot][3] || document;
     }
 
     get nextSibling() {
-      return document.documentElement;
+      const d = this[doctypeSlot][3];
+      if (!d) return null;
+
+      return d._tree ? lh.edgeChild(d._tree, false) : d.documentElement;
     }
 
     get previousSibling() {
@@ -12845,7 +13209,25 @@
   for (const name of Object.getOwnPropertyNames(Node))
     if (name.endsWith('_NODE') || name.startsWith('DOCUMENT_POSITION')) DocumentType.prototype[name] = Node[name];
 
-  const doctype = new DocumentType('html');
+  // the page's: null without one, and another after document.write() of another
+  let pageDoctype = null;
+  function doctypeNow() {
+    const is = lh.doctype();
+    if (!is) return pageDoctype = null;
+
+    const had = pageDoctype && pageDoctype[doctypeSlot];
+    if (!had || is.some((s, i) => s !== had[i])) pageDoctype = new DocumentType(is[0], is[1], is[2], document);
+    return pageDoctype;
+  }
+
+  // an XML document's: puts it in the document, null takes the one it has out
+  function setDoctype(d, type) {
+    if (d._doctype) d._doctype[doctypeSlot][3] = null;
+    if (type) type[doctypeSlot][3] = d;
+    d._doctype = type;
+  }
+
+  const withDoctype = (d, nodes) => makeNodeList(d.doctype ? [d.doctype, ...nodes] : nodes);
 
   class Document extends Node {
     constructor() {
@@ -12861,8 +13243,8 @@
     get parentElement() { return null; },
     get nextSibling() { return null; },
     get previousSibling() { return null; },
-    get childNodes() { return makeNodeList([doctype, this.documentElement]); },
-    get firstChild() { return doctype; },
+    get childNodes() { return withDoctype(this, [this.documentElement]); },
+    get firstChild() { return this.doctype || this.documentElement; },
     get lastChild() { return this.documentElement; },
     get documentElement() { return lh.root(); },
     get head() { return lh.sectionChild(lh.root(), false); },
@@ -12940,8 +13322,8 @@
     get charset() { return lh.characterSet(); },
     get inputEncoding() { return lh.characterSet(); },
     get contentType() { return 'text/html'; },
-    get compatMode() { return 'CSS1Compat'; },
-    get doctype() { return doctype; },
+    get compatMode() { return lh.compatMode(); },
+    get doctype() { return doctypeNow(); },
     get implementation() { return domImplementation; },
     get defaultView() { return lh.detached ? null : global; },
     get hidden() { return lh.detached || !visible; },
@@ -12965,12 +13347,8 @@
       return list;
     },
 
-    get adoptedStyleSheets() { return documentSheets; },
-    set adoptedStyleSheets(v) {
-      const old = documentSheets;
-      documentSheets = [...v];
-      adoptSheets(documentSheets, 0, old);
-    },
+    get adoptedStyleSheets() { return adoptedList(documentAdopted(this)); },
+    set adoptedStyleSheets(v) { replaceAdopted(documentAdopted(this), v, 'Document'); },
 
     get forms() { return namedList(lh.queryAll(lh.root(), 'form', false)); },
     get images() { return namedCollection(lh.queryAll(lh.root(), 'img', false)); },
@@ -13076,9 +13454,18 @@
     },
 
     createElement(tag, options) {
+      // the name of a defined element was checked when it was defined
+      const ctor = options === undefined && typeof tag === 'string' ? customElementRegistry.get(tag) : undefined;
+      if (ctor !== undefined) {
+        const made = lh.createElement(tag);
+        upgradeElement(made, ctor);
+        return made;
+      }
+
       const el = makeElement(tag, options);
       if (svgOnlyTags.has(lh.tagName(el))) {
         namesGiven = true;
+        lh.treeWatch(128, true);
         el._names = { ns: HTML_NS, prefix: null, local: lh.tagName(el) };
       }
 
@@ -13106,6 +13493,7 @@
 
     createProcessingInstruction(target, data) {
       xmlMade = true;
+      lh.treeWatch(128, true);
       return setKind(lh.createComment(String(data)), { type: 7, target: String(target) });
     },
 
@@ -13218,12 +13606,15 @@
         for (const part of [this.head, this.body])
           if (part) part.replaceChildren();
       });
+      stream = 1;
+      lh.startAgain('');
 
       return this;
     },
 
     close() {
       if (this !== document && this._root) streamClose(this);
+      else stream = 0;
     },
 
     write(...args) {
@@ -13434,7 +13825,7 @@
         const o = Object.getOwnPropertyDescriptor(p, name);
         if (o && o.get) return o.get.call(self);
       }
-      return undefined;
+      return name === 'nodeValue' ? null : undefined;
     };
 
     const wrapped = function () {
@@ -13453,9 +13844,25 @@
     Object.defineProperty(Node.prototype, name, Object.assign(desc, { get: wrapped }));
   }
 
+  // a page's text up to its doctype, '' without one
+  function doctypeStart(text) {
+    const m = /^(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/i.exec(text);
+    return m ? m[0] : '';
+  }
+
+  // the page's own document: 1 after document.open(), 2 after the first write(), 0 after close()
+  let stream = 0;
+
   // the parser has finished by the time scripts run
   function docWrite(html) {
     if (!html) return;
+
+    // write() into a loaded document opens it
+    const empty = () => !currentScript && document.readyState === 'complete' && document.body && !document.body.firstChild;
+    if (stream === 1 || (stream === 0 && empty())) {
+      stream = 2;
+      lh.startAgain(doctypeStart(html));
+    }
 
     const target = currentScript && lh.connected(currentScript) ? currentScript.parentNode : document.body;
     if (!target) return;
@@ -13714,7 +14121,7 @@
         lh.insertBefore(head, t, null);
       }
 
-      return makeDetachedDocument(root);
+      return makeDetachedDocument(root, ['html', '', '']);
     },
 
     createDocument(ns, name, doctype) {
@@ -13722,7 +14129,7 @@
 
       const type = ns === HTML_NS ? 'application/xhtml+xml' : ns === SVG_NS ? 'image/svg+xml' : 'application/xml';
       const d = makeXmlDocument(type);
-      if (doctype) d._doctype = doctype;
+      if (doctype) setDoctype(d, doctype);
       if (name) d.appendChild(d.createElementNS(ns, name));
 
       return d;
@@ -13735,6 +14142,8 @@
   // a document of createHTMLDocument(), createDocument() or DOMParser answers for its own root, not the page's
   const detachedDocs = new WeakSet();
   const detachedMethods = {
+    // _doctypeText: what DOMParser's text starts with, up to its doctype
+    get compatMode() { return this._doctypeText === undefined ? 'CSS1Compat' : lh.compatMode(this._doctypeText); },
     get documentElement() { return this._root; },
     get head() { return lh.sectionChild(this._root, false); },
     get body() { return lh.sectionChild(this._root, true); },
@@ -13761,8 +14170,9 @@
       t.textContent = v;
     },
 
-    get childNodes() { return makeNodeList([this._root]); },
-    get firstChild() { return this._root; },
+    get doctype() { return this._doctype; },
+    get childNodes() { return withDoctype(this, [this._root]); },
+    get firstChild() { return this._doctype || this._root; },
     get lastChild() { return this._root; },
     get children() { return makeNodeList([this._root]); },
     get firstElementChild() { return this._root; },
@@ -13813,14 +14223,17 @@
     get isConnected() { return false; },
   };
 
-  function makeDetachedDocument(root) {
+  // names: its doctype's, null without one
+  function makeDetachedDocument(root, names) {
     const d = Object.create(HTMLDocument.prototype);
 
     defProp(d, '_root', { value: root });
+    defProp(d, '_doctype', { value: names && new DocumentType(names[0], names[1], names[2], d) });
     lh.ownLocation(d);
     mixin(d, detachedMethods);
     detachedDocs.add(d);
     detachedRoots.set(root, d);
+    lh.heard(root, 4);
 
     return d;
   }
@@ -13869,7 +14282,7 @@
     get contentType() { return this._type; },
     get compatMode() { return 'CSS1Compat'; },
     get doctype() { return this._doctype; },
-    get childNodes() { return makeNodeList([...(this._doctype ? [this._doctype] : []), ...lh.childNodes(this._tree)]); },
+    get childNodes() { return withDoctype(this, lh.childNodes(this._tree)); },
     get firstChild() { return this._doctype || lh.edgeChild(this._tree, false); },
     get lastChild() { return lh.edgeChild(this._tree, true) || this._doctype; },
     get children() { return makeHTMLCollection(this._root ? [this._root] : []); },
@@ -13932,6 +14345,7 @@
     createElementNS(ns, tag, options) {
       const el = docMethods.createElementNS.call(document, ns, tag, options);
       detachedRoots.set(el, this); // its document until it is put into another one
+      lh.heard(el, 4);
       return el;
     },
 
@@ -13946,7 +14360,7 @@
 
       if (node instanceof DocumentType) {
         if (this._doctype) refuse('Only one doctype on document allowed.');
-        this._doctype = node;
+        setDoctype(this, node);
         return node;
       }
 
@@ -13969,7 +14383,7 @@
     removeChild(node) {
       if (node === null || node !== this._doctype) return removeFrom(this._tree, node);
 
-      this._doctype = null;
+      setDoctype(this, null);
       return node;
     },
 
@@ -14000,7 +14414,7 @@
     },
 
     replaceChildren(...nodes) {
-      this._doctype = null;
+      setDoctype(this, null);
       lh.removeChildren(this._tree);
       this.append(...nodes);
     },
@@ -14009,7 +14423,7 @@
       const d = makeXmlDocument(this._type);
       if (!deep) return d;
 
-      if (this._doctype) d._doctype = this._doctype.cloneNode();
+      if (this._doctype) setDoctype(d, this._doctype.cloneNode());
       for (const n of lh.childNodes(this._tree))
         lh.insertBefore(d._tree, n.cloneNode(true), null);
 
@@ -14029,9 +14443,11 @@
     mixin(d, xmlMethods);
 
     xmlMade = true;
+    lh.treeWatch(128, true);
     xmlDocs.add(d);
     detachedDocs.add(d);
     detachedRoots.set(tree, d);
+    lh.heard(tree, 4);
 
     return d;
   }
@@ -14214,7 +14630,7 @@
         const m = doc !== null && !rootSeen && !doc._doctype ? match(xmlDoctype) : null;
         if (!m) return fail('StartTag: invalid element name');
 
-        doc._doctype = new DocumentType(m[1], unquoted(m[3]), unquoted(m[2] || m[4]));
+        setDoctype(doc, new DocumentType(m[1], unquoted(m[3]), unquoted(m[2] || m[4])));
         for (const e of (m[5] || '').matchAll(xmlEntity))
           if (!(e[1] in own)) own[e[1]] = unquoted(e[2]);
       } else if (text[at + 1] === '/') {
@@ -14400,7 +14816,12 @@
 
       splitDocument(text, root, head, body);
 
-      return makeDetachedDocument(root);
+      const start = doctypeStart(text);
+      const names = /<!doctype html>$/i.test(start) ? ['html', '', ''] : start ? lh.doctype(start) : null;
+      const d = makeDetachedDocument(root, names);
+      defProp(d, '_doctypeText', { value: doctypeStart(text) });
+
+      return d;
     }
   }
 
@@ -14799,6 +15220,7 @@
     if (!nodeIterators.size) {
       lh.rangeHooks = plainHooks;
       plainHooks = null;
+      lh.treeWatch(64, false);
     }
   }
 
@@ -14807,6 +15229,7 @@
 
     if (plainHooks !== null) return;
 
+    lh.treeWatch(64, true);
     const hooks = plainHooks = lh.rangeHooks;
 
     lh.rangeHooks = Object.assign({}, hooks, {
@@ -15110,6 +15533,7 @@
       if (!this._watching) {
         this._watching = true;
         mutationObservers++;
+        lh.treeWatch(1, true);
       }
     }
 
@@ -15117,6 +15541,7 @@
       if (this._watching) {
         this._watching = false;
         mutationObservers--;
+        lh.treeWatch(1, mutationObservers !== 0);
       }
 
       for (const r of this._targets)
@@ -15893,7 +16318,7 @@
     if (constructingElement) {
       const el = constructingElement;
       constructingElement = null;
-      Object.setPrototypeOf(el, newTarget.prototype);
+      if (Object.getPrototypeOf(el) !== newTarget.prototype) Object.setPrototypeOf(el, newTarget.prototype);
       return el;
     }
 
@@ -15973,6 +16398,7 @@
       }
 
       customElementRegistry.set(name, ctor);
+      lh.treeWatch(8, true);
       customElementNames.set(ctor, name);
       if (options && options.extends) customElementExtends.set(name, String(options.extends).toLowerCase());
 
@@ -16082,10 +16508,11 @@
   }
 
   function upgradeNewElements(node) {
-    if (!customElementRegistry.size) return;
+    if (customElementRegistry.size && lh.nodeType(node) === 1) upgradeInserted(lh.customCandidates(node));
+  }
 
-    const list = lh.nodeType(node) === 1 ? lh.customCandidates(node) : [];
-
+  // list: the possible custom elements of what was just put in the document
+  function upgradeInserted(list) {
     // the ones upgraded before this insert get connectedCallback; one a constructor above upgraded already had it
     const before = list.map(el => !!el._upgraded);
 
@@ -16139,6 +16566,15 @@
 
   // t: the node's type, checked
   function hookedInsertImpl(p, node, ref, t) {
+    // an element without a parent: the engine's own insert, unless there is more to do than the custom elements in it
+    if (t === 1 && ref === null && !distributing && customElementRegistry.size !== 0) {
+      const list = lh.insertCustom(p, node);
+      if (list !== false) {
+        if (list !== null) upgradeInserted(list);
+        return node;
+      }
+    }
+
     const isFragment = t === 11;
     const added = isFragment ? lh.childNodes(node) : [node];
 
@@ -16691,7 +17127,24 @@
     };
 
     lh.setFieldSelection = watched(setSel);
-    lh.setFieldValue = watched(setVal);
+    // the engine says whether the selection moved
+    lh.setFieldValue = (el, text) => {
+      const r = setVal(el, text);
+      if ((r & 2) !== 0 && !quiet) queueSelectionChange(el);
+
+      return r !== 0;
+    };
+
+    // a string into an <input> that takes any text, without asking for its type here; false: another element
+    const setText = lh.setTextValue;
+    lh.setTextValue = (el, text) => {
+      const r = setText(el, text);
+      if (r === 0) return false;
+
+      if (el._userEdited) el._userEdited = false;
+      if ((r & 2) !== 0 && !quiet) queueSelectionChange(el);
+      return true;
+    };
 
     lh.selectField = (el) => {
       quiet++;
@@ -17253,6 +17706,7 @@
           fireStylesheetLoad(l);
         }
 
+        lh.treeWatch(256, true);
         scheduleObserverCheck();
         break;
       case 'load':
@@ -17284,6 +17738,11 @@
       case 'elscroll':
         queueScrollEvents(args[0]);
         break;
+      case 'styleloads':
+        // <style> elements the engine put in the document by itself
+        for (const l of lh.takeStyleLoads(!!listenerCounts.load || heardAtTop('load')))
+          fireStylesheetLoad(l);
+        break;
       case 'sheetload': {
         // (link, ok): fires once per loaded href
         const link = args[0];
@@ -17303,6 +17762,10 @@
 
         if (lh.viewportResized) lh.viewportResized();
         queueObserverChecks();
+        for (const m of [...mediaQueryLists])
+          m._check();
+        break;
+      case 'mediafeatures':
         for (const m of [...mediaQueryLists])
           m._check();
         break;
@@ -17573,7 +18036,7 @@
     kebab,
     camel,
     isIndexKey,
-    sheetApply,
+    sheetChanged,
     Animation,
     CSSStyleDeclaration
   };
@@ -17644,7 +18107,7 @@
     if (text !== undefined) o.textContent = text;
     if (value !== undefined) o.setAttribute('value', value);
     if (defaultSelected) o.setAttribute('selected', '');
-    if (selected) o.selected = true;
+    if (!selected !== !defaultSelected) o.selected = !!selected;
 
     return o;
   };

@@ -133,12 +133,18 @@ namespace yurba::html::js
 	}
 
 	// [width, height, scrollX, scrollY, dpr, document width, height, innerWidth, innerHeight]
+	// (layout, node): of the page the node is in, else of this one
 	value engine::impl::n_viewport(const args& in)
 	{
 		impl* m = self(in.cx);
+		if(in.argc > 1)
+		{
+			if(const element::ptr el = arg_node(in.cx, in[1])) m = m->engine_of(el);
+		}
 
 		// scroll anchoring adjusts the scroll position during layout
-		if(in.argc < 1 || in.cx.to_bool(in[0])) m->ensure_layout();
+		// the page's clientWidth needs none, but before the first frame it tells which styles were seen (note_layout_read)
+		if(in.argc < 1 || in.cx.to_bool(in[0]) || (in.argc > 1 && !m->doc->drawn())) m->ensure_layout();
 
 		position vp;
 		m->doc->container()->get_viewport(vp);

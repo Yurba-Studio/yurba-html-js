@@ -242,6 +242,22 @@
     return { text: (+m[1]) + unit, value: +m[1], unit };
   }
 
+  // parsed fonts whose size depends on nothing else
+  const fonts = new Map();
+
+  function fontOf(text, canvas) {
+    let f = fonts.get(text);
+    if (f !== undefined) return f;
+
+    if (/[\d.](?:em|ex|ch|%|v\w)|larger|smaller/i.test(text)) return parseFont(text, baseFontSize(canvas));
+
+    f = parseFont(text, 10);
+    if (fonts.size > 256) fonts.clear();
+    fonts.set(text, f);
+
+    return f;
+  }
+
   // [a, b, c, d, e, f]: x' = a x + c y + e
   function mul(m, n) {
     return [
@@ -293,14 +309,79 @@
     return m;
   }
 
+  // straight to C++: the registry calls this outside the page's tasks
+  lh.canvasRelease = (id, handle) => lh.canvasOp(id, OP.releaseGradient, [handle], '');
+
   // each context using a gradient or pattern gets its own handle
   let nextHandle = 1;
   const KEY = lh.privateSymbol('canvas');
 
   const releaseHandles = typeof FinalizationRegistry === 'function' ? new FinalizationRegistry((bound) => {
     for (const [id, h] of bound)
-      lh.canvasOp(id, OP.releaseGradient, [h], '');
+      lh.canvasRelease(id, h);
   }) : null;
+
+  // Calls wait here, so that one costs a few writes and not a trip to C++: [next free index], then for each its canvas,
+  // operation, count of numbers, index of its text (-1: none) and the numbers. They run when the buffer is full, at the
+  // end of the task and before any native that looks at a canvas (engine::impl::flush_canvas_ops).
+  const BATCH_SIZE = 8192;
+  const BATCH_HEAD = 4;
+  const batchTexts = [];
+  let batch = null;
+
+  function emptyBatch() {
+    if (!batch) {
+      batch = new Float64Array(BATCH_SIZE);
+      batch[0] = 1;
+    }
+
+    lh.canvasFlush(batch.buffer, batchTexts);
+    batch[0] = 1;
+    batchTexts.length = 0;
+  }
+
+  // the index of the first number, for the caller to write; count is at most 9
+  function put(id, op, count, text) {
+    if (!batch || batch[0] + BATCH_HEAD + count > BATCH_SIZE) emptyBatch();
+
+    const at = batch[0];
+    batch[at] = id;
+    batch[at + 1] = op;
+    batch[at + 2] = count;
+    batch[at + 3] = text === '' ? -1 : batchTexts.push(text) - 1;
+    batch[0] = at + BATCH_HEAD + count;
+
+    return at + BATCH_HEAD;
+  }
+
+  function put2(id, op, a, b) {
+    const at = put(id, op, 2, '');
+    batch[at] = a;
+    batch[at + 1] = b;
+  }
+
+  function put4(id, op, a, b, c, d) {
+    const at = put(id, op, 4, '');
+    batch[at] = a;
+    batch[at + 1] = b;
+    batch[at + 2] = c;
+    batch[at + 3] = d;
+  }
+
+  function putAll(id, op, nums, text) {
+    const count = nums.length;
+    const at = put(id, op, count, text);
+    for (let i = 0; i < count; i++)
+      batch[at + i] = nums[i];
+  }
+
+  // how many numbers a path operation has
+  function segCount(op) {
+    if (op === OP.closePath) return 0;
+    if (op === OP.moveTo || op === OP.lineTo) return 2;
+    if (op === OP.quadraticCurveTo || op === OP.rect) return 4;
+    return op === OP.ellipse ? 8 : 6;
+  }
 
   class CanvasGradient {
     constructor(key, kind, nums) {
@@ -317,9 +398,9 @@
       if (h === undefined) {
         h = nextHandle++;
         this._bound.set(ctx._id, h);
-        lh.canvasOp(ctx._id, this._kind, [h, ...this._nums], '');
+        putAll(ctx._id, this._kind, [h, ...this._nums], '');
         for (const [offset, color] of this._stops)
-          lh.canvasOp(ctx._id, OP.addStop, [h, offset], color);
+          putAll(ctx._id, OP.addStop, [h, offset], color);
       }
 
       return h;
@@ -345,7 +426,7 @@
 
       this._stops.push([offset, text]);
       for (const [id, h] of this._bound)
-        lh.canvasOp(id, OP.addStop, [h, offset], text);
+        putAll(id, OP.addStop, [h, offset], text);
     }
   }
 
@@ -372,7 +453,7 @@
 
         if (this._source.url) lh.canvasOp(ctx._id, OP.createPattern, [h, this._repetition], this._source.url);
         else lh.canvasOp(ctx._id, OP.createPattern, [h, this._repetition, this._source.bitmap], '');
-        if (this._matrix) lh.canvasOp(ctx._id, OP.setPatternTransform, [h, ...this._matrix], '');
+        if (this._matrix) putAll(ctx._id, OP.setPatternTransform, [h, ...this._matrix], '');
       }
 
       return h;
@@ -385,7 +466,7 @@
       this._matrix = m;
 
       for (const [id, h] of this._bound)
-        lh.canvasOp(id, OP.setPatternTransform, [h, ...m], '');
+        putAll(id, OP.setPatternTransform, [h, ...m], '');
     }
   }
 
@@ -488,7 +569,7 @@
   const pathMethods = {
     closePath() {
       if (this._start) this._cur = this._start.slice();
-      this._seg(OP.closePath, []);
+      this._seg0(OP.closePath);
     },
 
     moveTo(x, y) {
@@ -496,9 +577,10 @@
       y = +y;
       if (!(isFinite(x) && isFinite(y))) return;
 
-      this._start = [x, y];
-      this._cur = [x, y];
-      this._seg(OP.moveTo, [x, y]);
+      const point = [x, y];
+      this._start = point;
+      this._cur = point;
+      this._seg2(OP.moveTo, x, y);
     },
 
     lineTo(x, y) {
@@ -506,9 +588,10 @@
       y = +y;
       if (!(isFinite(x) && isFinite(y))) return;
 
-      if (!this._cur) this._start = [x, y];
-      this._cur = [x, y];
-      this._seg(OP.lineTo, [x, y]);
+      const point = [x, y];
+      if (!this._cur) this._start = point;
+      this._cur = point;
+      this._seg2(OP.lineTo, x, y);
     },
 
     bezierCurveTo(x1, y1, x2, y2, x, y) {
@@ -973,6 +1056,16 @@
 
     get _iface() { return 'Path2D'; }
 
+    _seg0(op) {
+      this._ops.push(op);
+      this._buf = null;
+    }
+
+    _seg2(op, a, b) {
+      this._ops.push(op, a, b);
+      this._buf = null;
+    }
+
     _seg(op, nums) {
       this._ops.push(op, ...nums);
       this._buf = null;
@@ -1004,11 +1097,7 @@
 
       for (let i = 0; i < src.length;) {
         const op = src[i];
-        const count = op === OP.closePath ? 0
-          : op === OP.moveTo || op === OP.lineTo ? 2
-          : op === OP.quadraticCurveTo || op === OP.rect ? 4
-          : op === OP.ellipse ? 8
-          : 6;
+        const count = segCount(op);
 
         if (op === OP.setTransform && !ident) this._ops.push(op, ...mul(m, src.slice(i + 1, i + 7)));
         else for (let k = 0; k <= count; k++)
@@ -1056,6 +1145,9 @@
     constructor(s) {
       this.fillStyle = s ? s.fillStyle : '#000000';
       this.strokeStyle = s ? s.strokeStyle : '#000000';
+      // the colour as the page wrote it, null for a gradient or a pattern
+      this.fillText = s ? s.fillText : '#000000';
+      this.strokeText = s ? s.strokeText : '#000000';
       this.globalAlpha = s ? s.globalAlpha : 1;
       this.composite = s ? s.composite : 'source-over';
       this.lineWidth = s ? s.lineWidth : 1;
@@ -1198,12 +1290,26 @@
     get canvas() { return this._canvas; }
     get _iface() { return 'CanvasRenderingContext2D'; }
 
+    _seg0(op) {
+      put(this._id, op, 0, '');
+    }
+
+    _seg2(op, a, b) {
+      put2(this._id, op, a, b);
+    }
+
     _seg(op, nums) {
-      lh.canvasOp(this._id, op, nums, '');
+      putAll(this._id, op, nums, '');
     }
 
     _segs(list) {
-      lh.canvasOp(this._id, OP.pathData, [0], '', new Float64Array(list).buffer);
+      for (let i = 0; i < list.length;) {
+        const op = list[i++];
+        const count = segCount(op);
+        const at = put(this._id, op, count, '');
+        for (let k = 0; k < count; k++)
+          batch[at + k] = list[i++];
+      }
     }
 
     get fillStyle() { return this._s.fillStyle; }
@@ -1213,30 +1319,42 @@
 
     _setStyle(v, fill) {
       if (v instanceof CanvasGradient || v instanceof CanvasPattern) {
-        lh.canvasOp(this._id, fill ? OP.setFillGradient : OP.setStrokeGradient, [v._handle(this)], '');
-        if (fill) this._s.fillStyle = v;
-        else this._s.strokeStyle = v;
+        putAll(this._id, fill ? OP.setFillGradient : OP.setStrokeGradient, [v._handle(this)], '');
+        if (fill) {
+          this._s.fillStyle = v;
+          this._s.fillText = null;
+        } else {
+          this._s.strokeStyle = v;
+          this._s.strokeText = null;
+        }
         return;
       }
 
       const text = String(v);
+      if (text === (fill ? this._s.fillText : this._s.strokeText)) return;
+
       const c = parseColor(text);
       if (!c) return;
 
-      lh.canvasOp(this._id, fill ? OP.setFillColor : OP.setStrokeColor, [], text);
+      putAll(this._id, fill ? OP.setFillColor : OP.setStrokeColor, [], text);
 
-      if (fill) this._s.fillStyle = serializeColor(c);
-      else this._s.strokeStyle = serializeColor(c);
+      if (fill) {
+        this._s.fillStyle = serializeColor(c);
+        this._s.fillText = text;
+      } else {
+        this._s.strokeStyle = serializeColor(c);
+        this._s.strokeText = text;
+      }
     }
 
     get globalAlpha() { return this._s.globalAlpha; }
 
     set globalAlpha(v) {
       v = +v;
-      if (!(v >= 0 && v <= 1)) return;
+      if (!(v >= 0 && v <= 1) || v === this._s.globalAlpha) return;
 
       this._s.globalAlpha = v;
-      lh.canvasOp(this._id, OP.setGlobalAlpha, [v], '');
+      putAll(this._id, OP.setGlobalAlpha, [v], '');
     }
 
     get globalCompositeOperation() { return this._s.composite; }
@@ -1246,17 +1364,17 @@
       if (index < 0) return;
 
       this._s.composite = String(v);
-      lh.canvasOp(this._id, OP.setComposite, [index], '');
+      putAll(this._id, OP.setComposite, [index], '');
     }
 
     get lineWidth() { return this._s.lineWidth; }
 
     set lineWidth(v) {
       v = +v;
-      if (!(v > 0) || !isFinite(v)) return;
+      if (!(v > 0) || !isFinite(v) || v === this._s.lineWidth) return;
 
       this._s.lineWidth = v;
-      lh.canvasOp(this._id, OP.setLineWidth, [v], '');
+      putAll(this._id, OP.setLineWidth, [v], '');
     }
 
     get lineCap() { return this._s.lineCap; }
@@ -1265,7 +1383,7 @@
       v = String(v);
       if (has(LINE_CAP, v)) {
         this._s.lineCap = v;
-        lh.canvasOp(this._id, OP.setLineCap, [LINE_CAP[v]], '');
+        putAll(this._id, OP.setLineCap, [LINE_CAP[v]], '');
       }
     }
 
@@ -1275,7 +1393,7 @@
       v = String(v);
       if (has(LINE_JOIN, v)) {
         this._s.lineJoin = v;
-        lh.canvasOp(this._id, OP.setLineJoin, [LINE_JOIN[v]], '');
+        putAll(this._id, OP.setLineJoin, [LINE_JOIN[v]], '');
       }
     }
 
@@ -1285,7 +1403,7 @@
       v = +v;
       if (v > 0 && isFinite(v)) {
         this._s.miterLimit = v;
-        lh.canvasOp(this._id, OP.setMiterLimit, [v], '');
+        putAll(this._id, OP.setMiterLimit, [v], '');
       }
     }
 
@@ -1301,9 +1419,11 @@
       if (list.some(d => !(d >= 0) || !isFinite(d))) return;
 
       if (list.length % 2) list = list.concat(list);
+      if (!list.length && !this._s.lineDash.length) return;
 
       this._s.lineDash = list;
-      lh.canvasOp(this._id, OP.setLineDash, [], '', new Float64Array(list).buffer);
+      if (list.length <= 8) putAll(this._id, OP.setLineDash, list, '');
+      else lh.canvasOp(this._id, OP.setLineDash, [], '', new Float64Array(list).buffer);
     }
 
     get lineDashOffset() { return this._s.lineDashOffset; }
@@ -1314,12 +1434,12 @@
       if (!isFinite(v)) return;
 
       this._s.lineDashOffset = v;
-      lh.canvasOp(this._id, OP.setLineDashOffset, [v], '');
+      putAll(this._id, OP.setLineDashOffset, [v], '');
     }
 
     _sendShadow(color) {
       const s = this._s;
-      lh.canvasOp(this._id, OP.setShadow, [s.shadowBlur, s.shadowOffsetX, s.shadowOffsetY], color || '');
+      putAll(this._id, OP.setShadow, [s.shadowBlur, s.shadowOffsetX, s.shadowOffsetY], color || '');
     }
 
     get shadowBlur() { return this._s.shadowBlur; }
@@ -1375,14 +1495,14 @@
       }
 
       lh.ro(this._s, 'filter').filter = String(v);
-      lh.canvasOp(this._id, OP.setFilter, [], text === 'none' ? '' : text);
+      putAll(this._id, OP.setFilter, [], text === 'none' ? '' : text);
     }
 
     get imageSmoothingEnabled() { return this._s.imageSmoothingEnabled; }
 
     set imageSmoothingEnabled(v) {
       this._s.imageSmoothingEnabled = !!v;
-      lh.canvasOp(this._id, OP.setSmoothing, [v ? 1 : 0, QUALITY[this._s.imageSmoothingQuality]], '');
+      putAll(this._id, OP.setSmoothing, [v ? 1 : 0, QUALITY[this._s.imageSmoothingQuality]], '');
     }
 
     get imageSmoothingQuality() { return this._s.imageSmoothingQuality; }
@@ -1392,13 +1512,13 @@
       if (!has(QUALITY, v)) return;
 
       this._s.imageSmoothingQuality = v;
-      lh.canvasOp(this._id, OP.setSmoothing, [this._s.imageSmoothingEnabled ? 1 : 0, QUALITY[v]], '');
+      putAll(this._id, OP.setSmoothing, [this._s.imageSmoothingEnabled ? 1 : 0, QUALITY[v]], '');
     }
 
     get font() { return this._s.font; }
 
     set font(v) {
-      const f = parseFont(v, baseFontSize(this._canvas));
+      const f = fontOf(String(v), this._canvas);
 
       if (!f) return;
 
@@ -1419,7 +1539,7 @@
     _sendFont() {
       const s = this._s;
       const f = s.fontParsed;
-      lh.canvasOp(
+      putAll(
         this._id,
         OP.setFont,
         [f.size, f.weight, f.italic ? 1 : 0, STRETCH[s.fontStretch], CAPS[s.fontVariantCaps]],
@@ -1443,7 +1563,7 @@
 
     _sendTextStyle() {
       const s = this._s;
-      lh.canvasOp(
+      putAll(
         this._id,
         OP.setTextStyle,
         [
@@ -1468,7 +1588,7 @@
 
       if (has(TEXT_ALIGN, v)) {
         this._s.textAlign = v;
-        lh.canvasOp(this._id, OP.setTextAlign, [TEXT_ALIGN[v]], '');
+        putAll(this._id, OP.setTextAlign, [TEXT_ALIGN[v]], '');
       }
     }
 
@@ -1479,7 +1599,7 @@
 
       if (has(TEXT_BASELINE, v)) {
         this._s.textBaseline = v;
-        lh.canvasOp(this._id, OP.setTextBaseline, [TEXT_BASELINE[v]], '');
+        putAll(this._id, OP.setTextBaseline, [TEXT_BASELINE[v]], '');
       }
     }
 
@@ -1572,21 +1692,21 @@
 
     save() {
       this._stack.push(copyState(this._s));
-      lh.canvasOp(this._id, OP.save, [], '');
+      putAll(this._id, OP.save, [], '');
     }
 
     restore() {
       if (!this._stack.length) return;
 
       this._s = this._stack.pop();
-      lh.canvasOp(this._id, OP.restore, [], '');
+      putAll(this._id, OP.restore, [], '');
     }
 
     reset() {
       this._s = defaultState();
       this._stack = [];
       this._cur = this._start = null;
-      lh.canvasOp(this._id, OP.clear, [], '');
+      putAll(this._id, OP.clear, [], '');
     }
 
     isContextLost() {
@@ -1628,7 +1748,7 @@
       const m = [a, b, c, d, e, f];
 
       this._s.transform = mul(this._s.transform, m);
-      lh.canvasOp(this._id, OP.transform, m, '');
+      putAll(this._id, OP.transform, m, '');
     }
 
     setTransform(a, b, c, d, e, f) {
@@ -1642,12 +1762,12 @@
       }
 
       this._s.transform = m;
-      lh.canvasOp(this._id, OP.setTransform, m, '');
+      putAll(this._id, OP.setTransform, m, '');
     }
 
     resetTransform() {
       this._s.transform = IDENTITY.slice();
-      lh.canvasOp(this._id, OP.setTransform, IDENTITY, '');
+      putAll(this._id, OP.setTransform, IDENTITY, '');
     }
 
     getTransform() {
@@ -1656,7 +1776,7 @@
 
     beginPath() {
       this._cur = this._start = null;
-      lh.canvasOp(this._id, OP.beginPath, [], '');
+      putAll(this._id, OP.beginPath, [], '');
     }
 
     _pathArgs(method, a, b, withRule) {
@@ -1684,18 +1804,18 @@
     }
 
     fill(a, b) {
-      lh.canvasOp(this._id, OP.fill, this._pathArgs('fill', a, b, true), '');
+      putAll(this._id, OP.fill, this._pathArgs('fill', a, b, true), '');
     }
 
     stroke(path) {
       if (path !== undefined && !(path instanceof Path2D))
         throw new TypeError(fail('stroke', this._iface, "parameter 1 is not of type 'Path2D'."));
 
-      lh.canvasOp(this._id, OP.stroke, this._pathArgs('stroke', path, undefined, false), '');
+      putAll(this._id, OP.stroke, this._pathArgs('stroke', path, undefined, false), '');
     }
 
     clip(a, b) {
-      lh.canvasOp(this._id, OP.clip, this._pathArgs('clip', a, b, true), '');
+      putAll(this._id, OP.clip, this._pathArgs('clip', a, b, true), '');
     }
 
     isPointInPath(a, b, c, d) {
@@ -1705,7 +1825,6 @@
 
       const x = +args[0];
       const y = +args[1];
-      if (!isFinite(x) || !isFinite(y)) return false;
 
       const flags = this._pathArgs(
         'isPointInPath',
@@ -1713,6 +1832,7 @@
         a instanceof Path2D ? args[2] : undefined,
         true
       );
+      if (!isFinite(x) || !isFinite(y)) return false;
 
       const r = lh.canvasQuery(this._id, Q.pointInPath, [x, y, flags[0], flags[1]], '');
 
@@ -1753,32 +1873,40 @@
       if (!canvas || element === canvas || !canvas.contains(element)) return;
       if (lh.activeElement() !== element) return;
 
-      lh.canvasOp(this._id, OP.save, [], '');
-      lh.canvasOp(this._id, OP.setShadow, [0, 0, 0], 'transparent');
-      lh.canvasOp(this._id, OP.setFilter, [], '');
-      lh.canvasOp(this._id, OP.setGlobalAlpha, [1], '');
-      lh.canvasOp(this._id, OP.setComposite, [0], '');
-      lh.canvasOp(this._id, OP.setLineDash, [], '');
-      lh.canvasOp(this._id, OP.setLineWidth, [2], '');
-      lh.canvasOp(this._id, OP.setLineJoin, [LINE_JOIN.round], '');
-      lh.canvasOp(this._id, OP.setStrokeColor, [], '#101010');
+      putAll(this._id, OP.save, [], '');
+      putAll(this._id, OP.setShadow, [0, 0, 0], 'transparent');
+      putAll(this._id, OP.setFilter, [], '');
+      putAll(this._id, OP.setGlobalAlpha, [1], '');
+      putAll(this._id, OP.setComposite, [0], '');
+      putAll(this._id, OP.setLineDash, [], '');
+      putAll(this._id, OP.setLineWidth, [2], '');
+      putAll(this._id, OP.setLineJoin, [LINE_JOIN.round], '');
+      putAll(this._id, OP.setStrokeColor, [], '#101010');
 
       if (path) lh.canvasOp(this._id, OP.pathData, [1], '', path._buffer());
-      lh.canvasOp(this._id, OP.stroke, [0, path ? 1 : 0], '');
+      putAll(this._id, OP.stroke, [0, path ? 1 : 0], '');
 
-      lh.canvasOp(this._id, OP.restore, [], '');
+      putAll(this._id, OP.restore, [], '');
+    }
+
+    _rect(op, x, y, w, h) {
+      x = +x;
+      y = +y;
+      w = +w;
+      h = +h;
+      if (isFinite(x) && isFinite(y) && isFinite(w) && isFinite(h)) put4(this._id, op, x, y, w, h);
     }
 
     fillRect(x, y, w, h) {
-      if (isFinite(x) && isFinite(y) && isFinite(w) && isFinite(h)) lh.canvasOp(this._id, OP.fillRect, [x, y, w, h], '');
+      this._rect(OP.fillRect, x, y, w, h);
     }
 
     strokeRect(x, y, w, h) {
-      if (isFinite(x) && isFinite(y) && isFinite(w) && isFinite(h)) lh.canvasOp(this._id, OP.strokeRect, [x, y, w, h], '');
+      this._rect(OP.strokeRect, x, y, w, h);
     }
 
     clearRect(x, y, w, h) {
-      if (isFinite(x) && isFinite(y) && isFinite(w) && isFinite(h)) lh.canvasOp(this._id, OP.clearRect, [x, y, w, h], '');
+      this._rect(OP.clearRect, x, y, w, h);
     }
 
     _text(op, text, x, y, maxWidth, n) {
@@ -1789,22 +1917,21 @@
           '3 arguments required, but only ' + n + ' present.'
         ));
 
+      const t = String(text).replace(/[\t\n\f\r]/g, ' ');
       x = +x;
       y = +y;
+      if (maxWidth !== undefined) maxWidth = +maxWidth;
       if (!isFinite(x) || !isFinite(y)) return;
 
-      const t = String(text).replace(/[\t\n\f\r]/g, ' ');
-
       if (maxWidth !== undefined) {
-        maxWidth = +maxWidth;
         if (!(maxWidth > 0)) return;
         if (isFinite(maxWidth)) {
-          lh.canvasOp(this._id, op, [x, y, maxWidth], t);
+          putAll(this._id, op, [x, y, maxWidth], t);
           return;
         }
       }
 
-      lh.canvasOp(this._id, op, [x, y], t);
+      putAll(this._id, op, [x, y], t);
     }
 
     fillText(text, x, y, maxWidth) {
@@ -1839,10 +1966,9 @@
           "The provided value is not of type '(CSSImageValue or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or OffscreenCanvas or SVGImageElement or VideoFrame)'."
         ));
 
-      for (let i = 0; i < n; i++) {
+      for (let i = 0; i < n; i++)
         nums[i] = +nums[i];
-        if (!isFinite(nums[i])) return;
-      }
+      if (!nums.every(isFinite)) return;
 
       if (image._canvasId !== undefined || is(image, 'HTMLCanvasElement')) {
         if (!image._canvasId && !is(image, 'HTMLCanvasElement'))
@@ -1860,7 +1986,11 @@
         const foreign = isForeign(image);
         const id = foreign ? copyForeign(image) : image._canvasId;
 
-        if (id) lh.canvasOp(this._id, OP.drawCanvas, [id, ...nums], '');
+        // another realm's calls wait in its own buffer, and a WebGL canvas or a VideoFrame changes without one
+        const waits = image[OWNER] === lh && (image instanceof ImageBitmap || contexts.has(image) || image._ctx);
+
+        if (id && waits) putAll(this._id, OP.drawCanvas, [id, ...nums], '');
+        else if (id) lh.canvasOp(this._id, OP.drawCanvas, [id, ...nums], '');
         if (foreign && id) lh.canvasFree(id);
 
         return;
@@ -2194,7 +2324,7 @@
       willReadFrequently: !!o.willReadFrequently,
     };
 
-    if (!ctx._attrs.alpha && id) lh.canvasOp(id, OP.setOpaque, [1], '');
+    if (!ctx._attrs.alpha && id) putAll(id, OP.setOpaque, [1], '');
     if (canvas && canvas.closest && canvas.closest('[dir="rtl" i]')) ctx._sendTextStyle();
   }
 
@@ -2288,7 +2418,7 @@
         );
 
       const [w, h] = bitmapSize(this._canvas);
-      lh.canvasOp(this._id, OP.clear, [], '');
+      putAll(this._id, OP.clear, [], '');
 
       if (bitmap) {
         lh.canvasOp(this._id, OP.drawCanvas, [bitmap._id, 0, 0, bitmap.width, bitmap.height, 0, 0, w, h], '');
@@ -2571,7 +2701,7 @@
 
       lh.canvasOp(bmp._id, OP.drawCanvas, [ctx._id, 0, 0], '');
       // a new drawing buffer: the transform and the clip stay, and don't limit it
-      lh.canvasOp(ctx._id, OP.clear, [1], '');
+      putAll(ctx._id, OP.clear, [1], '');
 
       return bmp;
     }

@@ -265,6 +265,8 @@ namespace yurba::html::js
 			NATIVE("sibling", 2, n_sibling),
 			NATIVE("edgeChild", 2, n_edge_child),
 			NATIVE("fastMember", 4, n_fast_member),
+			NATIVE("nativeMembers", 0, n_native_members),
+			NATIVE("htmlTags", 0, n_html_tags),
 			NATIVE("sectionChild", 2, n_section_child),
 			NATIVE("data", 1, n_data),
 			NATIVE("setData", 2, n_set_data),
@@ -294,6 +296,8 @@ namespace yurba::html::js
 			NATIVE("restartPreload", 1, n_restart_preload),
 			NATIVE("queryAll", 3, n_query_all),
 			NATIVE("customCandidates", 1, n_custom_candidates),
+			NATIVE("insertCustom", 2, n_insert_custom),
+			NATIVE("changeClass", 3, n_change_class),
 			NATIVE("matches", 2, n_matches),
 			NATIVE("closest", 2, n_closest),
 			NATIVE("attrChanged", 4, n_attr_changed),
@@ -304,10 +308,18 @@ namespace yurba::html::js
 			NATIVE("setStyleAttr", 5, n_set_style_attr),
 			NATIVE("addStyleSheet", 3, n_add_stylesheet),
 			NATIVE("shadowHost", 2, n_shadow_host),
+			NATIVE("treeHost", 1, n_tree_host),
 			NATIVE("shadowMark", 3, n_shadow_mark),
+			NATIVE("shadowAppend", 3, n_shadow_append),
 			NATIVE("activateStyles", 1, n_activate_styles),
+			NATIVE("takeStyleLoads", 1, n_take_style_loads),
 			NATIVE("newStyleSheet", 0, n_new_stylesheet),
+			NATIVE("sheetsLike", 2, n_sheets_like),
+			NATIVE("adoptAgain", 3, n_adopt_again),
 			NATIVE("characterSet", 0, n_character_set),
+			NATIVE("compatMode", 1, n_compat_mode),
+			NATIVE("doctype", 1, n_doctype),
+			NATIVE("startAgain", 1, n_start_again),
 			NATIVE("removeStyleSheet", 1, n_remove_stylesheet),
 			NATIVE("styleSheetId", 2, n_style_sheet_id),
 			NATIVE("sheetText", 1, n_sheet_text),
@@ -377,6 +389,7 @@ namespace yurba::html::js
 			NATIVE("glMultiDraw", 8, n_gl_multi_draw),
 			NATIVE("glFlush", 1, n_gl_flush),
 			NATIVE("canvasOp", 5, guarded<n_canvas_op>),
+			NATIVE("canvasFlush", 2, n_canvas_flush),
 			NATIVE("canvasQuery", 5, n_canvas_query),
 			NATIVE("canvasRead", 5, guarded<n_canvas_read>),
 			NATIVE("canvasTainted", 1, n_canvas_tainted),
@@ -496,6 +509,7 @@ namespace yurba::html::js
 			NATIVE("emeAbort", 2, n_eme_abort),
 			NATIVE("fieldValue", 1, n_field_value),
 			NATIVE("setFieldValue", 2, n_set_field_value),
+			NATIVE("setTextValue", 2, n_set_text_value),
 			NATIVE("fieldSelection", 1, n_field_selection),
 			NATIVE("setFieldSelection", 3, n_set_field_selection),
 			NATIVE("fieldHistory", 2, n_field_history),
@@ -512,10 +526,10 @@ namespace yurba::html::js
 			NATIVE("activeElement", 0, n_active_element),
 			NATIVE("submitForm", 2, n_submit_form),
 			NATIVE("resetForm", 1, n_reset_form),
-			NATIVE("keepDefault", 1, n_keep_default),
-			NATIVE("noneChosen", 2, n_none_chosen),
-			NATIVE("defaultState", 1, n_default_state),
-			NATIVE("setDefaultState", 2, n_set_default_state),
+			NATIVE("isChecked", 1, n_is_checked),
+			NATIVE("setChecked", 2, n_set_checked),
+			NATIVE("selectedIndex", 1, n_selected_index),
+			NATIVE("selectAt", 2, n_select_at),
 			NATIVE("cookies", 0, n_cookies),
 			NATIVE("selectionText", 0, n_selection_text),
 			NATIVE("setCookie", 1, n_set_cookie),
@@ -530,6 +544,7 @@ namespace yurba::html::js
 			NATIVE("innerHTML", 2, n_inner_html),
 			NATIVE("nodeTypeOf", 1, n_node_type_of),
 			NATIVE("dataKinds", 0, n_data_kinds),
+			NATIVE("treeWatch", 2, n_tree_watch),
 			NATIVE("scrollTo", 2, n_scroll_to),
 			NATIVE("viewTransition", 2, n_view_transition),
 			NATIVE("permission", 2, n_permission),
@@ -597,6 +612,10 @@ namespace yurba::html::js
 			NATIVE("markNative", 1, n_mark_native),
 			NATIVE("privateSymbol", 2, n_private_symbol),
 			NATIVE("eventPath", 1, n_event_path),
+			NATIVE("eventRoute", 2, n_event_route),
+			NATIVE("heard", 2, n_heard),
+			NATIVE("controlAbove", 1, n_control_above),
+			NATIVE("clickAt", 1, n_click_at),
 			NATIVE("defineGetter", 3, n_define_getter),
 			NATIVE("btoa", 1, n_btoa),
 			NATIVE("atob", 1, n_atob),
@@ -748,7 +767,7 @@ namespace yurba::html::js
 
 		// the native DOM members' callbacks (30-fast.js puts them on the prototypes while the snapshot is made)
 		size_t fast_n = 0;
-		const fast_entry* fast = fast_table(fast_n);
+		const native_member* fast = native_members(fast_n);
 		for(size_t i = 0; i < fast_n; i++)
 			refs.push_back(reinterpret_cast<intptr_t>(fast[i].callback));
 
@@ -937,14 +956,58 @@ namespace yurba::html::js
 
 		dispatch_fn.reset();
 		hook_fn.reset();
+		canvas_batch.reset();
+		canvas_texts.reset();
 		fast_fallbacks.reset();
 		document_obj.reset();
 		attr_strings.clear();
+		forget_query_texts();
 		frame_window_fn.reset();
 		root_wrapper.reset();
 	}
 
-	// the context stays until the runtime goes: other frames may hold its objects
+	// a page may load a whole application in a new frame again and again
+	void engine::impl::let_go()
+	{
+		// made again if a script still makes nodes there
+		proto_ctors.clear();
+		last_ctor = nullptr;
+		last_ctor_key = -100;
+		ctor_by_proto.clear();
+		attr_strings.clear();
+		forget_query_texts();
+
+		std::vector<global*> values = {&dispatch_fn,     &hook_fn,      &fast_fallbacks, &document_obj,
+		                               &frame_window_fn, &root_wrapper, &canvas_batch,   &canvas_texts};
+		for(auto& [tag, proto] : protos)
+			values.push_back(&proto);
+
+		rt->let_go(v8ctx, values, &root_frame->frames_collected);
+	}
+
+	void engine::impl::free_collected_frames()
+	{
+		if(!frames_collected) return;
+
+		frames_collected = false;
+
+		auto scope = enter();
+		for(auto& d : dead_frames)
+		{
+			if(d->alive() || !d->rt) continue;
+
+			// tasks under way may still point at the rest
+			d->free_frame_context();
+			d->query_cache.clear();
+			d->selectors.clear();
+			d->named_index.clear();
+			d->named_pending.clear();
+			d->id_index.clear();
+			d->doc.reset();
+		}
+	}
+
+	// the context stays while scripts hold it: other frames may have its objects
 	void engine::impl::retire()
 	{
 		static struct removed_host : host
@@ -1573,8 +1636,10 @@ namespace yurba::html::js
 			// scripts may keep the window of a removed frame: from now on it is a detached one (dom.js 'detach')
 			m->detach_window();
 			m->retire();
+			m->let_go();
 
 			root->dead_frames.push_back(std::move(m));
+			root->free_collected_frames();
 			return;
 		}
 		m->shutdown();
@@ -1881,6 +1946,8 @@ namespace yurba::html::js
 			m->begin_task();
 			m->end_task();
 		}
+
+		m->free_collected_frames();
 
 		// a batch stops after this so the host can paint and take input (never mid-task); virtual time (yhrender,
 		// tests) runs every due task
@@ -2497,6 +2564,14 @@ namespace yurba::html::js
 		if(!m->alive()) return;
 
 		m->hook("resize");
+	}
+
+	void engine::media_features_event()
+	{
+		ENGINE_SCOPE;
+		if(!m->alive()) return;
+
+		m->hook("mediafeatures");
 	}
 
 	void engine::animation_events(const std::vector<html::animation_event>& events)

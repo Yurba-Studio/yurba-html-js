@@ -243,6 +243,12 @@
 
     r._ref = ref;
     live.add(ref);
+    noteLive();
+  }
+
+  // while a range is there to move or a selection to read, the native insert (30-fast.js) leaves inserts to 01-core.js
+  function noteLive() {
+    lh.treeWatch(4, live.size !== 0 || (selectionReady && (selection._dirty || (!selection._range && !selection._none))));
   }
 
   const START_TO_START = 0;
@@ -688,13 +694,17 @@
         return r ? [new DOMRect(r[0] - vp[2], r[1] - vp[3], 0, r[3])] : [];
       }
 
+      // five values a rect, the last is its text
       const a = lh.rangeRects(this._sc, this._so, this._ec, this._eo);
 
       const out = [];
-      for (let i = 0; i + 3 < a.length; i += 4)
+      let i = 0;
+      const addText = () => {
         out.push(new DOMRect(a[i] - vp[2], a[i + 1] - vp[3], a[i + 2], a[i + 3]));
+        i += 5;
+      };
 
-      // and the border boxes of the elements the range holds whole while it doesn't hold their parent, as the DOM
+      // among them, in tree order, the border boxes of the elements the range holds whole while it doesn't hold their parent, as the DOM
       // standard says and Chrome does: a range over a cell whose content is a <div> spans the div, not only its text
       const stop = this._ec.nodeType === 1 || this._ec.nodeType === 9 || this._ec.nodeType === 11
         ? (this._ec.childNodes[this._eo] || nextAfter(this._ec))
@@ -706,11 +716,18 @@
 
       for (let guard = 0; n && n !== stop && guard < 200000; guard++) {
         if (n.nodeType === 1 && this._contains(n)) {
+          const at = i < a.length ? indexOf(n) : 0;
+          while (i < a.length && comparePoints(a[i + 4], 0, n.parentNode, at) < 0)
+            addText();
+
           for (const r of n.getClientRects())
             out.push(r);
           n = nextAfter(n);
         } else n = nextNode(n);
       }
+
+      while (i < a.length)
+        addText();
 
       return out;
     }
@@ -749,6 +766,7 @@
 
   function dropRange(r) {
     if (r._ref) live.delete(r._ref);
+    noteLive();
   }
 
   function childOn(ancestor, n) {
@@ -805,6 +823,8 @@
 
       fn(r);
     }
+
+    noteLive();
   }
 
   // before a tree change the selection is read from the engine; moved boundaries are written back
@@ -977,6 +997,7 @@
           this._range = null;
         }
         this._dirty = false;
+        noteLive();
         return null;
       }
 
@@ -1001,6 +1022,7 @@
 
       this._backward = back;
       this._dirty = false;
+      noteLive();
 
       return r;
     }
@@ -1023,6 +1045,7 @@
       lh.selSet(an, ao, fn, fo);
       this._dirty = false;
       this._none = !an || !fn;
+      noteLive();
       queueSelectionChange();
     }
 
@@ -1233,6 +1256,7 @@
 
   lh.selectionChanged = () => {
     selection._dirty = true;
+    noteLive();
     queueSelectionChange();
   };
 

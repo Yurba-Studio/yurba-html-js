@@ -55,6 +55,9 @@
   lh.conformRoutes = routes;
 
   function dispatcher(A, k, sub, subDesc) {
+    // no ShadowRoot member calls the ancestor's: its versions need no busy mark, and scripts call them for each component
+    subDesc.direct = !!global.ShadowRoot && sub === global.ShadowRoot.prototype;
+
     let r = routes.get(A);
     if (!r) routes.set(A, (r = new Map()));
 
@@ -128,13 +131,14 @@
     if (typeof base.value === 'function') {
       const method = base.value;
       const f = {
-        [k](...args) {
+        [k]() {
           const d = pick(this);
-          if (d === undefined || busy.has(this)) return method.apply(this, args);
+          if (d !== undefined && d.direct) return d.value.apply(this, arguments);
+          if (d === undefined || busy.has(this)) return method.apply(this, arguments);
 
           busy.add(this);
           try {
-            return d.value.apply(this, args);
+            return d.value.apply(this, arguments);
           } finally {
             busy.delete(this);
           }
@@ -150,6 +154,7 @@
       const get = baseGet && Object.getOwnPropertyDescriptor({
         get [k]() {
           const d = pick(this);
+          if (d !== undefined && d.direct && d.get) return d.get.call(this);
           if (d === undefined || busy.has(this)) return baseGet.call(this);
 
           busy.add(this);

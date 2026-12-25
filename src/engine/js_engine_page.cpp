@@ -1,4 +1,5 @@
 #include "js_engine_impl.h"
+#include <yurba/html/el_anchor.h>
 #include <simdutf.h>
 
 namespace yurba::html::js
@@ -223,6 +224,8 @@ namespace yurba::html::js
 	value engine::impl::n_print(const args& in)
 	{
 		impl* m = self(in.cx);
+		m->flush_canvas_ops();
+
 		if(m->root_frame && m->root_frame != m)
 			m->root_frame->h->print_page();
 		else
@@ -397,19 +400,18 @@ namespace yurba::html::js
 
 		if(!a)
 		{
-			m->doc->clear_selection([](const position&) {});
+			m->doc->clear_selection();
 			m->changed(false);
 			return value();
 		}
 
-		m->ensure_layout();
 		text_range r;
 		r.start_el = a;
 		r.start = engine_offset(a, num_arg(in, 1));
 		r.end_el = f;
 		r.end = engine_offset(f, in.argc > 3 ? num_arg(in, 3) : num_arg(in, 1));
 
-		m->doc->set_selection(r, [](const position&) {});
+		m->doc->set_selection(r);
 		m->doc->set_caret_visible(true);
 		m->changed(false);
 		return value();
@@ -516,16 +518,19 @@ namespace yurba::html::js
 			return in.cx.array();
 
 		position::vector rects;
-		m->doc->range_rects(r, rects);
+		std::vector<element::ptr> texts;
+		m->doc->range_rects(r, rects, &texts);
 
 		value a = in.cx.array();
 		uint32_t i = 0;
-		for(const auto& rc : rects)
+		for(size_t k = 0; k < rects.size(); k++)
 		{
+			const position& rc = rects[k];
 			in.cx.set_index(a, i++, in.cx.num((float) rc.x));
 			in.cx.set_index(a, i++, in.cx.num((float) rc.y));
 			in.cx.set_index(a, i++, in.cx.num((float) rc.width));
 			in.cx.set_index(a, i++, in.cx.num((float) rc.height));
+			in.cx.set_index(a, i++, m->wrap(texts[k]));
 		}
 
 		return a;
@@ -880,6 +885,8 @@ namespace yurba::html::js
 	value engine::impl::n_canvas_frame(const args& in)
 	{
 		impl* m = self(in.cx);
+		m->flush_canvas_ops();
+
 		auto it = m->tracks.find(int_arg(in, 0));
 		if(it == m->tracks.end() || !it->second.fed || !m->doc) return value::boolean(true);
 
@@ -1076,6 +1083,8 @@ namespace yurba::html::js
 	value engine::impl::n_canvas_text_width(const args& in)
 	{
 		impl* m = self(in.cx);
+		m->flush_canvas_ops();
+
 		if(in.argc < 2) return in.cx.num(0);
 
 		int64_t id = 0;
@@ -1095,6 +1104,7 @@ namespace yurba::html::js
 		in.cx.to_int32(q, in[1]);
 
 		if(q < canvas_query_point_in_path || q > canvas_query_color) return value::null();
+		if(q != canvas_query_color) m->flush_canvas_ops();
 
 		canvas_call call;
 		if(in.argc > 2 && in[2].is_array())
@@ -1155,17 +1165,32 @@ namespace yurba::html::js
 		NODE_ARG(el, 0);
 		auto ctl = control_of(el);
 		if(!ctl) return value::null();
+
+		ctl->text_children_changed();
 		return in.cx.str(ctl->value());
 	}
 
+	std::array<int32_t, 3> engine::impl::field_selection(const el_control& ctl)
+	{
+		size_t start;
+		size_t end;
+		ctl.selection(start, end);
+
+		const int32_t from = (int32_t) utf16_index(ctl.value(), start);
+		return {from, end == start ? from : (int32_t) utf16_index(ctl.value(), end), ctl.caret() == start ? 0 : 1};
+	}
+
+	// 0: no field, 1: set, 3: and its selection moved
 	value engine::impl::n_set_field_value(const args& in)
 	{
 		NODE_ARG(el, 0);
 		auto ctl = control_of(el);
-		if(!ctl) return value::boolean(false);
+		if(!ctl) return in.cx.int32(0);
 
+		const auto before = field_selection(*ctl);
 		std::string text = in.argc > 1 ? in.cx.to_string(in[1]) : "";
 		ctl->set_value(text, false);
+		const bool moved = field_selection(*ctl) != before;
 
 		if(connected(el))
 		{
@@ -1174,7 +1199,20 @@ namespace yurba::html::js
 			self(in.cx)->changed(true, true);
 		}
 
-		return value::boolean(true);
+		return in.cx.int32(moved ? 3 : 1);
+	}
+
+	value engine::impl::n_set_text_value(const args& in)
+	{
+		static constexpr std::string_view types[] = {"text", "search", "tel", "password"};
+
+		const element::ptr& el = in.argc > 1 ? arg_node_ref(in.cx, in[0]) : no_node();
+		if(!el || el->tag() != _input_ || !in[1].local()->IsString()) return in.cx.int32(0);
+
+		const char* type = attr_of(el.get(), "type");
+		if(type && std::ranges::find(types, std::string_view(type)) == std::end(types)) return in.cx.int32(0);
+
+		return n_set_field_value(in);
 	}
 
 	value engine::impl::n_field_selection(const args& in)
@@ -1183,15 +1221,8 @@ namespace yurba::html::js
 		auto ctl = control_of(el);
 		if(!ctl) return value::null();
 
-		size_t start;
-		size_t end;
-		ctl->selection(start, end);
-
-		value arr = in.cx.array();
-		in.cx.set_index(arr, 0, in.cx.int32((int32_t) utf16_index(ctl->value(), start)));
-		in.cx.set_index(arr, 1, in.cx.int32((int32_t) utf16_index(ctl->value(), end)));
-		in.cx.set_index(arr, 2, in.cx.int32(ctl->caret() == start ? 0 : 1));
-		return arr;
+		const auto selection = field_selection(*ctl);
+		return in.cx.array_of(selection.size(), [&](size_t i) { return in.cx.int32(selection[i]); });
 	}
 
 	value engine::impl::n_set_field_selection(const args& in)
@@ -1262,6 +1293,9 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		element::ptr el = in.argc > 0 && !in[0].is_nullish() ? arg_node(in.cx, in[0]) : nullptr;
 		if(el && !connected(el)) return value();
+
+		// already there: nothing to do, not even a layout (TodoMVC focuses its field on every render)
+		if(el && el == m->doc->focused() && m->root_frame->focus_frame == m) return value::boolean(true);
 
 		// apply pending styles first, or set_focus takes them for focus restyles
 		if(el || m->doc->focused()) m->ensure_layout();
@@ -1345,11 +1379,38 @@ namespace yurba::html::js
 	}
 
 	// a click's default action
+	// Whether a click on the element does something of its own (element::on_click). A page's own button does nothing, and
+	// reporting a change for it would lay the whole page out.
+	static bool click_acts(const element* el)
+	{
+		for(const element* e = el; e && !e->is_root(); e = e->parent_ptr())
+		{
+			if(dynamic_cast<const el_anchor*>(e)) return e->link_href() != nullptr;
+
+			const auto tag = e->tag();
+			if(dynamic_cast<const el_control*>(e)) return tag != _button_;
+			if(tag == _label_ || tag == _summary_) return true;
+			if(tag != _button_) continue;
+
+			const char* type = e->get_attr("type");
+			if(type && !_stricmp(type, "button")) return false;
+			if(e->get_attr("form")) return true;
+
+			const element* p = e->parent_ptr();
+			while(p && p->tag() != _form_)
+				p = p->parent_ptr();
+			return p != nullptr;
+		}
+
+		return false;
+	}
+
 	value engine::impl::n_activate(const args& in)
 	{
 		NODE_ARG(el, 0);
-		impl* m = self(in.cx);
+		if(!click_acts(el.get())) return value();
 
+		impl* m = self(in.cx);
 		el->on_click();
 		m->changed(true);
 		return value();
@@ -1383,60 +1444,72 @@ namespace yurba::html::js
 		return value();
 	}
 
-	// the control that keeps the default state of an element (el_control::keep_default): the checkbox or
-	// radio button itself, the <select> of an option
-	el_control* engine::impl::default_keeper(const element::ptr& el, element::ptr& option)
-	{
-		if(el->tag() == _option_)
-		{
-			option = el;
-			for(auto p = el->parent(); p; p = p->parent())
-			{
-				auto ctl = dynamic_cast<el_control*>(p.get());
-				if(ctl && ctl->is_select()) return ctl;
-			}
-			return nullptr;
-		}
-
-		auto ctl = dynamic_cast<el_control*>(el.get());
-		return ctl && (ctl->is_checkable() || ctl->is_select()) ? ctl : nullptr;
-	}
-
-	// lh.keepDefault(el): before a script changes what is checked or selected
-	value engine::impl::n_keep_default(const args& in)
+	value engine::impl::n_is_checked(const args& in)
 	{
 		NODE_ARG(el, 0);
-		element::ptr option;
-		if(auto ctl = default_keeper(el, option)) ctl->keep_default();
+		const html_tag* tag = el->as_html_tag();
+		return in.cx.boolean(tag && tag->checked());
+	}
+
+	value engine::impl::n_set_checked(const args& in)
+	{
+		NODE_ARG(el, 0);
+		if(auto ctl = control_of(el))
+		{
+			for(const auto& changed : ctl->change_checked(in.argc > 1 && in.cx.to_bool(in[1])))
+				attr_changed_now(in.cx, changed, "checked", "", "");
+		}
+		else if(auto option = el->tag() == _option_ ? dynamic_cast<el_option*>(el.get()) : nullptr)
+		{
+			option->change_selected(in.argc > 1 && in.cx.to_bool(in[1]));
+			changed_options(in.cx);
+		}
 		return value();
 	}
 
-	// lh.noneChosen(select, none): whether a script chose none of its options; with a second argument, says it did
-	value engine::impl::n_none_chosen(const args& in)
+	void engine::impl::changed_options(const context& cx)
 	{
-		NODE_ARG(el, 0);
-		auto ctl = dynamic_cast<el_control*>(el.get());
-		if(!ctl || !ctl->is_select()) return value::boolean(false);
-		if(in.argc > 1) ctl->choose_none(in.cx.to_bool(in[1]));
-		return value::boolean(ctl->none_chosen());
+		impl* m = self(cx);
+		if(!m->doc) return;
+
+		for(const auto& option : m->doc->take_changed_options())
+			attr_changed_now(cx, option, "selected", "", "");
 	}
 
-	// lh.defaultState(el): 1, 0, or -1 when the attribute is still the default
-	value engine::impl::n_default_state(const args& in)
+	// lh.selectedIndex(select)
+	value engine::impl::n_selected_index(const args& in)
 	{
 		NODE_ARG(el, 0);
-		element::ptr option;
-		auto ctl = default_keeper(el, option);
-		return in.cx.int32(ctl ? ctl->default_state(option.get()) : -1);
+		auto ctl = control_of(el);
+		return in.cx.int32(ctl ? ctl->selected_index() : -1);
 	}
 
-	// lh.setDefaultState(el, on): false when the attribute is still the default
-	value engine::impl::n_set_default_state(const args& in)
+	// lh.selectAt(select, index): that option alone, or none
+	value engine::impl::n_select_at(const args& in)
 	{
 		NODE_ARG(el, 0);
-		element::ptr option;
-		auto ctl = default_keeper(el, option);
-		return in.cx.boolean(ctl && ctl->set_default_state(in.argc > 1 && in.cx.to_bool(in[1]), option));
+		auto ctl = control_of(el);
+		if(!ctl || !ctl->is_select()) return value();
+
+		ctl->select_at(in.argc > 1 ? in.cx.to_int32(in[1]) : -1);
+		changed_options(in.cx);
+		return value();
+	}
+
+	value engine::impl::n_doctype(const args& in)
+	{
+		const auto& own = self(in.cx)->doc;
+		if(!own) return value::null();
+
+		const auto doc = in.argc > 0 ? document::parse(in.cx.to_string(in[0]), own->container()) : own;
+		const auto& type = doc->doctype();
+		if(!type) return value::null();
+
+		value ret = in.cx.array();
+		in.cx.set_index(ret, 0, in.cx.str(type->name));
+		in.cx.set_index(ret, 1, in.cx.str(type->public_id));
+		in.cx.set_index(ret, 2, in.cx.str(type->system_id));
+		return ret;
 	}
 
 	value engine::impl::n_reset_form(const args& in)

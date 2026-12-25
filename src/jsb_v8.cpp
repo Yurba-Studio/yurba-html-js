@@ -270,6 +270,8 @@ namespace yurba::html::js
 
 			// ids are even so they pass as aligned pointers
 			constexpr int k_context_id_slot = 2;
+			// what a context let go keeps alive (runtime::let_go)
+			constexpr int k_context_kept_slot = 3;
 
 			v8::Local<v8::String> v8str(v8::Isolate* iso, const std::string& s)
 			{
@@ -1957,6 +1959,54 @@ namespace yurba::html::js
 			c->SetSecurityToken(m->token.Get(iso));
 
 			return v8::Global<v8::Context>(iso, c);
+		}
+
+		void runtime::let_go(v8::Global<v8::Context>& ctx, const std::vector<global*>& values, bool* gone)
+		{
+			v8::Isolate* iso = m->iso;
+			v8::Locker lock(iso);
+			v8::Isolate::Scope is(iso);
+			v8::HandleScope hs(iso);
+
+			v8::Local<v8::Context> c = ctx.Get(iso);
+			v8::Context::Scope cs(c);
+			const context cx(iso, c);
+
+			std::vector<v8::Local<v8::Value>> kept;
+			for(global* g : values)
+			{
+				if(!g->empty()) kept.push_back(g->get(cx).raw(iso));
+			}
+
+			c->SetEmbedderData(k_context_kept_slot, v8::Array::New(iso, kept.data(), kept.size()));
+			for(global* g : values)
+			{
+				if(!g->empty()) g->weaken();
+			}
+
+			// its modules hold it too
+			const uintptr_t id = context_id(iso, c);
+			for(auto it = m->modules.lower_bound({id, std::string()}); it != m->modules.end() && it->first.first == id;)
+			{
+				std::erase_if(m->module_urls, [&](const auto& u) { return u.second.first == it->second; });
+				it = m->modules.erase(it);
+			}
+
+			struct watch
+			{
+					v8::Global<v8::Context>* ctx;
+					bool* gone;
+			};
+
+			ctx.SetWeak(
+				new watch{&ctx, gone},
+				[](const v8::WeakCallbackInfo<watch>& info)
+				{
+					std::unique_ptr<watch> w(info.GetParameter());
+					w->ctx->Reset();
+					*w->gone = true;
+				},
+				v8::WeakCallbackType::kParameter);
 		}
 
 		void runtime::prewarm_context(size_t count)

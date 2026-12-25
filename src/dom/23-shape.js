@@ -172,6 +172,15 @@
   }
 
   lh.hideField = hideField;
+
+  for (const k of ['_ids', '_scopes', '_like'])
+    if (global.CSSStyleSheet) hideField(global.CSSStyleSheet.prototype, k);
+
+  // the state ShadowRoot's constructor attaches
+  if (global.ShadowRoot) {
+    for (const k of ['_scopeId', '_light', '_inserting', '_adopted', '_declarative'])
+      hideField(global.ShadowRoot.prototype, k);
+  }
   lh.idlAttributes = idlAttributes;
 
   idlAttributes(global.XMLHttpRequest, ['readyState', 'status', 'statusText', 'responseURL', 'timeout', 'withCredentials', 'upload']);
@@ -199,6 +208,7 @@
   idlAttributes(global.TreeWalker, ['root', 'whatToShow', 'filter', 'currentNode']);
   idlAttributes(global.NodeIterator, ['root', 'whatToShow', 'filter', 'referenceNode', 'pointerBeforeReferenceNode']);
   idlAttributes(global.MediaQueryList, ['media']);
+  idlAttributes(global.ShadowRoot, ['mode', 'host', 'delegatesFocus', 'serializable', 'clonable', 'slotAssignment']);
   idlAttributes(global.CSSStyleSheet, ['ownerNode', 'parentStyleSheet', 'disabled']);
   idlAttributes(global.DataTransfer, ['dropEffect', 'effectAllowed']);
   idlAttributes(global.Animation, ['id']);

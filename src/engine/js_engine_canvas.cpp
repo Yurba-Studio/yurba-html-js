@@ -70,6 +70,8 @@ namespace yurba::html::js
 	value engine::impl::n_canvas_create(const args& in)
 	{
 		impl* m = self(in.cx);
+		m->flush_canvas_ops();
+
 		NODE_ARG(el, 0);
 
 		int32_t width = 300;
@@ -92,8 +94,176 @@ namespace yurba::html::js
 		uint_ptr id = container->canvas_create(width, height);
 		cv->set_canvas(id);
 
+		if(m->canvas_elements.size() >= 256) std::erase_if(m->canvas_elements, [](const auto& c) { return c.second.expired(); });
+		m->canvas_elements[id] = el;
+
 		m->changed(false);
 		return in.cx.int64(static_cast<int64_t>(id));
+	}
+
+	static bool paints(canvas_op_code op)
+	{
+		switch(op)
+		{
+		case canvas_op_fill:
+		case canvas_op_stroke:
+		case canvas_op_fill_rect:
+		case canvas_op_stroke_rect:
+		case canvas_op_clear_rect:
+		case canvas_op_fill_text:
+		case canvas_op_stroke_text:
+		case canvas_op_draw_image:
+		case canvas_op_draw_canvas:
+		case canvas_op_draw_media:
+		case canvas_op_clear:
+		case canvas_op_set_opaque:
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	// an element's picture changed: its box is painted again. A bitmap without an element is not on the page.
+	void engine::impl::canvas_drawn(uint_ptr id)
+	{
+		auto it = canvas_elements.find(id);
+		if(it == canvas_elements.end()) return;
+
+		element::ptr el = it->second.lock();
+		el_canvas* cv = el ? canvas_of(el) : nullptr;
+		if(!cv || cv->canvas() != id)
+		{
+			canvas_elements.erase(it);
+			return;
+		}
+
+		// in another document, or in a foreignObject: drawn with the SVG, not as a box
+		if(el->get_document() != doc || svg_of(el))
+		{
+			changed(false);
+			return;
+		}
+
+		if(el->get_render_item()) doc->repaint_element(el);
+		changed_paint = true;
+	}
+
+	// false: nothing to draw
+	bool engine::impl::run_canvas_op(uint_ptr id, canvas_call& call)
+	{
+		call.doc = doc.get();
+
+		// Taint checks live here so scripts can't bypass them.
+		if(call.op == canvas_op_draw_image || (call.op == canvas_op_create_pattern && !call.text.empty()))
+		{
+			if(!image_clean(call.text)) taint_canvas(id);
+		}
+
+		if(call.op == canvas_op_create_pattern && call.text.empty() && call.count > 2)
+		{
+			if(!(call.num[2] >= 1 && call.num[2] < 9007199254740992.0)) call.num[2] = 0;
+			if(canvas_tainted(static_cast<uint_ptr>(call.num[2]))) taint_canvas(id);
+		}
+
+		// held while its frame is drawn
+		std::shared_ptr<html::media_player> media;
+		if(call.op == canvas_op_draw_media)
+		{
+			media_rec* r = call.count > 0 ? media_of(int(call.num[0])) : nullptr;
+			media = r ? r->player.lock() : nullptr;
+			if(!media || r->stale) return false;
+
+			if(r->tainted) taint_canvas(id);
+			call.media = media.get();
+		}
+		else if(call.op == canvas_op_draw_canvas && call.count > 0)
+		{
+			if(!(call.num[0] >= 1 && call.num[0] < 9007199254740992.0)) call.num[0] = 0;
+			if(canvas_tainted(static_cast<uint_ptr>(call.num[0]))) taint_canvas(id);
+		}
+
+		doc->container()->canvas_op(id, call);
+		return true;
+	}
+
+	// The calls dom/03-canvas.js wrote into its buffer: [next free index], then for each its canvas, operation, count of
+	// numbers, index of its text (-1: none) and the numbers.
+	void engine::impl::run_canvas_batch()
+	{
+		if(canvas_batch.empty() || !alive() || !doc) return;
+
+		jsb::scope entered = enter();
+		context c = cx();
+
+		uint8_t* bytes = nullptr;
+		size_t size = 0;
+		if(!c.array_buffer_data(canvas_batch.get(c), bytes, size) || !bytes || size < sizeof(double)) return;
+
+		auto* data = reinterpret_cast<double*>(bytes);
+		if(!(data[0] > 1)) return;
+
+		constexpr size_t k_head = 4;
+		const size_t end = std::min(static_cast<size_t>(data[0]), size / sizeof(double));
+		data[0] = 1;
+
+		value texts = canvas_texts.get(c);
+		std::vector<uint_ptr> drawn;
+
+		// out of memory: the rest is not drawn, and there is no script to tell
+		try
+		{
+			for(size_t at = 1; at + k_head <= end;)
+			{
+				const double* n = data + at;
+				canvas_call call;
+				const auto id = static_cast<uint_ptr>(n[0]);
+				call.op = static_cast<canvas_op_code>(static_cast<int>(n[1]));
+				call.count = static_cast<int>(n[2]);
+				if(call.count < 0 || call.count > static_cast<int>(std::size(call.num)) || at + k_head + call.count > end) break;
+
+				std::copy_n(n + k_head, call.count, call.num);
+				if(n[3] >= 0) call.text = c.to_string(c.get_index(texts, static_cast<uint32_t>(n[3])));
+				at += k_head + call.count;
+
+				if(run_canvas_op(id, call) && paints(call.op) && std::find(drawn.begin(), drawn.end(), id) == drawn.end())
+					drawn.push_back(id);
+			}
+		}
+		catch(const std::bad_alloc&)
+		{
+		}
+		catch(const std::length_error&)
+		{
+		}
+
+		if(texts.is_object()) c.set(texts, "length", c.int32(0));
+		for(uint_ptr id : drawn)
+			canvas_drawn(id);
+	}
+
+	// Before anything looks at a canvas, and at the end of a task. The frames of a tab may draw from each other's.
+	void engine::impl::flush_canvas_ops()
+	{
+		run_canvas_batch();
+		if(!root_frame) return;
+
+		each_frame(root_frame,
+		           [this](impl* f)
+		           {
+					   if(f != this) f->run_canvas_batch();
+				   });
+	}
+
+	// canvasFlush(buffer, texts): takes the buffer and runs what is in it
+	value engine::impl::n_canvas_flush(const args& in)
+	{
+		impl* m = self(in.cx);
+		if(in.argc < 2 || !in[0].is_array_buffer() || !in[1].is_array()) return value();
+
+		m->canvas_batch.reset(in.cx, in[0]);
+		m->canvas_texts.reset(in.cx, in[1]);
+		m->flush_canvas_ops();
+		return value();
 	}
 
 	// canvasOp(handle, op, numbers, text, pathBuffer)
@@ -101,6 +271,8 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		if(in.argc < 2) return value();
+
+		m->flush_canvas_ops();
 
 		int64_t id = 0;
 		int32_t op = 0;
@@ -110,19 +282,7 @@ namespace yurba::html::js
 		canvas_call call;
 		call.op = static_cast<canvas_op_code>(op);
 
-		if(in.argc > 2 && in[2].is_array())
-		{
-			value len_v = in.cx.get(in[2], "length");
-			int64_t len = 0;
-			in.cx.to_int64(len, len_v);
-			call.count = static_cast<int>(std::clamp<int64_t>(len, 0, sizeof(call.num) / sizeof(call.num[0])));
-
-			for(int i = 0; i < call.count; i++)
-			{
-				value v = in.cx.get_index(in[2], static_cast<uint32_t>(i));
-				in.cx.to_number(call.num[i], v);
-			}
-		}
+		if(in.argc > 2 && in[2].is_array()) call.count = in.cx.numbers(in[2], call.num, static_cast<int>(std::size(call.num)));
 
 		if(in.argc > 3) call.text = in.cx.to_string(in[3]);
 		if(in.argc > 4 && in[4].is_array_buffer())
@@ -136,39 +296,7 @@ namespace yurba::html::js
 			}
 		}
 
-		call.doc = m->doc.get();
-
-		// Taint checks live here so scripts can't bypass them.
-		if(call.op == canvas_op_draw_image || (call.op == canvas_op_create_pattern && !call.text.empty()))
-		{
-			if(!m->image_clean(call.text)) m->taint_canvas(static_cast<uint_ptr>(id));
-		}
-
-		if(call.op == canvas_op_create_pattern && call.text.empty() && call.count > 2)
-		{
-			if(!(call.num[2] >= 1 && call.num[2] < 9007199254740992.0)) call.num[2] = 0;
-			if(m->canvas_tainted(static_cast<uint_ptr>(call.num[2]))) m->taint_canvas(static_cast<uint_ptr>(id));
-		}
-
-		// held while its frame is drawn
-		std::shared_ptr<html::media_player> media;
-		if(call.op == canvas_op_draw_media)
-		{
-			impl::media_rec* r = call.count > 0 ? m->media_of(int(call.num[0])) : nullptr;
-			media = r ? r->player.lock() : nullptr;
-			if(!media || r->stale) return value();
-
-			if(r->tainted) m->taint_canvas(static_cast<uint_ptr>(id));
-			call.media = media.get();
-		}
-		else if(call.op == canvas_op_draw_canvas && call.count > 0)
-		{
-			if(!(call.num[0] >= 1 && call.num[0] < 9007199254740992.0)) call.num[0] = 0;
-			if(m->canvas_tainted(static_cast<uint_ptr>(call.num[0]))) m->taint_canvas(static_cast<uint_ptr>(id));
-		}
-
-		m->doc->container()->canvas_op(static_cast<uint_ptr>(id), call);
-		m->changed(false);
+		if(m->run_canvas_op(static_cast<uint_ptr>(id), call) && paints(call.op)) m->canvas_drawn(static_cast<uint_ptr>(id));
 		return value();
 	}
 
@@ -176,6 +304,7 @@ namespace yurba::html::js
 	value engine::impl::n_canvas_encode(const args& in)
 	{
 		impl* m = self(in.cx);
+		m->flush_canvas_ops();
 
 		int64_t id = 0;
 		if(in.argc > 0) in.cx.to_int64(id, in[0]);
@@ -236,6 +365,7 @@ namespace yurba::html::js
 	value engine::impl::n_canvas_free(const args& in)
 	{
 		impl* m = self(in.cx);
+		m->flush_canvas_ops();
 
 		int64_t id = 0;
 		if(in.argc > 0) in.cx.to_int64(id, in[0]);
@@ -256,6 +386,8 @@ namespace yurba::html::js
 
 	value engine::impl::n_canvas_tainted(const args& in)
 	{
+		self(in.cx)->flush_canvas_ops();
+
 		int64_t id = 0;
 		if(in.argc > 0) in.cx.to_int64(id, in[0]);
 
@@ -264,6 +396,8 @@ namespace yurba::html::js
 
 	value engine::impl::n_canvas_taint(const args& in)
 	{
+		self(in.cx)->flush_canvas_ops();
+
 		int64_t id = 0;
 		if(in.argc > 0) in.cx.to_int64(id, in[0]);
 		self(in.cx)->taint_canvas(static_cast<uint_ptr>(id));
@@ -281,6 +415,8 @@ namespace yurba::html::js
 	value engine::impl::n_canvas_read(const args& in)
 	{
 		impl* m = self(in.cx);
+		m->flush_canvas_ops();
+
 		if(in.argc < 5) return value::null();
 
 		int64_t id = 0;
@@ -309,6 +445,8 @@ namespace yurba::html::js
 	value engine::impl::n_canvas_write(const args& in)
 	{
 		impl* m = self(in.cx);
+		m->flush_canvas_ops();
+
 		if(in.argc < 6) return value::boolean(false);
 
 		int64_t id = 0;
@@ -331,7 +469,7 @@ namespace yurba::html::js
 		if(!data || width <= 0 || height <= 0 || length < static_cast<size_t>(width) * height * 4) return value::boolean(false);
 
 		bool ok = m->doc->container()->canvas_write(static_cast<uint_ptr>(id), x, y, width, height, data);
-		m->changed(false);
+		m->canvas_drawn(static_cast<uint_ptr>(id));
 		return ok ? value::boolean(true) : value::boolean(false);
 	}
 

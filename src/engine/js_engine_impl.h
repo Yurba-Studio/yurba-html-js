@@ -220,6 +220,12 @@ namespace yurba::html::js
 		{
 				element::ptr el;
 
+				// it has a listener map (dom.js listenerMap): an event's path asks the others nothing
+				static constexpr uint8_t k_heard = 1;
+				static constexpr uint8_t k_root_heard = 2; // its shadow root has one
+				static constexpr uint8_t k_foreign = 4;    // the root of a document made by script, which only dom.js knows
+				uint8_t heard = 0;
+
 				explicit node_data(element::ptr e) : el(std::move(e)) {}
 		};
 
@@ -1251,7 +1257,8 @@ namespace yurba::html::js
 			document::ptr doc;
 			host* h = nullptr;
 			std::string url;
-			// Frames share root_frame's runtime; removed ones stay in dead_frames until it goes, as scripts may hold them.
+			// Frames share root_frame's runtime. Removed ones stay in dead_frames, as scripts may hold them, and are emptied
+			// once their context is collected.
 			impl* parent_frame = nullptr;
 			impl* root_frame = this;
 			// On root_frame: element bytes reported to its isolate as external memory (report_dom_memory)
@@ -1276,6 +1283,10 @@ namespace yurba::html::js
 			// its <iframe> left the document: the window acts as a removed frame's from then on (dom.js 'detach')
 			bool window_detached = false;
 			std::vector<std::unique_ptr<impl>> dead_frames;
+			// on root_frame: one of them lost its context since free_collected_frames
+			bool frames_collected = false;
+			void let_go();
+			void free_collected_frames();
 			engine* owner = nullptr;
 			std::vector<std::pair<std::weak_ptr<element>, std::unique_ptr<engine>>> blank_frames;
 			std::shared_ptr<const csp::policy_set> csp;
@@ -1319,7 +1330,30 @@ namespace yurba::html::js
 			std::map<std::string, std::string> import_map; // <script type="importmap">: specifier -> URL
 			std::unordered_map<std::string, css_selector::vector> selectors;
 
-			const css_selector::vector& selector(const std::string& text);
+			const css_selector::vector& selector(const std::string& text) { return selector_entry(text).second; }
+
+			const std::pair<const std::string, css_selector::vector>& selector_entry(const std::string& text);
+
+			// a selector a script asked for, in selectors; an empty list: not valid
+			struct query_text
+			{
+					const std::string* text = nullptr;
+					const css_selector::vector* list = nullptr;
+					bool cacheable = false; // no pseudo-class: states change without DOM changes
+			};
+
+			// the last ones by the script's own string, which code gives again on every call
+			struct query_slot
+			{
+					v8::Global<v8::String> str;
+					query_text query;
+			};
+
+			std::array<query_slot, 16> query_slots;
+
+			query_text query_of(const std::string& text);
+			query_text query_of(const context& cx, v8::Local<v8::String> text);
+			void forget_query_texts();
 			global root_wrapper;
 			global dispatch_fn;        // __yhDispatch(target, type, init) -> prevented
 			global hook_fn;            // __yhHook(name, ...args)
@@ -1358,6 +1392,22 @@ namespace yurba::html::js
 			bool changed_loading = false;
 			bool changed_loading_layout = false;
 			uint32_t dom_generation = 0;
+
+			// who dom.js must tell of an insert (lh.treeWatch)
+			enum
+			{
+				watch_observers = 1,
+				watch_shadow = 2,
+				watch_ranges = 4,
+				watch_custom = 8,
+				watch_popovers = 16,   // one is open
+				watch_attr_nodes = 32, // Attr objects were made
+				watch_iterators = 64,  // a NodeIterator follows the removals
+				watch_names = 128,     // some elements have names of their own (createElementNS), or are in an XML document
+				watch_loaded = 256     // the document's own sheets had their load events
+			};
+
+			int tree_watch = 0;
 			bool data_kinds = false; // some texts are CDATA sections, some comments instructions: the script knows which
 			// child list changes only, so style writes don't invalidate childNodes
 			uint32_t child_generation = 0;
@@ -1372,6 +1422,22 @@ namespace yurba::html::js
 			// Inserted subtrees are indexed on next use; a removed element's stale entry triggers a full walk.
 			std::vector<element::ptr> named_pending;
 			bool named_pending_overflow = false;
+
+			// data-* attributes that scripts keep asking for with [name="value"]: value -> elements. Kept with the named
+			// index; an entry may be stale, so the selector is still matched.
+			struct attr_index
+			{
+					std::string name;
+					std::unordered_map<std::string, std::vector<std::weak_ptr<element>>> by_value;
+			};
+
+			std::vector<attr_index> attr_indexes;
+			std::vector<std::pair<std::string, int>> attr_asked; // how often, before a name gets its index
+			int attr_added = 0;                                  // since the last full walk
+			void index_attr(attr_index& index, const element::ptr& el, const std::string& text);
+			// false: this name has no index
+			bool attr_candidates(const std::string& name, const std::string& text, std::vector<element::ptr>& out);
+
 			std::unordered_set<std::string> named_duplicates; // keys shared by several elements, where order matters
 			// the lengths (UTF-16 units, 63 and up in bit 63) of the names and ids of the elements that document.<name> can
 			// give, as indexed: kept until the next full walk, so a removed element's bit may stay
@@ -1595,11 +1661,14 @@ namespace yurba::html::js
 			struct cached_query
 			{
 					std::weak_ptr<element> root;
-					std::string key;
+					const css_selector::vector* list;
+					int32_t scope;
+					bool all;
 					std::vector<element::ptr> found;
 			};
 
 			std::vector<cached_query> query_cache;
+			std::vector<std::pair<const element*, child_list::const_iterator>> query_walk; // query()'s stack, kept for its memory
 			uint32_t query_cache_dom = 0;
 			uint32_t query_cache_shadow = 0;
 
@@ -1622,6 +1691,8 @@ namespace yurba::html::js
 			// that many levels up, null past the top
 			impl* ancestor(int level);
 			impl* impl_of(const document::ptr& d);
+			// the engine of the document el is in now, which a script may have moved it to
+			impl* engine_of(const element::ptr& el);
 			bool same_origin(const impl* other) const;
 
 			void run_jobs();
@@ -2191,6 +2262,7 @@ namespace yurba::html::js
 
 			static value n_node_type_of(const args& in);
 			static value n_data_kinds(const args& in);
+			static value n_tree_watch(const args& in);
 
 			static value n_tag_name(const args& in);
 
@@ -2321,6 +2393,50 @@ namespace yurba::html::js
 
 			static bool fast_create_element(const fast_call& c, node_data*);
 
+			static node_data* node_arg(const fast_call& c, int i);
+			static bool text_arg(const fast_call& c, std::string& text);
+
+			// no observer, live range, node iterator or open popover: a change of the tree or a text is the engine's alone
+			bool tree_quiet() const
+			{
+				return !(tree_watch & (watch_observers | watch_ranges | watch_popovers | watch_iterators)) && !data_kinds;
+			}
+
+			static bool custom_candidate(const element* el);
+			// styles: gets the <style> elements that will have a load event; without it one is no plain element
+			static bool plain_subtree(const element* el, bool scripts, bool custom, int& budget, std::vector<element*>* styles = nullptr);
+			// plain_subtree() for a node on its way into the document, under parent; custom: custom elements may be in it
+			bool plain_insert(const element* parent, const element* node, std::vector<element*>& styles, bool custom = false) const;
+			// Inserts a node without a parent where dom.js has nothing to add (but the reactions of custom elements, with
+			// custom). False: nothing was done.
+			bool insert_plain(const context& cx, const element::ptr& parent, const element::ptr& node, const element::ptr& ref,
+			                  const value& wrapper, bool custom, value& result);
+			static std::vector<element::ptr> custom_candidates(const element::ptr& el);
+			static value n_insert_custom(const args& in);
+
+			// <style> elements that came to the document, until the task that fires their load events
+			std::vector<std::weak_ptr<element>> style_loads;
+			void queue_style_loads(const std::vector<element*>& styles);
+			static value n_take_style_loads(const args& in);
+			bool custom_inside(const element::ptr& el) const;
+			bool focus_inside(const element* el);
+
+			template<bool WithRef>
+			static bool fast_insert(const fast_call& c, node_data* nd);
+			static bool fast_append(const fast_call& c, node_data* nd);
+			static bool fast_query_selector(const fast_call& c, node_data* nd);
+
+			template<bool Self>
+			static bool fast_remove(const fast_call& c, node_data* nd);
+
+			static bool fast_set_text_content(const fast_call& c, node_data* nd);
+			static bool fast_set_data(const fast_call& c, node_data* nd);
+
+			static bool fast_remove_attribute(const fast_call& c, node_data* nd);
+			static bool fast_checked(const fast_call& c, node_data* nd);
+			static bool fast_set_checked(const fast_call& c, node_data* nd);
+			static value n_change_class(const args& in);
+
 			template<fast_body F>
 			static void fast_member(const v8::FunctionCallbackInfo<v8::Value>& info)
 			{
@@ -2347,13 +2463,81 @@ namespace yurba::html::js
 				fast_fallback(info);
 			}
 
-			struct fast_entry
+			// The native members of the interfaces: the one list 30-fast.js installs from. What a native leaves alone is
+			// answered by the JavaScript member it replaces.
+			enum member_kind
 			{
-					const char* id;
-					v8::FunctionCallback callback;
+				getter,
+				setter,
+				method
 			};
 
-			static const fast_entry* fast_table(size_t& count);
+			enum member_flags
+			{
+				plain = 0,
+				any_receiver = 1,  // it ignores the receiver
+				every_subclass = 2 // it answers for the subclasses with their own version too
+			};
+
+			struct native_member
+			{
+					const char* iface;
+					const char* name;
+					member_kind kind;
+					v8::FunctionCallback callback;
+					member_flags flags = plain;
+			};
+
+			static const native_member* native_members(size_t& count);
+			static value n_native_members(const args& in);
+			static value n_html_tags(const args& in);
+
+			static bool surely_html(const element* el);
+			static bool plain_tree(const element* el);
+			static void ret_string(const fast_call& c, const std::string& text);
+			static bool fast_owner_document(const fast_call& c, node_data* nd);
+			static bool fast_data(const fast_call& c, node_data* nd);
+			static bool fast_node_value(const fast_call& c, node_data* nd);
+			static bool fast_text_content(const fast_call& c, node_data* nd);
+			static bool fast_has_child_nodes(const fast_call& c, node_data* nd);
+			static bool fast_contains(const fast_call& c, node_data* nd);
+
+			// nodeName, tagName (HTML's in capitals) and localName
+			template<bool Capitals, bool AnyNode>
+			static bool fast_name(const fast_call& c, node_data* nd)
+			{
+				const element* el = nd->el.get();
+				const int type = node_type(el);
+				impl* m = c.m();
+
+				if(type != 1)
+				{
+					if(!AnyNode || m->data_kinds) return false;
+					c.ret_text(type == 3 ? "#text" : type == 8 ? "#comment" : "#document-fragment", false);
+					return true;
+				}
+
+				if((m->tree_watch & watch_names) || !surely_html(el)) return false;
+
+				const char* tag = el->get_tagName();
+				if(!Capitals)
+				{
+					c.ret_text(tag, false);
+					return true;
+				}
+
+				char buf[64];
+				size_t n = 0;
+				for(; tag[n]; n++)
+				{
+					if(n + 1 >= sizeof(buf) || (uint8_t) tag[n] >= 0x80) return false;
+					buf[n] = (char) (tag[n] >= 'a' && tag[n] <= 'z' ? tag[n] - 32 : tag[n]);
+				}
+				buf[n] = 0;
+
+				c.ret_text(buf, false);
+				return true;
+			}
 
 			static value n_fast_member(const args& in);
 
@@ -2372,9 +2556,13 @@ namespace yurba::html::js
 
 			static value n_set_data(const args& in);
 
+			void set_data_now(node_data* nd, const std::string& text);
+
 			void remove_all_children(const element::ptr& el);
 
 			static value n_set_text(const args& in);
+
+			void set_text_now(node_data* nd, const std::string& text);
 
 			static value n_attr_count(const args& in);
 
@@ -2416,6 +2604,8 @@ namespace yurba::html::js
 
 			static value n_remove_attr(const args& in);
 
+			void remove_attr_now(const context& cx, const element::ptr& el, const std::string& name);
+
 			static void frame_attr_changed(const context& ctx, const element::ptr& el, const std::string& name);
 
 			static value n_create_element(const args& in);
@@ -2427,6 +2617,8 @@ namespace yurba::html::js
 			static value n_parse_html(const args& in);
 
 			static value n_insert_before(const args& in);
+			value insert_node(const context& cx, const element::ptr& parent, const element::ptr& node, const element::ptr& ref,
+			                  const value& node_value, bool slot_move);
 
 			static value n_set_inner_html(const args& in);
 
@@ -2434,7 +2626,11 @@ namespace yurba::html::js
 
 			static value n_remove_child(const args& in);
 
+			void remove_node(const element::ptr& parent, const element::ptr& node);
+
 			static value n_connected(const args& in);
+
+			element::ptr query(const element::ptr& el, const query_text& q, int32_t scope, std::vector<element::ptr>* all);
 
 			static value n_query_all(const args& in);
 
@@ -2470,6 +2666,11 @@ namespace yurba::html::js
 
 			static value n_add_stylesheet(const args& in);
 
+			static value n_sheets_like(const args& in);
+
+			// (scope, first, count): sheetsLike for all the sheets of another tree, whose ids follow each other
+			static value n_adopt_again(const args& in);
+
 			static value n_new_stylesheet(const args& in)
 			{
 				return in.cx.int32(self(in.cx)->doc->new_sheet_id());
@@ -2479,6 +2680,28 @@ namespace yurba::html::js
 			{
 				const auto& doc = self(in.cx)->doc;
 				return in.cx.str(html::encoding_title(doc ? doc->source_encoding() : html::encoding::utf_8));
+			}
+
+			// (text): the mode of a document that starts with it; without one, of this document
+			static value n_compat_mode(const args& in)
+			{
+				const auto& doc = self(in.cx)->doc;
+				if(!doc) return in.cx.str("CSS1Compat");
+
+				const auto mode = in.argc > 0 ? document::parse(in.cx.to_string(in[0]), doc->container())->mode() : doc->mode();
+				return in.cx.str(mode == quirks_mode ? "BackCompat" : "CSS1Compat");
+			}
+
+			// (text): the doctype of a document that starts with it; without one, of this document. [name, publicId,
+			// systemId], or null
+			static value n_doctype(const args& in);
+
+			// (text): what document.open() and write() start the page with, up to its doctype
+			static value n_start_again(const args& in)
+			{
+				const auto& doc = self(in.cx)->doc;
+				if(doc && in.argc > 0) doc->start_again(*document::parse(in.cx.to_string(in[0]), doc->container()));
+				return value();
 			}
 
 			static value n_remove_stylesheet(const args& in);
@@ -2507,6 +2730,8 @@ namespace yurba::html::js
 			static value n_wa_ease(const args& in);
 
 			static value n_shadow_host(const args& in);
+			// (scope): the host of that shadow tree, null when it is gone
+			static value n_tree_host(const args& in);
 
 			static void activate_styles(const element::ptr& el);
 			static void reactivate_styles(const element::ptr& el);
@@ -2518,6 +2743,8 @@ namespace yurba::html::js
 			static value n_tree_scope(const args& in);
 
 			static value n_shadow_mark(const args& in);
+
+			static value n_shadow_append(const args& in);
 
 			int stat_layouts = 0;
 			int stat_restyles = 0;
@@ -2540,7 +2767,10 @@ namespace yurba::html::js
 
 			void flush_script_animations();
 
-			void ensure_layout();
+			// read: for a script that reads the layout, not only a style
+			void ensure_layout(bool read = true);
+			// the box of el is read: it and what it is in were styled (document::note_layout_read)
+			static void note_box_read(const element::ptr& el);
 
 			static std::shared_ptr<render_item> render_of(impl* m, const element::ptr& el);
 
@@ -2586,6 +2816,18 @@ namespace yurba::html::js
 			static value n_canvas_create(const args& in);
 
 			static value n_canvas_op(const args& in);
+
+			// the <canvas> elements by the canvas they show
+			std::unordered_map<uint_ptr, std::weak_ptr<element>> canvas_elements;
+			void canvas_drawn(uint_ptr id);
+
+			// calls that wait in the buffer of dom/03-canvas.js
+			global canvas_batch;
+			global canvas_texts;
+			bool run_canvas_op(uint_ptr id, canvas_call& call);
+			void run_canvas_batch();
+			void flush_canvas_ops();
+			static value n_canvas_flush(const args& in);
 
 			// C++ exceptions must not unwind through V8's frames
 			template<jsb::native_fn F>
@@ -2941,11 +3183,16 @@ namespace yurba::html::js
 
 			static size_t utf16_index(const std::string& s, size_t byte_offset);
 
+			// a field's selection as scripts see it: start, end, 1 for forward
+			static std::array<int32_t, 3> field_selection(const el_control& ctl);
+
 			static size_t byte_offset(const std::string& s, size_t utf16);
 
 			static value n_field_value(const args& in);
 
 			static value n_set_field_value(const args& in);
+			// the same for an <input> that takes any text as its value; 0 for the others
+			static value n_set_text_value(const args& in);
 
 			static value n_field_selection(const args& in);
 
@@ -2975,14 +3222,12 @@ namespace yurba::html::js
 
 			static value n_submit_form(const args& in);
 
-			static el_control* default_keeper(const element::ptr& el, element::ptr& option);
-
-			static value n_keep_default(const args& in);
-			static value n_none_chosen(const args& in);
-
-			static value n_default_state(const args& in);
-
-			static value n_set_default_state(const args& in);
+			static value n_is_checked(const args& in);
+			static value n_set_checked(const args& in);
+			static value n_selected_index(const args& in);
+			static value n_select_at(const args& in);
+			// options whose state the last call changed
+			static void changed_options(const context& cx);
 
 			static value n_reset_form(const args& in);
 
@@ -3407,6 +3652,10 @@ namespace yurba::html::js
 			static value n_url_set(const args& in);
 			static value n_define_getter(const args& in);
 			static value n_event_path(const args& in);
+			static value n_event_route(const args& in);
+			static value n_heard(const args& in);
+			static value n_control_above(const args& in);
+			static value n_click_at(const args& in);
 			static value n_private_symbol(const args& in);
 			static value n_is_frame(const args& in);
 			static value n_frame_name(const args& in);

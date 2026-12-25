@@ -9,7 +9,7 @@ namespace yurba::html::js
 		doc->flush_script_animations();
 	}
 
-	void engine::impl::ensure_layout()
+	void engine::impl::ensure_layout(bool read)
 	{
 		doc->flush_paint_styles();
 		flush_svgs();
@@ -17,6 +17,7 @@ namespace yurba::html::js
 
 		if(doc->needs_layout()) stat_layouts++;
 		doc->ensure_layout();
+		if(read) doc->note_layout_read();
 
 		pixel_t adj = doc->take_scroll_anchor_adjustment();
 
@@ -29,9 +30,24 @@ namespace yurba::html::js
 		}
 	}
 
+	void engine::impl::note_box_read(const element::ptr& el)
+	{
+		for(const element* e = el.get(); e; e = e->parent_ptr())
+		{
+			if(!e->is_text() && e->css().get_display() == display_none) return;
+		}
+
+		for(element* e = el.get(); e; e = e->parent_ptr())
+		{
+			if(auto tag = e->as_html_tag()) tag->note_style_read();
+		}
+	}
+
 	std::shared_ptr<render_item> engine::impl::render_of(impl* m, const element::ptr& el)
 	{
+		m = m->engine_of(el);
 		m->ensure_layout();
+		if(!m->doc->drawn()) note_box_read(el);
 		return el->get_render_item();
 	}
 
@@ -174,7 +190,9 @@ namespace yurba::html::js
 	// getBoundingClientRect's box (with transformed) in layout coordinates, the scrolling not taken off
 	void engine::impl::element_rect(impl* m, const element::ptr& el, bool transformed, double r[4])
 	{
+		m = m->engine_of(el);
 		m->ensure_layout();
+		if(!m->doc->drawn()) note_box_read(el);
 		float v[4] = {0, 0, 0, 0};
 		bool first = true;
 
@@ -569,7 +587,7 @@ namespace yurba::html::js
 	value engine::impl::n_calc_size_text(const args& in)
 	{
 		NODE_ARG(el, 0);
-		impl* m = self(in.cx);
+		impl* m = self(in.cx)->engine_of(el);
 
 		m->ensure_style(el);
 		static const char* const names[] = {"width", "height", "min-width", "min-height", "max-width", "max-height"};
@@ -626,7 +644,7 @@ namespace yurba::html::js
 		NODE_ARG(el, 0);
 		impl* m = self(in.cx);
 
-		m->ensure_style(el);
+		m->engine_of(el)->ensure_style(el);
 		const std::string name = in.argc > 1 ? in.cx.to_string(in[1]) : "";
 		const string_id tag = name == "::before" ? __tag_before_ : name == "::after" ? __tag_after_ : empty_id;
 
@@ -641,7 +659,7 @@ namespace yurba::html::js
 	value engine::impl::n_has_box(const args& in)
 	{
 		NODE_ARG(el, 0);
-		self(in.cx)->ensure_layout();
+		self(in.cx)->engine_of(el)->ensure_layout();
 		if(el->css().get_display() == display_none) return in.cx.boolean(false);
 
 		for(const auto& ri : el->render_items())
@@ -656,8 +674,7 @@ namespace yurba::html::js
 	value engine::impl::n_client_rects(const args& in)
 	{
 		NODE_ARG(el, 0);
-		impl* m = self(in.cx);
-		m->ensure_layout();
+		self(in.cx)->engine_of(el)->ensure_layout();
 
 		value arr = in.cx.array();
 		uint32_t n = 0;

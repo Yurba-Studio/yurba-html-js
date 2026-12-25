@@ -500,6 +500,7 @@
   defineHandlers(docProto, [...newHandlers, ...noAttrHandlers, ...elementHandlers, 'search', 'freeze', 'resume', 'prerenderingchange',
     'pointerlockerror'], false);
 
+  if (global.HTMLCanvasElement) defineHandlers(global.HTMLCanvasElement.prototype, ['paint', 'elementgeometryupdate'], false);
   if (global.HTMLVideoElement) defineHandlers(global.HTMLVideoElement.prototype, ['enterpictureinpicture', 'leavepictureinpicture'], true);
 
   // matches Chrome: <body>'s own, not the window's

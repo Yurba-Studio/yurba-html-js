@@ -121,18 +121,50 @@ namespace yurba::html::js
 		return from.empty() || cors::origin_of(from) == origin;
 	}
 
-	const css_selector::vector& engine::impl::selector(const std::string& text)
+	const std::pair<const std::string, css_selector::vector>& engine::impl::selector_entry(const std::string& text)
 	{
 		auto it = selectors.find(text);
-		if(it != selectors.end()) return it->second;
+		if(it != selectors.end()) return *it;
 
-		if(selectors.size() > 2000) selectors.clear();
-		return selectors[text] = parse_selector_list(normalize(text, f_componentize), strict_mode, doc->mode());
+		if(selectors.size() > 2000)
+		{
+			// both point at the lists
+			forget_query_texts();
+			query_cache.clear();
+			selectors.clear();
+		}
+		return *selectors.emplace(text, parse_selector_list(normalize(text, f_componentize), strict_mode, doc->mode())).first;
+	}
+
+	auto engine::impl::query_of(const std::string& text) -> query_text
+	{
+		const auto& entry = selector_entry(text);
+		return {&entry.first, &entry.second, !text.contains(':')};
+	}
+
+	auto engine::impl::query_of(const context& cx, v8::Local<v8::String> text) -> query_text
+	{
+		query_slot& slot = query_slots[static_cast<uint32_t>(text->GetIdentityHash()) % query_slots.size()];
+		if(!slot.str.IsEmpty() && slot.str == text) return slot.query;
+
+		const query_text q = query_of(cx.to_string(value(text)));
+		slot.str.Reset(cx.isolate(), text);
+		slot.query = q;
+		return q;
+	}
+
+	void engine::impl::forget_query_texts()
+	{
+		for(auto& slot : query_slots)
+		{
+			slot.str.Reset();
+			slot.query = {};
+		}
 	}
 
 	bool engine::impl::has_image(const element::ptr& el)
 	{
-		if(dynamic_cast<el_image*>(el.get())) return true;
+		if(el->tag() == _img_) return true; // only <img> is an el_image
 		for(const auto& child : el->children())
 		{
 			if(has_image(child)) return true;
@@ -267,6 +299,56 @@ namespace yurba::html::js
 		if(incremental && (!has_key(old, key, named) || precedes(el, old))) ins.first->second = el;
 	}
 
+	void engine::impl::index_attr(attr_index& index, const element::ptr& el, const std::string& text)
+	{
+		auto& list = index.by_value[text];
+		std::erase_if(list, [](const auto& e) { return e.expired(); });
+		if(std::ranges::any_of(list, [&](const auto& e) { return e.lock() == el; })) return;
+
+		list.push_back(el);
+
+		// the entries of dropped elements hold their memory until the next full walk
+		if(++attr_added > 4096) named_pending_overflow = true;
+	}
+
+	bool engine::impl::attr_candidates(const std::string& name, const std::string& text, std::vector<element::ptr>& out)
+	{
+		auto it = std::ranges::find(attr_indexes, name, &attr_index::name);
+		if(it == attr_indexes.end())
+		{
+			const size_t max_names = 4;
+			const int min_asked = 4;
+			if(attr_indexes.size() >= max_names) return false;
+
+			auto asked = std::ranges::find(attr_asked, name, &std::pair<std::string, int>::first);
+			if(asked == attr_asked.end())
+			{
+				if(attr_asked.size() < 32) attr_asked.emplace_back(name, 1);
+				return false;
+			}
+
+			if(++asked->second < min_asked) return false;
+
+			attr_indexes.push_back({name, {}});
+			update_named_index(true);
+			it = std::prev(attr_indexes.end());
+		}
+		else
+		{
+			update_named_index();
+		}
+
+		if(auto found = it->by_value.find(text); found != it->by_value.end())
+		{
+			for(const auto& e : found->second)
+			{
+				if(auto el = e.lock()) out.push_back(std::move(el));
+			}
+		}
+
+		return true;
+	}
+
 	void engine::impl::index_subtree(const element::ptr& root, bool incremental)
 	{
 		std::vector<element::ptr> stack{root};
@@ -275,6 +357,12 @@ namespace yurba::html::js
 			element::ptr el = stack.back();
 			stack.pop_back();
 			if(el->is_text() || el->is_comment()) continue;
+
+			for(auto& index : attr_indexes)
+			{
+				if(const char* text = el->get_attr(index.name.c_str())) index_attr(index, el, text);
+			}
+
 			if(!hidden(el))
 			{
 				if(const char* id = el->get_attr("id"))
@@ -337,8 +425,12 @@ namespace yurba::html::js
 		named_pending_overflow = false;
 		named_generation = tree_generation;
 		doc_items_check = true;
+		for(auto& index : attr_indexes)
+			index.by_value.clear();
 
 		index_subtree(doc->root(), false);
+		attr_added = 0;
+		named_pending_overflow = false;
 	}
 
 	element::ptr engine::impl::named_lookup(const std::string& key, bool named)
@@ -851,12 +943,16 @@ namespace yurba::html::js
 				auto svg = d.lock();
 				if(!svg) continue;
 
-				svg->update_source();
-
-				if(connected(svg))
+				if(!connected(svg))
 				{
+					svg->update_source();
+				}
+				else
+				{
+					svg->mark_source_dirty();
 					if(svg->attributes_changed()) doc->mark_layout_dirty(svg);
 					doc->refresh_style(svg, true);
+					if(svg->source_dirty()) svg->update_source();
 					doc->repaint_element(svg);
 					changed(true, true);
 				}
@@ -878,10 +974,19 @@ namespace yurba::html::js
 		return false;
 	}
 
+	static bool has_frame_or_player(const element* el)
+	{
+		const string_id tag = el->tag();
+		if(tag == _iframe_ || tag == _embed_ || tag == _object_ || tag == _video_ || tag == _audio_) return true;
+
+		return std::ranges::any_of(el->children(), [](const auto& c) { return !c->is_text() && has_frame_or_player(c.get()); });
+	}
+
 	// Inserted iframes get their about:blank document now; its load event fires at once.
 	void engine::impl::connect_frames(const element::ptr& root)
 	{
 		if(!root || root->is_text()) return;
+		if(root->tag() != _source_ && !has_frame_or_player(root.get())) return;
 
 		std::vector<element::ptr> found;
 		std::vector<element::ptr> players;
@@ -1032,6 +1137,8 @@ namespace yurba::html::js
 
 		if(!rejections.empty()) report_rejections();
 
+		flush_canvas_ops();
+
 		// paint-only style writes: before an inline SVG is rebuilt from its styles, and their damage boxes before
 		// the host repaints
 		if(doc) doc->flush_paint_styles();
@@ -1099,6 +1206,17 @@ namespace yurba::html::js
 			if(impl* f = c->impl_of(d)) return f;
 		}
 		return nullptr;
+	}
+
+	auto engine::impl::engine_of(const element::ptr& el) -> impl*
+	{
+		if(root_frame == this && child_frames.empty()) return this;
+
+		const auto d = el->get_document();
+		if(!d || d == doc || !root_frame) return this;
+
+		impl* f = root_frame->impl_of(d);
+		return f ? f : this;
 	}
 
 	bool engine::impl::same_origin(const impl* other) const

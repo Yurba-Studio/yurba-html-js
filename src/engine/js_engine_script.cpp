@@ -1057,6 +1057,194 @@ namespace yurba::html::js
 		return value(v8::Array::New(iso, items.data(), items.size()));
 	}
 
+	value engine::impl::n_heard(const args& in)
+	{
+		if(node_data* nd = self(in.cx)->node_of(in[0])) nd->heard |= (uint8_t) in.cx.to_int32(in[1]);
+		return value();
+	}
+
+	// eventRoute(target, flags): an event's path through shadow trees, with the nodes on it that may have a listener.
+	// flags: 1 composed, 2 the arrays even when no element may have one, 4 not to the window (load).
+	// null: not a node, or one dom.js walks itself. Without a listener on any element 1 or 0 (whether the path gets to the
+	// document), or [that, event.target afterwards] when it left a shadow tree. Else [path, targets, heard]: a null in
+	// the path is the shadow root of the host after it, targets is null when all are the target, heard has the indexes
+	// to visit, the document and the window always among them.
+	value engine::impl::n_event_route(const args& in)
+	{
+		impl* m = self(in.cx);
+		node_data* nd = in.argc > 1 ? m->node_of(in[0]) : nullptr;
+		if(!nd || !nd->el || !m->doc) return value::null();
+
+		enum
+		{
+			composed = 1,
+			full = 2,
+			no_window = 4
+		};
+
+		struct step
+		{
+				element* el; // null: the shadow root of the next step's
+				element* shown;
+				bool heard;
+		};
+
+		static thread_local std::vector<step> steps;
+		steps.clear();
+
+		auto data_of = [](element* e)
+		{
+			return static_cast<node_data*>(e->script_data());
+		};
+
+		auto may_hear = [&](element* e)
+		{
+			node_data* d = data_of(e);
+			if(d && (d->heard & node_data::k_heard)) return true;
+
+			// their on* properties are the window's or their own kind
+			const auto tag = e->tag();
+			if(tag == _body_ || tag == _frameset_ || tag == _video_ || tag == _audio_) return true;
+
+			return std::ranges::any_of(e->attributes(), [](const auto& a) { return a.first[0] == 'o' && a.first[1] == 'n'; });
+		};
+
+		const int flags = in.cx.to_int32(in[1]);
+		element* target = nd->el.get();
+		element* shown = target;
+		element* e = target;
+		bool any = false;
+		bool inside = true; // false: it ended at the target's own shadow root
+		int slots = 0;      // slots the path is in whose host it hasn't passed: that host's root isn't shown's own
+
+		for(;;)
+		{
+			steps.push_back({e, shown, may_hear(e)});
+			any = any || steps.back().heard;
+
+			element* p = shown_parent(e);
+			if(!p) break;
+			if(e->is_slotted()) slots++;
+
+			// a host's child in its shadow tree, not a light child no slot took
+			if(const int scope = p->shadow_scope(); scope != 0 && e->scope_root() == scope)
+			{
+				node_data* d = data_of(p);
+				steps.push_back({nullptr, shown, d && (d->heard & node_data::k_root_heard)});
+				any = any || steps.back().heard;
+
+				if(slots > 0)
+					slots--;
+				else if(shown == target && !(flags & composed))
+				{
+					inside = false;
+					break;
+				}
+				else
+					shown = p;
+			}
+
+			e = p;
+		}
+
+		element* root = m->doc->root().get();
+		const bool reaches = inside && e == root;
+		if(inside && !reaches)
+		{
+			// another document's
+			const auto d = e->get_document();
+			if(!d || d->root().get() == e || (data_of(e) && (data_of(e)->heard & node_data::k_foreign))) return value::null();
+		}
+
+		v8::Isolate* iso = in.cx.isolate();
+		auto object_of = [&](element* el) -> v8::Local<v8::Value>
+		{
+			if(auto* d = data_of(el)) return static_cast<jsb::wrapper_shim*>(d->shim)->self.Get(iso);
+			return m->wrap(el->shared_from_this()).local();
+		};
+
+		if(!any && !(flags & full))
+		{
+			if(shown == target) return in.cx.int32(reaches);
+			v8::Local<v8::Value> r[] = {v8::Integer::New(iso, reaches), object_of(shown)};
+			return value(v8::Array::New(iso, r, 2));
+		}
+
+		v8::LocalVector<v8::Value> path(iso), targets(iso), heard(iso);
+		const bool retargeted = std::ranges::any_of(steps, [](const step& s) { return !s.el; });
+
+		element* last = nullptr;
+		v8::Local<v8::Value> last_object;
+		auto add = [&](v8::Local<v8::Value> object, element* to, bool hears)
+		{
+			if(hears) heard.push_back(v8::Integer::New(iso, (int) path.size()));
+			path.push_back(object);
+			if(!retargeted) return;
+
+			if(to != last) last_object = object_of(last = to);
+			targets.push_back(last_object);
+		};
+
+		for(const step& s : steps)
+		{
+			v8::Local<v8::Value> object = s.el ? object_of(s.el) : v8::Null(iso).As<v8::Value>();
+			if(object.IsEmpty()) return value::null();
+			add(object, s.shown, s.heard);
+		}
+
+		if(reaches)
+		{
+			value d = m->document_obj.get(in.cx);
+			if(!d.is_object()) return value::null();
+			add(d.local(), shown, true);
+			if(!(flags & no_window)) add(iso->GetCurrentContext()->Global(), shown, true);
+		}
+
+		v8::Local<v8::Value> r[] = {v8::Array::New(iso, path.data(), path.size()),
+		                            retargeted ? v8::Array::New(iso, targets.data(), targets.size()).As<v8::Value>()
+		                                       : v8::Null(iso).As<v8::Value>(),
+		                            v8::Array::New(iso, heard.data(), heard.size())};
+		return value(v8::Array::New(iso, r, 3));
+	}
+
+	// the nearest <button> or <input>, el itself among them
+	// What click() needs of the elements around: 1 a disabled control, 2 in a button with a command or a popover, 4 in a
+	// reset button
+	value engine::impl::n_click_at(const args& in)
+	{
+		NODE_ARG(el, 0);
+
+		int ret = 0;
+		const auto tag = el->tag();
+		if(tag == _button_ || tag == _input_ || tag == _select_ || tag == _textarea_)
+		{
+			auto* control = dynamic_cast<const html_tag*>(el.get());
+			if(control && control->control_disabled()) ret |= 1;
+		}
+
+		for(element* e = el.get(); e; e = shown_parent(e))
+		{
+			if(e->tag() != _button_ && e->tag() != _input_) continue;
+
+			if(e->get_attr("commandfor") || e->get_attr("popovertarget")) ret |= 2;
+
+			const char* type = e->get_attr("type");
+			if(type && !_stricmp(type, "reset")) ret |= 4;
+		}
+
+		return in.cx.int32(ret);
+	}
+
+	value engine::impl::n_control_above(const args& in)
+	{
+		NODE_ARG(el, 0);
+		element* e = el.get();
+		while(e && e->tag() != _button_ && e->tag() != _input_)
+			e = shown_parent(e);
+
+		return wrap_fast(in, e);
+	}
+
 	value engine::impl::n_private_symbol(const args& in)
 	{
 		return in.cx.private_symbol(in[0], in.argc > 1 && in.cx.to_bool(in[1]));

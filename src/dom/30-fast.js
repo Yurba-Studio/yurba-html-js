@@ -12,30 +12,9 @@
   const define = Object.defineProperty;
   const protoOf = Object.getPrototypeOf;
 
-  // [interface, member, 'get' or 'method', native id, true: the native ignores the receiver]
-  const MEMBERS = [
-    ['Node', 'nodeType', 'get', 'nodeType'],
-    ['Node', 'isConnected', 'get', 'isConnected'],
-    ['Node', 'parentNode', 'get', 'parentNode'],
-    ['Node', 'parentElement', 'get', 'parentElement'],
-    ['Node', 'nextSibling', 'get', 'nextSibling'],
-    ['Node', 'previousSibling', 'get', 'previousSibling'],
-    ['Node', 'firstChild', 'get', 'firstChild'],
-    ['Node', 'lastChild', 'get', 'lastChild'],
-    ['Element', 'nextElementSibling', 'get', 'nextElementSibling'],
-    ['Element', 'previousElementSibling', 'get', 'previousElementSibling'],
-    ['CharacterData', 'nextElementSibling', 'get', 'nextElementSibling'],
-    ['CharacterData', 'previousElementSibling', 'get', 'previousElementSibling'],
-    ['Element', 'firstElementChild', 'get', 'firstElementChild'],
-    ['Element', 'lastElementChild', 'get', 'lastElementChild'],
-    ['DocumentFragment', 'firstElementChild', 'get', 'firstElementChild'],
-    ['DocumentFragment', 'lastElementChild', 'get', 'lastElementChild'],
-    ['Element', 'id', 'get', 'id'],
-    ['Element', 'className', 'get', 'className'],
-    ['Element', 'getAttribute', 'method', 'getAttribute'],
-    ['Element', 'hasAttribute', 'method', 'hasAttribute'],
-    ['Document', 'createElement', 'method', 'createElement', true],
-  ];
+  // js_engine_dom.cpp native_members(): interface, member, 'get', 'set' or 'method', and flags: 1 the native ignores the
+  // receiver, 2 it answers for the subclasses with their own version too
+  const MEMBERS = lh.nativeMembers().trim().split('\n').map(line => line.split(' '));
 
   // every prototype an engine node's wrapper starts with (01-core's tag table) and their ancestors
   const nodeProtos = new Set();
@@ -62,29 +41,49 @@
 
   // the replaced functions, by the index each native has as its data (js_engine.cpp reads the table as a context starts)
   const fallbacks = global.__yhFastFallbacks = [];
-  for (const [iface, key, kind, id, anyReceiver] of MEMBERS) {
+  for (const [row, [iface, key, kind, flags]] of MEMBERS.entries()) {
+    const anyReceiver = (flags & 1) !== 0;
+    const everySubclass = (flags & 2) !== 0;
     const C = global[iface];
     const holder = typeof C === 'function' ? C.prototype : null;
     const d = holder && getOwn(holder, key);
-    const fn = d && (kind === 'get' ? d.get : d.value);
+    const fn = d && (kind === 'method' ? d.value : d[kind]);
 
     if (!d || !d.configurable || typeof fn !== 'function') {
       skipped.push(iface + '.' + key + ': not there');
       continue;
     }
 
-    if (routed(holder, key, !!anyReceiver)) {
+    if (!everySubclass && routed(holder, key, anyReceiver)) {
       skipped.push(iface + '.' + key + ': a subclass has its own');
       continue;
     }
 
-    const native = lh.fastMember(id, fallbacks.push(fn) - 1, kind === 'get' ? 'get ' + key : key, kind === 'get' ? 0 : fn.length);
+    const name = kind === 'method' ? key : kind + ' ' + key;
+    const native = lh.fastMember(row, fallbacks.push(fn) - 1, name, fn.length);
     if (typeof native !== 'function') {
       skipped.push(iface + '.' + key + ': no native');
       continue;
     }
 
     if (kind === 'get') define(holder, key, { get: native, set: d.set, enumerable: d.enumerable, configurable: true });
+    else if (kind === 'set') define(holder, key, { get: d.get, set: native, enumerable: d.enumerable, configurable: true });
     else define(holder, key, { value: native, writable: d.writable, enumerable: d.enumerable, configurable: true });
   }
+
+  function handlerGetters(o) {
+    const getters = Object.create(null);
+    for (const k in o) {
+      if (!k.startsWith('on')) continue;
+
+      let holder = o;
+      while (!Object.prototype.hasOwnProperty.call(holder, k)) holder = Object.getPrototypeOf(holder);
+      const { get } = Object.getOwnPropertyDescriptor(holder, k);
+      if (get) getters[k] = get;
+    }
+    return getters;
+  }
+
+  const ofWindow = handlerGetters(global);
+  if (ofWindow.onclick) lh.setTopHandlers(ofWindow, handlerGetters(global.document));
 })(globalThis);

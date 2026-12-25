@@ -1375,7 +1375,7 @@ namespace yurba::html::js
 	value engine::impl::n_computed_style(const args& in)
 	{
 		NODE_ARG(node, 0);
-		impl* m = self(in.cx);
+		impl* m = self(in.cx)->engine_of(node);
 
 		std::string prop = in.argc > 1 ? in.cx.to_string(in[1]) : "";
 

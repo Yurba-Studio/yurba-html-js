@@ -184,11 +184,12 @@ the element is in a live document or referenced from script. Wrappers are made f
 
 The members pages call in hot loops are native functions on the prototypes themselves: tree navigation (`parentNode`,
 `parentElement`, `firstChild`, `lastChild`, `nextSibling`, `previousSibling`, the element-sibling and element-child
-members), `nodeType`, `isConnected`, `id`, `className`, `getAttribute`, `hasAttribute` and `document.createElement`.
+members), `nodeType`, `nodeName`, `textContent`, `id`, `className`, `getAttribute`, `document.createElement` and others.
+`native_members()` in `js_engine_dom.cpp` is the full list: interface, member, kind, native, flags.
 As JavaScript, each had three layers before it reached the engine (a conform dispatcher, a binding guard, an arity
 wrapper): `el.parentNode` was 450 ns with the native under it 88 ns.
 
-`30-fast.js` asks `lh.fastMember(id, index, name, length)` for each member and puts the native in place of the
+`30-fast.js` asks `lh.fastMember(row, index, name, length)` for each row of that list and puts the native in place of the
 JavaScript function in the same property: the property keeps its place in Chrome's order and its flags, and the
 function is a built-in with Chrome's name and `length`. A member that `27-conform.js` routes to a subclass stays
 JavaScript; `lh.fastSkipped` lists those.
@@ -235,6 +236,9 @@ made from. What is left of a call is V8's API call itself: about 10 ns, against 
   `appendChild()` and `insertBefore()` look for scripts and style sheets under the inserted node only when it has an
   element child (`lh.hasElementChild`). `document.querySelector('#id')` in a document without shadow roots is the id
   index (`lh.selectId`).
+- `querySelectorAll()` asks only the elements that have the class of the selector's last compound. For selectors without
+  pseudo-classes, `ancestor_memo` keeps which elements have a match of the left part at or above them:
+  `[data-id="5"] .toggle` asks each ancestor once per query.
 - `cloneNode()` copies in one native pass, with the values typed into fields, and copies a run of text pieces as one
   new piece (`make_piece`); Text nodes set through `data` and `textContent` are made the same way.
 

@@ -76,6 +76,11 @@
       if (isEvent || isAudioNode || /^on[a-z]+$/.test(n)) names.push(n);
     }
 
+    for (const n of (isEvent && lh.stateFields[C.name]) || []) {
+      if (n[0] === '_') lh.hideField(C.prototype, n);
+      else names.push(n);
+    }
+
     lh.idlAttributes(C, names);
   }
 

@@ -2794,15 +2794,7 @@
     return Promise.resolve();
   });
 
-  for (const t of ['encrypted', 'waitingforkey']) {
-    const slot = Symbol('on' + t);
-
-    getter(P, 'on' + t, function () { return this[slot] || null; }, function (v) {
-      if (this[slot]) lh.unlisten(this, t, this[slot]);
-      this[slot] = typeof v === 'function' ? v : null;
-      if (this[slot]) lh.listen(this, t, this[slot]);
-    });
-  }
+  lh.defineHandlers(P, ['encrypted', 'waitingforkey'], true);
 
   for (const [name, value] of Object.entries({
     MediaKeys,

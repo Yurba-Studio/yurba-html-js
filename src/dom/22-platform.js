@@ -2467,10 +2467,7 @@
       createDocumentType(name, publicId, systemId) {
         if (arguments.length < 3) throw argsError('execute', 'DOMImplementation', 3, arguments.length);
 
-        const dt = new global.DocumentType(String(name), String(publicId), String(systemId));
-        defProp(dt, 'parentNode', { value: null, configurable: true });
-        defProp(dt, 'nextSibling', { value: null, configurable: true });
-        return dt;
+        return new global.DocumentType(String(name), String(publicId), String(systemId));
       }
     }
 

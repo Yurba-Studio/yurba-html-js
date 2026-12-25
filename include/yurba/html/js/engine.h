@@ -567,6 +567,8 @@ namespace yurba::html::js
 			void scroll_event();
 			void elements_scrolled(const std::vector<html::element::ptr>& elements);
 			void resize_event();
+			// media features changed without a resize (the colour scheme): matchMedia's change events
+			void media_features_event();
 			void visibility_event(bool visible);
 			// Whatever draws the canvases lost them all (the GPU process died): those of the document, its frames and its
 			// workers are made again, blank; 2D contexts get contextlost and contextrestored, WebGL ones show their last
