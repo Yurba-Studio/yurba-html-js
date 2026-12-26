@@ -1070,6 +1070,14 @@ namespace yurba::html::js
 		}
 	}
 
+	void engine::impl::hold_styles()
+	{
+		if(!root_frame || root_frame->tasks == 0 || !doc || std::ranges::contains(root_frame->held_styles, doc)) return;
+
+		doc->begin_style_cache_task();
+		root_frame->held_styles.push_back(doc);
+	}
+
 	void engine::impl::begin_task()
 	{
 		if(depth == 0 && doc_items_generation != tree_generation) sync_document_items();
@@ -1083,11 +1091,7 @@ namespace yurba::html::js
 			bool first = root_frame && root_frame->tasks++ == 0;
 			if(first && root_frame->rt) root_frame->rt->task_started();
 
-			if(!first && root_frame && doc && !std::ranges::contains(root_frame->held_styles, doc))
-			{
-				doc->begin_style_cache_task();
-				root_frame->held_styles.push_back(doc);
-			}
+			if(!first) hold_styles();
 
 			query_cache.clear();
 

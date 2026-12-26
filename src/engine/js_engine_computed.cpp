@@ -1748,6 +1748,8 @@ namespace yurba::html::js
 			else
 				ret = px_string((float) len.val());
 		}
+		else if(prop == "text-indent" && css.get_text_indent().val() == 0 && css.get_text_indent().units() != css_units_percentage)
+			ret = "0px";
 		else if(prop == "word-break" || prop == "overflow-wrap" || prop == "word-wrap" || prop == "pointer-events" || prop == "hyphens" ||
 		        prop == "-webkit-hyphens" || prop == "user-select" || prop == "image-rendering" || prop == "table-layout" ||
 		        prop == "writing-mode" || prop == "tab-size" || prop == "word-spacing" || prop == "accent-color" ||

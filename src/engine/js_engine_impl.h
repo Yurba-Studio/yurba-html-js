@@ -1677,6 +1677,9 @@ namespace yurba::html::js
 			// On root_frame: the documents whose style cache is kept until its task ends. A script can click in a frame of the
 			// page many times, each click a task of the frame's.
 			std::vector<document::ptr> held_styles;
+
+			// Keeps the style cache of this frame's document until the task of the page ends. Nothing outside a task.
+			void hold_styles();
 			void begin_task();
 
 			// detached images whose src, srcset or sizes changed in this task; loaded at the end of it

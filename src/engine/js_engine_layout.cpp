@@ -11,6 +11,8 @@ namespace yurba::html::js
 
 	void engine::impl::ensure_layout(bool read)
 	{
+		if(depth == 0) hold_styles();
+
 		doc->flush_paint_styles();
 		flush_svgs();
 		flush_script_animations();
