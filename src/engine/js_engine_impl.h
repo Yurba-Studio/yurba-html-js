@@ -1601,6 +1601,7 @@ namespace yurba::html::js
 			void detach_window();
 
 			static void node_finalize(jsb::wrapper_base* d);
+			static void free_dropped_elements();
 
 			static void node_links(jsb::wrapper_base* d, void (*fn)(jsb::wrapper_base* other, void* arg), void* arg);
 
@@ -1673,6 +1674,9 @@ namespace yurba::html::js
 			uint32_t query_cache_shadow = 0;
 
 			std::vector<document::ptr> style_tasks;
+			// On root_frame: the documents whose style cache is kept until its task ends. A script can click in a frame of the
+			// page many times, each click a task of the frame's.
+			std::vector<document::ptr> held_styles;
 			void begin_task();
 
 			// detached images whose src, srcset or sizes changed in this task; loaded at the end of it
@@ -2563,7 +2567,8 @@ namespace yurba::html::js
 			static value n_set_text(const args& in);
 
 			void set_text_now(node_data* nd, const std::string& text);
-			template <class Texts> void style_new_texts(const element::ptr& el, const Texts& texts);
+			template<class Texts>
+			void style_new_texts(const element::ptr& el, const Texts& texts);
 
 			static value n_attr_count(const args& in);
 

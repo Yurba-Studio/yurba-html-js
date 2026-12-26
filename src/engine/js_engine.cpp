@@ -1104,6 +1104,7 @@ namespace yurba::html::js
 			}
 			nodes = nullptr;
 			own_rt.reset();
+			free_dropped_elements();
 		}
 
 		rt = nullptr;

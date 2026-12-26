@@ -351,27 +351,29 @@ namespace yurba::html::js
 
 	void engine::impl::index_subtree(const element::ptr& root, bool incremental)
 	{
-		std::vector<element::ptr> stack{root};
+		// the tree doesn't change here: the pointers are to its own
+		std::vector<const element::ptr*> stack;
+		stack.reserve(32);
+		stack.push_back(&root);
 		while(!stack.empty())
 		{
-			element::ptr el = stack.back();
+			const element::ptr& el = *stack.back();
 			stack.pop_back();
 			if(el->is_text() || el->is_comment()) continue;
 
+			const bool has_attrs = !el->attributes().empty();
 			for(auto& index : attr_indexes)
 			{
 				if(const char* text = el->get_attr(index.name.c_str())) index_attr(index, el, text);
 			}
 
-			if(!hidden(el))
+			if(has_attrs && !hidden(el))
 			{
-				if(const char* id = el->get_attr("id"))
+				if(el->id() != empty_id)
 				{
-					if(*id)
-					{
-						index_key(named_index, id, el, incremental, true);
-						index_key(id_index, id, el, incremental, false);
-					}
+					const char* id = el->get_attr("id", "");
+					index_key(named_index, id, el, incremental, true);
+					index_key(id_index, id, el, incremental, false);
 				}
 
 				string_id t = el->tag();
@@ -394,7 +396,7 @@ namespace yurba::html::js
 
 			const auto& children = el->children();
 			for(auto it = children.rbegin(); it != children.rend(); ++it)
-				stack.push_back(*it);
+				stack.push_back(&*it);
 		}
 	}
 
@@ -709,10 +711,7 @@ namespace yurba::html::js
 
 		report_dom_memory();
 		// ancestors first, so the wrapper is reachable from the root
-		if(auto parent = el->parent())
-		{
-			wrap(parent);
-		}
+		if(const element* parent = el->parent_ptr(); parent && !parent->script_data()) wrap(el->parent());
 
 		v8::Local<v8::ObjectTemplate> tmpl = ctor_for(el);
 		if(tmpl.IsEmpty()) return value::exception();
@@ -727,10 +726,8 @@ namespace yurba::html::js
 
 		el->set_script_data(nd);
 
-		if(auto parent = el->parent())
-		{
-			link(parent, el);
-		}
+		if(const element* parent = el->parent_ptr(); parent && parent->script_data())
+			jsb::wrapper_class::link(c, static_cast<node_data*>(parent->script_data()), nd);
 
 		for(const auto& child : el->children())
 		{
@@ -788,10 +785,37 @@ namespace yurba::html::js
 		hook("detach");
 	}
 
+	// The collector drops elements by the thousand, long after the processor's cache lost them: each waits here for a few
+	// others while its memory is fetched.
+	struct dropped_elements
+	{
+			std::array<element::ptr, 8> items;
+			size_t at = 0;
+	};
+
+	static thread_local dropped_elements t_dropped;
+
+	void engine::impl::free_dropped_elements()
+	{
+		for(auto& item : t_dropped.items)
+			item.reset();
+	}
+
 	void engine::impl::node_finalize(jsb::wrapper_base* d)
 	{
 		auto* nd = static_cast<node_data*>(d);
 		nd->el->set_script_data(nullptr);
+
+		if(nd->el.use_count() == 1)
+		{
+			const char* memory = reinterpret_cast<const char*>(nd->el.get());
+			for(size_t line = 0; line < sizeof(html_tag); line += 64)
+				_mm_prefetch(memory + line, _MM_HINT_T0);
+
+			// nd takes the one that has waited longest
+			std::swap(nd->el, t_dropped.items[t_dropped.at++ % t_dropped.items.size()]);
+		}
+
 		delete nd;
 	}
 
@@ -1059,6 +1083,12 @@ namespace yurba::html::js
 			bool first = root_frame && root_frame->tasks++ == 0;
 			if(first && root_frame->rt) root_frame->rt->task_started();
 
+			if(!first && root_frame && doc && !std::ranges::contains(root_frame->held_styles, doc))
+			{
+				doc->begin_style_cache_task();
+				root_frame->held_styles.push_back(doc);
+			}
+
 			query_cache.clear();
 
 			if(first || root_frame != this)
@@ -1156,6 +1186,14 @@ namespace yurba::html::js
 		{
 			if(style_tasks.back()) style_tasks.back()->end_style_cache_task();
 			style_tasks.pop_back();
+		}
+
+		if(root_frame && root_frame->tasks == 0)
+		{
+			for(const auto& held : std::exchange(root_frame->held_styles, {}))
+				held->end_style_cache_task();
+
+			free_dropped_elements();
 		}
 	}
 
