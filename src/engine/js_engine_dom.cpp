@@ -492,10 +492,7 @@ namespace yurba::html::js
 		if(i >= c.info.Length()) return nullptr;
 
 		v8::Local<v8::Value> v = c.info[i];
-		if(!v->IsObject() || !v.As<v8::Object>()->IsApiWrapper()) return nullptr;
-
-		auto* shim = v8::Object::Unwrap<jsb::k_wrapper_tag, jsb::wrapper_shim>(c.iso, v.As<v8::Object>());
-		return shim ? static_cast<node_data*>(shim->data) : nullptr;
+		return v->IsObject() ? static_cast<node_data*>(jsb::wrapper_class::unwrap_node(c.iso, v.As<v8::Object>())) : nullptr;
 	}
 
 	// the text to set, null for none; false when its conversion may run script
@@ -983,16 +980,21 @@ namespace yurba::html::js
 			{"Node", "textContent", getter, fast_member<fast_text_content>, every_subclass},
 			{"Node", "hasChildNodes", method, fast_member<fast_has_child_nodes>},
 			{"Node", "contains", method, fast_member<fast_contains>},
+			{"Node", "childNodes", getter, fast_member<fast_list<list_kind::child_nodes>>},
 			{"CharacterData", "nextElementSibling", getter, fast_member<fast_sibling<1, true>>},
 			{"CharacterData", "previousElementSibling", getter, fast_member<fast_sibling<-1, true>>},
 			{"CharacterData", "remove", method, fast_member<fast_remove<true>>},
 			{"CharacterData", "data", setter, fast_member<fast_set_data>},
 			{"CharacterData", "data", getter, fast_member<fast_data>},
 			{"DocumentFragment", "querySelector", method, fast_member<fast_query_selector>},
+			{"DocumentFragment", "children", getter, fast_member<fast_list<list_kind::children>>},
 			{"DocumentFragment", "firstElementChild", getter, fast_member<fast_edge_element<false>>},
 			{"DocumentFragment", "lastElementChild", getter, fast_member<fast_edge_element<true>>},
 			{"Element", "nextElementSibling", getter, fast_member<fast_sibling<1, true>>},
 			{"Element", "previousElementSibling", getter, fast_member<fast_sibling<-1, true>>},
+			{"Element", "children", getter, fast_member<fast_list<list_kind::children>>},
+			{"Element", "getElementsByTagName", method, fast_member<fast_list<list_kind::tag>>},
+			{"Element", "getElementsByClassName", method, fast_member<fast_list<list_kind::class_name>>},
 			{"Element", "firstElementChild", getter, fast_member<fast_edge_element<false>>},
 			{"Element", "lastElementChild", getter, fast_member<fast_edge_element<true>>},
 			{"Element", "id", getter, fast_member<fast_attr_text<false>>},
@@ -1008,6 +1010,10 @@ namespace yurba::html::js
 			{"HTMLInputElement", "checked", getter, fast_member<fast_checked>},
 			{"HTMLInputElement", "checked", setter, fast_member<fast_set_checked>},
 			{"Document", "createElement", method, fast_any<fast_create_element>, any_receiver},
+			{"NodeList", "length", getter, list_length},
+			{"NodeList", "item", method, list_item},
+			{"HTMLCollection", "length", getter, list_length},
+			{"HTMLCollection", "item", method, list_item},
 		};
 		count = sizeof(list) / sizeof(list[0]);
 		return list;
@@ -1247,8 +1253,8 @@ namespace yurba::html::js
 
 	void engine::impl::set_data_now(node_data* nd, const std::string& text)
 	{
-		impl* m = this;
 		const element::ptr el = nd->el;
+		impl* m = engine_to_change(el);
 
 		if(auto script = dynamic_cast<el_script*>(el.get())) return m->set_script_text(el, script, text);
 		if(!el->is_text()) return;
@@ -1274,7 +1280,7 @@ namespace yurba::html::js
 		m->repoint(nd, new_pieces.front());
 		m->link(parent, nd->el);
 
-		style_new_texts(parent, new_pieces);
+		m->style_new_texts(parent, new_pieces);
 		m->doc->children_changed(parent);
 		m->svg_changed(parent);
 		m->changed(true, true);
@@ -1302,8 +1308,8 @@ namespace yurba::html::js
 
 	void engine::impl::set_text_now(node_data* nd, const std::string& text)
 	{
-		impl* m = this;
 		const element::ptr el = nd->el;
+		impl* m = engine_to_change(el);
 		items_sync sync{m};
 
 		m->dom_generation++;
@@ -1312,7 +1318,7 @@ namespace yurba::html::js
 		m->doc_items_check = true;
 
 		if(auto script = dynamic_cast<el_script*>(el.get())) return m->set_script_text(el, script, text);
-		if(el->is_text()) return set_data_now(nd, text);
+		if(el->is_text()) return m->set_data_now(nd, text);
 
 		const bool pseudo = el->may_have_pseudo_children(); // removed below; restyle_element makes them again
 		m->remove_all_children(el);
@@ -1328,7 +1334,7 @@ namespace yurba::html::js
 
 		if(connected(el))
 		{
-			style_new_texts(el, el->children());
+			m->style_new_texts(el, el->children());
 			if(pseudo) m->doc->restyle_element(el);
 			m->doc->child_list_changed(el, nullptr, nullptr);
 			m->doc->children_changed(el);
@@ -1833,6 +1839,7 @@ namespace yurba::html::js
 		m->child_generation++;
 		m->stat_inserts++;
 		if(impl::has_image(node)) m->img_generation++;
+		note_children_of(parent);
 
 		if(node == parent) return value::boolean(false);
 
@@ -1843,6 +1850,7 @@ namespace yurba::html::js
 
 		std::string moved_text = node->is_text() ? m->run_text(node) : std::string();
 		const element::ptr old = node->parent();
+		if(old) note_children_of(old);
 
 		// the named index (document.x, getElementById) holds only what is in the document: a tree built outside it
 		// leaves it alone
@@ -1953,7 +1961,7 @@ namespace yurba::html::js
 			t->note_tree(node);
 		}
 
-		t->svg_changed(is_fragment ? parent : node);
+		t->svg_changed(is_fragment ? parent : node, !is_fragment);
 		if(old) m->doc->focus_removed(old); // moved out of the document
 
 		int flags = insert_ok;
@@ -2040,7 +2048,7 @@ namespace yurba::html::js
 	value engine::impl::n_set_inner_html(const args& in)
 	{
 		NODE_ARG(parent, 0);
-		impl* m = self(in.cx);
+		impl* m = self(in.cx)->engine_to_change(parent);
 		std::string html = in.argc > 1 ? in.cx.to_string(in[1]) : "";
 
 		items_sync sync{m};
@@ -2123,7 +2131,7 @@ namespace yurba::html::js
 	value engine::impl::n_remove_children(const args& in)
 	{
 		NODE_ARG(parent, 0);
-		impl* m = self(in.cx);
+		impl* m = self(in.cx)->engine_to_change(parent);
 		if(parent->children().empty()) return value();
 
 		items_sync sync{m};
@@ -2550,7 +2558,7 @@ namespace yurba::html::js
 				if(!known.empty()) level = m->doc->attribute_changed(el, known, old_value, new_value);
 			}
 
-			m->svg_changed(el);
+			m->svg_changed(el, true);
 			if(level) m->changed(true, true, false);
 			// disabled, inert, a removed href or tabindex: no restyle may follow to find it (focus fixup)
 			if(m->doc->focused()) m->doc->check_focus();
@@ -2709,7 +2717,7 @@ namespace yurba::html::js
 			else
 				m->doc->queue_paint_style(el, layer_only);
 
-			m->svg_changed(el);
+			m->svg_changed(el, true);
 			m->changed(layout, true, false);
 		}
 	}
@@ -3213,9 +3221,13 @@ namespace yurba::html::js
 		if(depth == 0) hold_styles();
 
 		doc->flush_paint_styles();
-		flush_svgs();
+
+		const auto svg = dirty_svgs.empty() ? nullptr : svg_of(el);
+		const bool outside = !svg || svg == el;
+		flush_svgs(outside);
+
 		flush_script_animations();
-		if(!doc->ensure_style(el)) ensure_layout(false);
+		if(!doc->ensure_style(el)) ensure_layout(false, outside);
 		doc->ensure_hidden_style(el);
 	}
 } // namespace yurba::html::js

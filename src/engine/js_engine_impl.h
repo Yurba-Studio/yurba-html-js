@@ -216,15 +216,30 @@ namespace yurba::html::js
 
 		inline query_log g_query_log;
 
+		struct list_data;
+
+		// 01-core.js LIST_*
+		enum class list_kind
+		{
+			child_nodes,
+			children,
+			tag,
+			class_name,
+			document_tag, // of the document, its root included
+			document_class,
+			script, // dom.js's own query
+			script_named
+		};
+
 		struct node_data : jsb::wrapper_base
 		{
 				element::ptr el;
+				list_data* lists = nullptr; // its live lists (js_engine_lists.cpp)
 
 				// it has a listener map (dom.js listenerMap): an event's path asks the others nothing
 				static constexpr uint8_t k_heard = 1;
 				static constexpr uint8_t k_root_heard = 2; // its shadow root has one
 				static constexpr uint8_t k_foreign = 4;    // the root of a document made by script, which only dom.js knows
-				uint8_t heard = 0;
 
 				explicit node_data(element::ptr e) : el(std::move(e)) {}
 		};
@@ -1287,6 +1302,12 @@ namespace yurba::html::js
 			bool frames_collected = false;
 			void let_go();
 			void free_collected_frames();
+
+			// on root_frame: when collect_garbage ran last, or was asked for
+			std::chrono::steady_clock::time_point collected{};
+			bool may_collect(bool more) const;
+			// V8's own tasks for a few ms, then the documents of frames it found dead
+			void collect_garbage(double budget_ms);
 			engine* owner = nullptr;
 			std::vector<std::pair<std::weak_ptr<element>, std::unique_ptr<engine>>> blank_frames;
 			std::shared_ptr<const csp::policy_set> csp;
@@ -1327,6 +1348,8 @@ namespace yurba::html::js
 			int last_ctor_key = -100; // no key (keys are -2, -1, tag ids)
 			const v8::Global<v8::ObjectTemplate>* last_ctor = nullptr;
 			std::vector<std::pair<global, v8::Global<v8::ObjectTemplate>>> ctor_by_proto;
+			// of a NodeList and of an HTMLCollection
+			std::array<v8::Global<v8::ObjectTemplate>, 2> list_templates;
 			std::map<std::string, std::string> import_map; // <script type="importmap">: specifier -> URL
 			std::unordered_map<std::string, css_selector::vector> selectors;
 
@@ -1358,6 +1381,7 @@ namespace yurba::html::js
 			global dispatch_fn;        // __yhDispatch(target, type, init) -> prevented
 			global hook_fn;            // __yhHook(name, ...args)
 			global fast_fallbacks;     // __yhFastFallbacks: the functions the native members replaced (30-fast.js)
+			global list_parts;         // __yhLists: the lists' prototypes and dom.js's listNodes()
 			global document_obj;       // this window's document object: the root element's parentNode
 			string_cache attr_strings; // the native members' attribute texts
 			global frame_window_fn;    // __yhFrameWindow(iframe, indexed): its window, without the page's contentWindow getter
@@ -1605,6 +1629,32 @@ namespace yurba::html::js
 
 			static void node_links(jsb::wrapper_base* d, void (*fn)(jsb::wrapper_base* other, void* arg), void* arg);
 
+			static void list_finalize(jsb::wrapper_base* d);
+			static void leave_lists(node_data* nd);
+			static void list_links(const node_data* nd, void (*fn)(jsb::wrapper_base* other, void* arg), void* arg);
+			static jsb::wrapper_base* list_owner(jsb::wrapper_base* d);
+			static list_data* list_of(v8::Isolate* iso, const v8::Local<v8::Value>& v);
+			static impl* list_home(v8::Isolate* iso, const v8::Local<v8::Object>& obj);
+			static element* list_named(const std::vector<element::ptr>& items, std::string_view name);
+			static void ret_node(impl* m, v8::ReturnValue<v8::Value> ret, element* el);
+
+			void collect_list(const list_data* l, element* root, bool shadows, std::vector<element::ptr>& found);
+			bool ask_list(const v8::Local<v8::Object>& obj, const list_data* l, std::vector<element::ptr>& found);
+			const std::vector<element::ptr>* list_items(const v8::Local<v8::Object>& obj, list_data* l);
+			bool list_names(const v8::PropertyCallbackInfo<v8::Array>& info, const std::vector<element::ptr>& items) const;
+			v8::Local<v8::ObjectTemplate> list_template(const context& c, bool named);
+			value live_list(const context& c, node_data* owner, list_kind kind, std::string key);
+
+			template<class T, class F>
+			static v8::Intercepted ask(const v8::PropertyCallbackInfo<T>& info, F&& answer);
+
+			template<class F>
+			static void list_member(const v8::FunctionCallbackInfo<v8::Value>& info, F&& answer);
+
+			static value n_live_list(const args& in);
+			static void list_length(const v8::FunctionCallbackInfo<v8::Value>& info);
+			static void list_item(const v8::FunctionCallbackInfo<v8::Value>& info);
+
 			static bool is_piece(const element::ptr& el);
 
 			std::vector<element::ptr> child_nodes(const element::ptr& parent);
@@ -1650,9 +1700,18 @@ namespace yurba::html::js
 			static std::shared_ptr<el_svg> svg_of(const element::ptr& el);
 
 			// svg markup is rebuilt once per task, even while detached
-			std::vector<std::weak_ptr<el_svg>> dirty_svgs;
-			void svg_changed(const element::ptr& el);
-			void flush_svgs();
+			struct dirty_svg
+			{
+					std::weak_ptr<el_svg> svg;
+					bool boxes = false;   // the <svg> itself changed: its box may too
+					bool no_html = false; // looked through since the last change
+			};
+
+			std::vector<dirty_svg> dirty_svgs;
+			// itself: el was made or its own attributes changed, not only what is in it
+			void svg_changed(const element::ptr& el, bool itself = false);
+			// boxes_only: leaves the SVGs whose change can't move a box of the page
+			void flush_svgs(bool boxes_only = false);
 
 			static bool connected(const element::ptr& el);
 
@@ -1700,6 +1759,12 @@ namespace yurba::html::js
 			impl* impl_of(const document::ptr& d);
 			// the engine of the document el is in now, which a script may have moved it to
 			impl* engine_of(const element::ptr& el);
+
+			// the children of el change: its engine's live lists are read again if that is another frame's
+			void note_children_of(const element::ptr& el);
+
+			// the engine to change el's content with: the one of its document, not of the window its methods are from
+			impl* engine_to_change(const element::ptr& el);
 			bool same_origin(const impl* other) const;
 
 			void run_jobs();
@@ -2212,6 +2277,8 @@ namespace yurba::html::js
 			bool ctrl_key_down = false; // a Ctrl+key of the user is being handled
 
 			double next_timer_due() const;
+			// of this and the frames in it
+			double next_tree_timer_due() const;
 
 			static double media_idle_ms();
 			double media_idle_due = -1;
@@ -2340,6 +2407,9 @@ namespace yurba::html::js
 			static bool light_plain(const element* el, const element* p);
 			static element* shown_parent(const element* el);
 
+			template<list_kind Kind>
+			static bool fast_list(const fast_call& c, node_data* nd);
+
 			static bool fast_node_type(const fast_call& c, node_data* nd);
 			static bool fast_is_connected(const fast_call& c, node_data* nd);
 			static bool fast_parent_node(const fast_call& c, node_data* nd);
@@ -2450,13 +2520,9 @@ namespace yurba::html::js
 				v8::Local<v8::Value> recv = info.This();
 				if(recv->IsObject())
 				{
-					v8::Local<v8::Object> obj = recv.As<v8::Object>();
-					if(obj->IsApiWrapper())
-					{
-						v8::Isolate* iso = info.GetIsolate();
-						auto* shim = v8::Object::Unwrap<jsb::k_wrapper_tag, jsb::wrapper_shim>(iso, obj);
-						if(shim && shim->data && F(fast_call{info, iso, {}}, static_cast<node_data*>(shim->data))) return;
-					}
+					v8::Isolate* iso = info.GetIsolate();
+					auto* data = jsb::wrapper_class::unwrap_node(iso, recv.As<v8::Object>());
+					if(data && F(fast_call{info, iso, {}}, static_cast<node_data*>(data))) return;
 				}
 				fast_fallback(info);
 			}
@@ -2777,7 +2843,8 @@ namespace yurba::html::js
 			void flush_script_animations();
 
 			// read: for a script that reads the layout, not only a style
-			void ensure_layout(bool read = true);
+			// boxes_only: see flush_svgs()
+			void ensure_layout(bool read = true, bool boxes_only = false);
 			// the box of el is read: it and what it is in were styled (document::note_layout_read)
 			static void note_box_read(const element::ptr& el);
 

@@ -41,6 +41,7 @@ The engine is one class, `engine::impl` (`src/engine/js_engine_impl.h`):
 | `js_engine.cpp` | The public `yurba::html::js::engine` calls, the native table, contexts, the startup snapshot, workers |
 | `js_engine_runtime.cpp` | Frames and their windows, wrappers, text pieces, tasks, exceptions, timers, modules |
 | `js_engine_dom.cpp` | Node natives, native members, attributes, serializing, cloning, inserting, queries, style sheets |
+| `js_engine_lists.cpp` | Live lists: `childNodes`, `children`, `getElementsBy*` |
 | `js_engine_layout.cpp` | Layout on demand, transforms, element rectangles, intersection geometry, scrolling |
 | `js_engine_computed.cpp` | Computed values from the cascade, `getComputedStyle` |
 | `js_engine_canvas.cpp` | Form controls, the 2D canvas, WebGL |
@@ -208,6 +209,22 @@ string. They take the current context only when they need it.
 The members are ordinary API functions, not V8 Fast API calls: a fast call cannot return an object, V8 15 has no
 fallback from a fast call to the slow one, and a `Signature` to check the receiver needs one template all wrappers are
 made from. What is left of a call is V8's API call itself: about 10 ns, against 4 to 6 ns for Chrome's getters.
+
+### Live lists
+
+`childNodes`, `children`, `getElementsByTagName` and `getElementsByClassName` give objects with V8's indexed and named
+interceptors (`js_engine_lists.cpp`). A list keeps the elements it found and the generation of the tree it found them in:
+`child_generation` for children and tags, `dom_generation` for classes, which attributes change. An access compares the
+generation and looks again when it differs. The wrappers of the elements are made as a script takes them, so
+`list.length` and `list[0]` make none for the others.
+
+A node's lists live as long as its wrapper: `node_data::lists` holds them, one per kind and name, so the same call gives
+the same object. `listNodes()` in `01-core.js` finds the elements where the script sees another tree than the engine: the
+children of a shadow host or a slot, elements named by `createElementNS()`, and lists with a query of their own
+(`queryList()`).
+
+An iteration (`for...of`, spread, `Array.from`) is live, as in Chrome: a loop that removes the nodes it visits skips every
+other one. `dom.js` itself iterates over `childrenNow(node)`, an Array.
 
 ### Other single operations
 

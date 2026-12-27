@@ -9,12 +9,12 @@ namespace yurba::html::js
 		doc->flush_script_animations();
 	}
 
-	void engine::impl::ensure_layout(bool read)
+	void engine::impl::ensure_layout(bool read, bool boxes_only)
 	{
 		if(depth == 0) hold_styles();
 
 		doc->flush_paint_styles();
-		flush_svgs();
+		flush_svgs(boxes_only);
 		flush_script_animations();
 
 		if(doc->needs_layout()) stat_layouts++;
@@ -167,9 +167,24 @@ namespace yurba::html::js
 		return arr;
 	}
 
-	// lh.svgShape(el): a descendant of an inline <svg> as it is drawn, see el_svg::shape_geometry. Fourteen
-	// numbers: the paint box, the box without the stroke, the matrix to the corner of the SVG's content box.
-	// An empty array if the element is not drawn.
+	static void check_shape(const element* el, const float* quick, const float* whole, int count, bool found)
+	{
+		const bool same = found && std::equal(quick, quick + count, whole);
+		std::fprintf(stderr, "svg check: %s %s\n", el->get_tagName(), same ? "same" : "DIFFERENT");
+		if(same) return;
+
+		for(const float* v : {quick, whole})
+		{
+			std::fprintf(stderr, v == quick ? "  quick" : "  whole");
+			for(int i = 0; i < count; i++)
+				std::fprintf(stderr, " %g", v[i]);
+			std::fprintf(stderr, "\n");
+		}
+	}
+
+	// lh.svgShape(el, matrixOnly): a descendant of an inline <svg> as it is drawn, see el_svg::shape_geometry. Fourteen
+	// numbers: the paint box, the box without the stroke, the matrix to the corner of the SVG's content box; or only the
+	// six of the matrix. An empty array if the element is not drawn.
 	value engine::impl::n_svg_shape(const args& in)
 	{
 		NODE_ARG(el, 0);
@@ -179,12 +194,28 @@ namespace yurba::html::js
 		auto svg = svg_of(el);
 		if(!svg || svg == el) return arr;
 
-		m->ensure_layout();
-		float v[14];
-		if(!svg->shape_geometry(el, v, v + 4, v + 8)) return arr;
+		static const bool check = std::getenv("YURBA_HTML_SVG_CHECK") != nullptr;
+		const bool matrix_only = in.argc > 1 && in.cx.to_bool(in[1]);
+		const int first = matrix_only ? 8 : 0;
 
-		for(int i = 0; i < 14; i++)
-			in.cx.set_index(arr, i, in.cx.num((double) v[i]));
+		float v[14];
+		m = m->engine_of(el);
+		m->ensure_layout(true, true);
+		const bool quick = svg->quick_geometry(el, matrix_only, v);
+
+		if(!quick || check)
+		{
+			float whole[14] = {};
+			m->ensure_layout();
+			const bool found = svg->shape_geometry(el, whole);
+
+			if(quick) check_shape(el.get(), v + first, whole + first, 14 - first, found);
+			if(!found) return arr;
+			std::ranges::copy(whole, v);
+		}
+
+		for(int i = first; i < 14; i++)
+			in.cx.set_index(arr, i - first, in.cx.num((double) v[i]));
 
 		return arr;
 	}
@@ -193,7 +224,7 @@ namespace yurba::html::js
 	void engine::impl::element_rect(impl* m, const element::ptr& el, bool transformed, double r[4])
 	{
 		m = m->engine_of(el);
-		m->ensure_layout();
+		m->ensure_layout(true, true);
 		if(!m->doc->drawn()) note_box_read(el);
 		float v[4] = {0, 0, 0, 0};
 		bool first = true;

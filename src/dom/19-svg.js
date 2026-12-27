@@ -132,8 +132,8 @@
     if (!root) return [1, 0, 0, 1, 0, 0];
 
     if (el !== root) {
-      const v = drawn(el);
-      if (v) return v.slice(8, 14);
+      const v = lh.connected(el) ? lh.svgShape(el, true) : [];
+      if (v.length) return v;
     }
 
     let m = [1, 0, 0, 1, 0, 0];
@@ -158,7 +158,8 @@
     let x1 = -Infinity;
     let y1 = -Infinity;
 
-    for (const [x, y] of [[v[0], v[1]], [v[0] + v[2], v[1]], [v[0], v[1] + v[3]], [v[0] + v[2], v[1] + v[3]]]) {
+    const [left, top, width, height] = v.slice(4, 8); // the stroke is not in it
+    for (const [x, y] of [[left, top], [left + width, top], [left, top + height], [left + width, top + height]]) {
       const cx = (v[8] * x + v[10] * y + v[12]) * o.sx + o.x;
       const cy = (v[9] * x + v[11] * y + v[13]) * o.sy + o.y;
 

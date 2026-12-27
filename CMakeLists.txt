@@ -98,6 +98,7 @@ add_library(yurba-html-js STATIC
     src/engine/js_engine_media.cpp
     src/engine/js_engine_dom.cpp
     src/engine/js_engine_layout.cpp
+    src/engine/js_engine_lists.cpp
     src/engine/js_engine_canvas.cpp
     src/engine/js_engine_page.cpp
     src/engine/js_engine_computed.cpp

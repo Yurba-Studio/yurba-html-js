@@ -259,6 +259,7 @@ namespace yurba::html::js
 			NATIVE("setProtos", 1, n_set_protos),
 			NATIVE("nodeType", 1, n_node_type),
 			NATIVE("isNode", 1, n_is_node),
+			NATIVE("liveList", 3, n_live_list),
 			NATIVE("tagName", 1, n_tag_name),
 			NATIVE("parent", 1, n_parent),
 			NATIVE("childNodes", 1, n_child_nodes),
@@ -335,7 +336,7 @@ namespace yurba::html::js
 			NATIVE("customProps", 1, n_custom_props),
 			NATIVE("treeScope", 1, n_tree_scope),
 			NATIVE("rect", 1, n_rect),
-			NATIVE("svgShape", 1, n_svg_shape),
+			NATIVE("svgShape", 2, n_svg_shape),
 			NATIVE("imageSize", 1, n_image_size),
 			NATIVE("imageCurrent", 1, n_image_current),
 			NATIVE("clientRects", 1, n_client_rects),
@@ -913,6 +914,7 @@ namespace yurba::html::js
 		dispatch_fn.reset(c, c.get(global, "__yhDispatch"));
 		hook_fn.reset(c, c.get(global, "__yhHook"));
 		fast_fallbacks.reset(c, c.get(global, "__yhFastFallbacks"));
+		list_parts.reset(c, c.get(global, "__yhLists"));
 		{
 			value d = c.get(global, "document");
 			if(d.is_object()) document_obj.reset(c, d);
@@ -953,12 +955,14 @@ namespace yurba::html::js
 		proto_ctors.clear();
 		last_ctor = nullptr;
 		ctor_by_proto.clear();
+		list_templates = {};
 
 		dispatch_fn.reset();
 		hook_fn.reset();
 		canvas_batch.reset();
 		canvas_texts.reset();
 		fast_fallbacks.reset();
+		list_parts.reset();
 		document_obj.reset();
 		attr_strings.clear();
 		forget_query_texts();
@@ -974,15 +978,47 @@ namespace yurba::html::js
 		last_ctor = nullptr;
 		last_ctor_key = -100;
 		ctor_by_proto.clear();
+		list_templates = {};
 		attr_strings.clear();
 		forget_query_texts();
 
-		std::vector<global*> values = {&dispatch_fn,     &hook_fn,      &fast_fallbacks, &document_obj,
+		std::vector<global*> values = {&dispatch_fn,     &hook_fn,      &fast_fallbacks, &list_parts,  &document_obj,
 		                               &frame_window_fn, &root_wrapper, &canvas_batch,   &canvas_texts};
 		for(auto& [tag, proto] : protos)
 			values.push_back(&proto);
 
 		rt->let_go(v8ctx, values, &root_frame->frames_collected);
+	}
+
+	// a part of V8's work between two tasks of the page
+	static constexpr double k_collect_ms = 5;
+	// a page that never has that much time to spare gives it this often
+	static constexpr double k_collect_wait_ms = 32;
+
+	static double ms_since(std::chrono::steady_clock::time_point time)
+	{
+		return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - time).count();
+	}
+
+	bool engine::impl::may_collect(bool more) const
+	{
+		if(ms_since(collected) >= k_collect_wait_ms) return true;
+		if(more) return false;
+
+		const double due = next_tree_timer_due();
+		return due < 0 || due - now() >= k_collect_ms;
+	}
+
+	void engine::impl::collect_garbage(double budget_ms)
+	{
+		const bool ran = rt->pump(budget_ms);
+		free_collected_frames();
+		collected = std::chrono::steady_clock::now();
+		if(!ran) return;
+
+		// promises V8's tasks settled
+		begin_task();
+		end_task();
 	}
 
 	void engine::impl::free_collected_frames()
@@ -1942,13 +1978,10 @@ namespace yurba::html::js
 		ENGINE_SCOPE;
 		if(!m->alive()) return -1;
 
-		if(m->root_frame == m.get() && m->rt && m->rt->pump())
-		{
-			m->begin_task();
-			m->end_task();
-		}
-
-		m->free_collected_frames();
+		static const bool at_once = getenv("YURBA_HTML_JS_GC_IN_SCRIPTS") != nullptr;
+		const bool collects = m->root_frame == m.get() && m->rt;
+		if(collects && (m->frozen || at_once)) m->collect_garbage(0);
+		if(!m->alive()) return -1;
 
 		// a batch stops after this so the host can paint and take input (never mid-task); virtual time (yhrender,
 		// tests) runs every due task
@@ -2049,10 +2082,24 @@ namespace yurba::html::js
 			m->end_task();
 		}
 
+		// after the timers that are due, so that a collection holds up neither them nor the frame
+		bool collected = false;
+		if(collects && !m->frozen && !at_once && m->alive() && m->may_collect(more))
+		{
+			m->collect_garbage(k_collect_ms);
+			collected = true;
+			if(!m->alive()) return -1;
+		}
+
 		if(more) return 0;
 
 		double next = m->next_timer_due();
-		return next < 0 ? -1 : std::max(0.0, next - m->now());
+		if(next >= 0) next = std::max(0.0, next - m->now());
+
+		// not collected: a timer is due before that, and this runs again then
+		const double pump = collected ? m->rt->next_pump() : -1;
+		if(pump >= 0 && (next < 0 || pump < next)) next = pump;
+		return next;
 	}
 
 	bool engine::has_animation_frames() const

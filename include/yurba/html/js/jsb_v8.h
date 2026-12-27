@@ -778,6 +778,8 @@ namespace yurba::html::js
 		struct wrapper_base
 		{
 				void* shim = nullptr; // the wrapper object's wrapper_shim
+				bool list = false;    // a live list, not a node
+				uint8_t heard = 0;    // a node's marks (node_data)
 		};
 
 		struct wrapper_hooks
@@ -913,16 +915,26 @@ namespace yurba::html::js
 					return value(obj);
 				}
 
+				// a node's or a list's
+				static wrapper_base* unwrap(v8::Isolate* iso, const v8::Local<v8::Object>& obj)
+				{
+					if(!obj->IsApiWrapper()) return nullptr;
+
+					auto* shim = v8::Object::Unwrap<k_wrapper_tag, wrapper_shim>(iso, obj);
+					return shim ? shim->data : nullptr;
+				}
+
+				static wrapper_base* unwrap_node(v8::Isolate* iso, const v8::Local<v8::Object>& obj)
+				{
+					wrapper_base* d = unwrap(iso, obj);
+					return d && !d->list ? d : nullptr;
+				}
+
 				wrapper_base* data(const value& x) const
 				{
 					v8::Local<v8::Value> l = x.local();
 					if(l.IsEmpty() || !l->IsObject()) return nullptr;
-
-					v8::Local<v8::Object> obj = l.As<v8::Object>();
-					if(!obj->IsApiWrapper()) return nullptr;
-
-					auto* shim = v8::Object::Unwrap<k_wrapper_tag, wrapper_shim>(m_iso, obj);
-					return shim ? shim->data : nullptr;
+					return unwrap_node(m_iso, l.As<v8::Object>());
 				}
 
 				static value object(const context& cx, const wrapper_base* d)
@@ -1017,8 +1029,13 @@ namespace yurba::html::js
 				// hidden tab: V8 favors memory and the heap is shrunk now and while it runs
 				void set_background(bool background);
 				void run_microtasks();
-				// true if a task ran
-				bool pump();
+				// Runs V8's own tasks (sweeping, marking, finished compiles) until budget_ms is used up, 0: all of them. True if
+				// one ran.
+				bool pump(double budget_ms = 0);
+				// ms until pump() has something to do, -1: nothing known
+				double next_pump() const;
+				// any thread: V8 posted a task for later
+				static void note_delayed(v8::Isolate* iso, double seconds);
 				// any thread
 				static void wake(v8::Isolate* iso);
 				// the watchdog watches scripts between these

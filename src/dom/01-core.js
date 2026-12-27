@@ -2176,14 +2176,16 @@
   lh.reportError = reportError;
 
   class NodeList extends Array {
+    // of a live list: js_engine_lists.cpp
+    get length() { throw new TypeError('Illegal invocation'); }
+
     item(i) {
       return this[i] === undefined ? null : this[i];
     }
 
     namedItem(name) {
-      for (const el of this)
-        if (el.id === name || el.name === name) return el;
-      return null;
+      name = String(name);
+      return name && firstNamed(this, name) || null;
     }
 
     static get [Symbol.species]() { return Array; }
@@ -2192,8 +2194,9 @@
   const nodeListProto = NodeList.prototype;
 
   // not an Array to scripts; the hidden Array methods are for internal use
+  const notCopied = new Set(['constructor', 'length', 'toString', 'toLocaleString']);
   for (const k of Reflect.ownKeys(Array.prototype)) {
-    if (k === 'constructor' || k === 'length' || Object.prototype.hasOwnProperty.call(nodeListProto, k)) continue;
+    if (notCopied.has(k) || Object.prototype.hasOwnProperty.call(nodeListProto, k)) continue;
     const d = Object.getOwnPropertyDescriptor(Array.prototype, k);
     if (typeof d.value === 'function') {
       Object.defineProperty(nodeListProto, k, { value: d.value, writable: true, configurable: true, enumerable: false });
@@ -2387,76 +2390,40 @@
     }), target);
   }
 
-  // re-queried only when the engine's DOM (or child) generation changes
-  function liveList(query, childrenOnly, named) {
-    let cache = null;
-    let gen = -1;
-    let kind = 0;
+  // js_engine_impl.h list_kind
+  const LIST_CHILD_NODES = 0;
+  const LIST_CHILDREN = 1;
+  const LIST_TAG = 2;
+  const LIST_CLASS = 3;
+  const LIST_DOCUMENT_TAG = 4;
+  const LIST_DOCUMENT_CLASS = 5;
+  const LIST_SCRIPT = 6;
+  const LIST_SCRIPT_NAMED = 7;
 
-    const nodes = () => {
-      const k = childrenOnly && !shadowRoots ? 1 : 2;
-      const g = k === 1 ? lh.childGeneration() : lh.domGeneration();
+  const queryKey = lh.privateSymbol('lh.query', true);
 
-      if (cache === null || g !== gen || k !== kind) {
-        cache = query();
-        gen = g;
-        kind = k;
-      }
-      return cache;
-    };
-
-    const isIndex = isIndexKey;
-    return new Proxy(Object.create(named ? htmlCollectionProto : nodeListProto), {
-      get(t, k, r) {
-        if (k === 'length') return nodes().length;
-        if (isIndex(k)) return nodes()[+k];
-        if (k === Symbol.iterator) return () => nodes()[Symbol.iterator]();
-        if (named && typeof k === 'string' && !(k in t)) {
-          const v = firstNamed(nodes(), k);
-          if (v !== undefined) return v;
-        }
-        return Reflect.get(t, k, r);
-      },
-      has(t, k) {
-        if (isIndex(k)) return +k < nodes().length;
-        return k === 'length' || Reflect.has(t, k);
-      },
-      // The length is the prototype's, as Chrome's (no own property). An HTMLCollection lists its items' ids and names
-      // after the indices, as Chrome's (not enumerable).
-      ownKeys() {
-        const list = nodes();
-        const n = list.length;
-        const keys = [];
-
-        for (let i = 0; i < n; i++)
-          keys.push(String(i));
-
-        if (named) {
-          const seen = new Set();
-          for (const e of list) {
-            for (const a of ['id', 'name']) {
-              const v = lh.getAttr(e, a);
-              if (v && !seen.has(v) && !isIndex(v)) {
-                seen.add(v);
-                keys.push(v);
-              }
-            }
-          }
-        }
-
-        return keys;
-      },
-      getOwnPropertyDescriptor(t, k) {
-        if (named && typeof k === 'string' && !isIndex(k) && !(k in t)) {
-          const v = firstNamed(nodes(), k);
-          if (v !== undefined) return { value: v, writable: false, enumerable: false, configurable: true };
-        }
-
-        if (isIndex(k) && +k < nodes().length) return { value: nodes()[+k], writable: false, enumerable: true, configurable: true };
-        return Reflect.getOwnPropertyDescriptor(t, k);
-      },
-    });
+  // a live list of what the query finds, asked again after a change of the document; named: an HTMLCollection
+  function queryList(query, named) {
+    const list = lh.liveList(null, named ? LIST_SCRIPT_NAMED : LIST_SCRIPT);
+    list[queryKey] = query;
+    return list;
   }
+
+  // what is in a live list, for those the engine doesn't fill itself (js_engine_lists.cpp)
+  function listNodes(list, kind, owner, key) {
+    if (kind === LIST_CHILD_NODES) return lightChildren(owner);
+    if (kind === LIST_CHILDREN) return childElements(owner);
+    if (kind === LIST_TAG) return byTag(lightQueryAll(owner, owner, tagSelector(key)), key);
+    if (kind !== LIST_DOCUMENT_TAG) return list[queryKey]();
+
+    const root = lh.root();
+    if (key.toLowerCase() === 'html') return [root];
+
+    const found = byTag(lightQueryAll(document, root, tagSelector(key)), key);
+    return key === '*' ? [root, ...found] : found;
+  }
+
+  global.__yhLists = { nodes: nodeListProto, collection: htmlCollectionProto, find: listNodes };
 
   const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
   const rawTextTags = new Set(['script', 'style', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext', 'noscript']);
@@ -2513,7 +2480,7 @@
 
       // a hidden element adds no text and no line breaks of its own; its visible children still do
       if (!visible) {
-        for (const c of node.childNodes)
+        for (const c of childrenNow(node))
           walk(c, innerPre, false, transform);
         return;
       }
@@ -2527,7 +2494,7 @@
       const breaks = tag === 'p' ? 2 : 1;
       if (block) parts.push(breaks);
 
-      for (const c of node.childNodes)
+      for (const c of childrenNow(node))
         walk(c, innerPre, true, transform);
 
       if (display === 'table-cell' && node.nextElementSibling) parts.push('\t');
@@ -2536,7 +2503,7 @@
 
     const rootVisible = lh.computedStyle(root, 'visibility') === 'visible';
     const rootTransform = lh.computedStyle(root, 'text-transform') || 'none';
-    for (const c of root.childNodes)
+    for (const c of childrenNow(root))
       walk(c, preformattedTags.has(root.localName), rootVisible, rootTransform);
 
     // collapsible spaces fold into one across elements and drop at the start and end of a line (Chrome gives "EN" for
@@ -2910,7 +2877,7 @@
       return;
     }
     if (t === 11 || t === 9) {
-      for (const c of node.childNodes)
+      for (const c of childrenNow(node))
         serialize(c, out, shadows);
       return;
     }
@@ -2932,7 +2899,7 @@
 
     if (tag === 'script') out.push(lh.data(node));
     else {
-      for (const c of node.childNodes)
+      for (const c of childrenNow(node))
         serialize(c, out, shadows);
     }
 
@@ -6901,6 +6868,13 @@
     return kids;
   }
 
+  // the child nodes of any node as an Array, which stays as it is while they are moved
+  function childrenNow(n) {
+    return isNode(n) ? lightChildren(n) : [...n.childNodes];
+  }
+
+  lh.childrenNow = childrenNow;
+
   function lightSensitive(n) {
     if (!shadowRoots) return false;
     if (n._shadow || n._slotHost) return true;
@@ -7137,7 +7111,11 @@
       return p && p.nodeType === 1 ? p : null;
     }
 
-    get childNodes() { return this._childNodes || (this._childNodes = (cacheOwner(this), liveList(() => lightChildren(this), true))); }
+    get childNodes() {
+      if (isNode(this)) return lh.liveList(this, LIST_CHILD_NODES);
+      cacheOwner(this);
+      return queryList(() => [], false);
+    }
 
     get firstChild() {
       if (shadowRoots && (this._shadow || isSlot(this))) {
@@ -7318,7 +7296,7 @@
       if (t === 11) {
         const f = document.createDocumentFragment();
         if (deep) {
-          for (const c of this.childNodes)
+          for (const c of childrenNow(this))
             f.appendChild(c.cloneNode(true));
         }
         return f;
@@ -7337,13 +7315,13 @@
         lh.setText(el, lh.data(this));
         if (this._scriptRun) el._scriptRun = true;
       } else if (deep) {
-        for (const c of this.childNodes)
+        for (const c of childrenNow(this))
           lh.insertBefore(el, c.cloneNode(true), null);
       }
 
       if (deep && tag === 'template' && this._content) {
         const to = el.content;
-        for (const c of this._content.childNodes)
+        for (const c of childrenNow(this._content))
           to.appendChild(c.cloneNode(true));
       }
 
@@ -7568,12 +7546,12 @@
   }
 
   // keeps per-node state out of Object.keys, for-in and JSON.stringify
-  for (const k of ['_childNodes', '_children', '_style', '_dataset', '_attrStyleMap', '_computed', '_cssAnimCache',
+  for (const k of ['_style', '_dataset', '_attrStyleMap', '_computed', '_cssAnimCache',
     '_sheet', '_sheets', '_relList', '_loadFired', '_scriptRun', '_explicitAsync', '_content', '_clickCanceled',
     '_media', '_textTracks', '_remote', '_muted', '_volume', '_waSource', '_complete', '_failed', '_natural', '_files',
     '_modal', '_returnValue', '_popoverOpen', '_popoverOwner', '_popoverFocused', '_popoverHiding', '_popoverSource',
     '_popoverInvokerOf', '_pendingToggle', '_hrefAnim', '_targetAnim', '_classAnim', '_slotHost', '_scopeId', '_light',
-    '_inserting', '_declarative', '_byTag', '_byClass', '_customError', '_attrMap', '_names', '_kind', '_userEdited', '_indeterminate']) {
+    '_inserting', '_declarative', '_customError', '_attrMap', '_names', '_kind', '_userEdited', '_indeterminate']) {
     defProp(Node.prototype, k, {
       get() { return undefined; },
       set(v) { defProp(cacheOwner(this), k, { value: v, writable: true, configurable: true }); },
@@ -7817,7 +7795,7 @@
   }
 
   const parentNodeMethods = {
-    get children() { return this._children || (this._children = (cacheOwner(this), liveList(() => childElements(this), true, true))); },
+    get children() { return lh.liveList(this, LIST_CHILDREN); },
 
     get firstElementChild() {
       if (shadowRoots && (this._shadow || isSlot(this))) {
@@ -7863,7 +7841,7 @@
 
       if (focusSeen) blurRemoved(this, true);
       if (customElementRegistry.size || (shadowRoots && this._shadow)) {
-        for (const c of this.childNodes)
+        for (const c of childrenNow(this))
           removeFrom(this, c);
       } else if (lh.edgeChild(this, false) !== null) {
         const removed = mutationObservers !== 0 ? lh.childNodes(this) : null;
@@ -7892,29 +7870,13 @@
       }
     },
 
-    getElementsByTagName(tag) {
-      tag = String(tag);
-      const cache = this._byTag || (this._byTag = new Map());
-      let l = cache.get(tag);
-      if (!l) cache.set(tag, l = liveList(() => byTag(lightQueryAll(this, this, tagSelector(tag)), tag), false, true));
-      return l;
-    },
+    getElementsByTagName(tag) { return lh.liveList(this, LIST_TAG, String(tag)); },
 
     getElementsByTagNameNS(ns, tag) {
-      return liveList(() => byTagNS(lightQueryAll(this, this, tagSelector(tag)), ns, tag), false, true);
+      return queryList(() => byTagNS(lightQueryAll(this, this, tagSelector(tag)), ns, tag), true);
     },
 
-    getElementsByClassName(cls) {
-      cls = String(cls);
-      const cache = this._byClass || (this._byClass = new Map());
-      let l = cache.get(cls);
-      if (!l) {
-        const sel = splitTokens(cls).map(c => '.' + cssEscape(c)).join('');
-        cache.set(cls, l = liveList(() => (sel ? lightQueryAll(this, this, sel) : []), false, true));
-      }
-
-      return l;
-    },
+    getElementsByClassName(cls) { return lh.liveList(this, LIST_CLASS, String(cls)); },
   };
 
   const plainTag = /^[a-z][a-z0-9-]*$/;
@@ -8278,7 +8240,7 @@
     }
 
     get innerHTML() {
-      if (xmlMade && inXmlDoc(this)) return [...this.childNodes].map(c => xmlText(c, defaultNamespace(this))).join('');
+      if (xmlMade && inXmlDoc(this)) return childrenNow(this).map(c => xmlText(c, defaultNamespace(this))).join('');
 
       if (!shadowRoots) {
         const s = lh.innerHTML(this, false);
@@ -8286,7 +8248,7 @@
       }
 
       const out = [];
-      for (const c of this.childNodes)
+      for (const c of childrenNow(this))
         serialize(c, out);
       return out.join('');
     }
@@ -10238,7 +10200,7 @@
   // select.options: live, and a script also writes to it (options.length = 0, options[i] = new Option(...),
   // options.add(), options.remove()); pages fill their dependent lists this way
   function optionsOf(select) {
-    return new Proxy(liveList(() => lh.queryAll(select, 'option', false), false), {
+    return new Proxy(queryList(() => lh.queryAll(select, 'option', false), false), {
       get(t, k) {
         if (k === 'selectedIndex') return select.selectedIndex;
         if (k === 'add') return (option, before) => select.add(option, before);
@@ -11014,7 +10976,7 @@
     get content() {
       if (!this._content) {
         this._content = document.createDocumentFragment();
-        for (const c of this.childNodes)
+        for (const c of childrenNow(this))
           this._content.appendChild(c);
       }
 
@@ -11023,7 +10985,7 @@
 
     get innerHTML() {
       const out = [];
-      for (const c of this.content.childNodes)
+      for (const c of childrenNow(this.content))
         serialize(c, out);
       return out.join('');
     }
@@ -12022,7 +11984,7 @@
     if (!svgContainers.has(tag)) return null;
 
     const pts = [];
-    for (const child of el.children) {
+    for (const child of childElements(el)) {
       if (svgNotDrawn.has(lh.tagName(child))) continue;
 
       const b = svgBBox(child);
@@ -13361,7 +13323,7 @@
     // undetectable (typeof 'undefined') so old IE checks fail
     get all() {
       if (allCollection === null) {
-        const list = liveList(() => [lh.root(), ...lh.queryAll(lh.root(), '*', false)], false, true);
+        const list = queryList(() => [lh.root(), ...lh.queryAll(lh.root(), '*', false)], true);
         allCollection = lh.undetectable ? lh.undetectable(list) : list;
       }
 
@@ -13406,22 +13368,12 @@
       return makeNodeList(lh.queryAll(lh.root(), '[name="' + String(name).replace(/["\\]/g, '\\$&') + '"]', false));
     },
 
-    getElementsByTagName(tag) {
-      tag = String(tag);
-
-      return liveList(() => {
-        if (tag.toLowerCase() === 'html') return [lh.root()];
-
-        const found = byTag(lightQueryAll(document, lh.root(), tagSelector(tag)), tag);
-
-        return tag === '*' ? [lh.root(), ...found] : found;
-      }, false, true);
-    },
+    getElementsByTagName(tag) { return lh.liveList(lh.root(), LIST_DOCUMENT_TAG, String(tag)); },
 
     getElementsByTagNameNS(ns, tag) {
-      return liveList(() => byTagNS([lh.root(), ...lightQueryAll(document, lh.root(), tagSelector(tag))], ns, tag), false, true);
+      return queryList(() => byTagNS([lh.root(), ...lightQueryAll(document, lh.root(), tagSelector(tag))], ns, tag), true);
     },
-    getElementsByClassName(cls) { return parentNodeMethods.getElementsByClassName.call(lh.root(), cls); },
+    getElementsByClassName(cls) { return lh.liveList(lh.root(), LIST_DOCUMENT_CLASS, String(cls)); },
 
     querySelector(sel) {
       // '#name': the id index (lh.selectId answers undefined for anything else)
@@ -14310,11 +14262,11 @@
 
     getElementsByTagName(tag) {
       tag = String(tag);
-      return liveList(() => byTag(lh.queryAll(this._tree, tagSelector(tag), false), tag), false, true);
+      return queryList(() => byTag(lh.queryAll(this._tree, tagSelector(tag), false), tag), true);
     },
 
     getElementsByTagNameNS(ns, tag) {
-      return liveList(() => byTagNS(lh.queryAll(this._tree, tagSelector(tag), false), ns, tag), false, true);
+      return queryList(() => byTagNS(lh.queryAll(this._tree, tagSelector(tag), false), ns, tag), true);
     },
 
     getElementsByClassName(cls) { return parentNodeMethods.getElementsByClassName.call(this._tree, cls); },
@@ -14927,7 +14879,7 @@
     }
 
     if (t === 9 || t === 11) {
-      for (const c of node.childNodes)
+      for (const c of childrenNow(node))
         serializeXml(c, out, outer, scope);
       return;
     }

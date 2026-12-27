@@ -179,7 +179,7 @@
 
     if (root.id === id) return root;
 
-    for (const el of root.getElementsByTagName('*'))
+    for (const el of root.querySelectorAll('*'))
       if (el.id === id) return el;
 
     return null;
@@ -353,7 +353,7 @@
     const out = [];
 
     if (this._shadow) serializeShadow(this._shadow, out, shadows);
-    for (const c of this.childNodes)
+    for (const c of lh.childrenNow(this))
       serialize(c, out, shadows);
 
     return out.join('');

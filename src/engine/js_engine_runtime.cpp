@@ -803,8 +803,11 @@ namespace yurba::html::js
 
 	void engine::impl::node_finalize(jsb::wrapper_base* d)
 	{
+		if(d->list) return list_finalize(d);
+
 		auto* nd = static_cast<node_data*>(d);
 		nd->el->set_script_data(nullptr);
+		if(nd->lists) leave_lists(nd);
 
 		if(nd->el.use_count() == 1)
 		{
@@ -821,7 +824,15 @@ namespace yurba::html::js
 
 	void engine::impl::node_links(jsb::wrapper_base* d, void (*fn)(jsb::wrapper_base* other, void* arg), void* arg)
 	{
-		element* el = static_cast<node_data*>(d)->el.get();
+		if(d->list)
+		{
+			if(auto* owner = list_owner(d)) fn(owner, arg);
+			return;
+		}
+
+		const auto* nd = static_cast<node_data*>(d);
+		element* el = nd->el.get();
+		if(nd->lists) list_links(nd, fn, arg);
 
 		if(auto parent = el->parent())
 		{
@@ -942,32 +953,43 @@ namespace yurba::html::js
 		return found ? std::static_pointer_cast<el_svg>(found->shared_from_this()) : nullptr;
 	}
 
-	void engine::impl::svg_changed(const element::ptr& el)
+	void engine::impl::svg_changed(const element::ptr& el, bool itself)
 	{
 		auto svg = svg_of(el);
 		if(!svg) return;
 
-		for(const auto& d : dirty_svgs)
+		const bool boxes = itself && svg == el;
+		svg->wait_for_update();
+
+		for(auto& d : dirty_svgs)
 		{
-			if(d.lock() == svg) return;
+			if(d.svg.lock() != svg) continue;
+
+			d.boxes |= boxes;
+			d.no_html = false;
+			return;
 		}
 
-		dirty_svgs.push_back(svg);
+		dirty_svgs.push_back({svg, boxes});
 		changed(true, true);
 	}
 
-	void engine::impl::flush_svgs()
+	void engine::impl::flush_svgs(bool boxes_only)
 	{
+		std::vector<dirty_svg> waiting;
 		while(!dirty_svgs.empty())
 		{
-			auto list = std::move(dirty_svgs);
-			dirty_svgs.clear();
-			for(const auto& d : list)
+			for(auto& d : std::exchange(dirty_svgs, {}))
 			{
-				auto svg = d.lock();
+				auto svg = d.svg.lock();
 				if(!svg) continue;
 
-				if(!connected(svg))
+				if(boxes_only && !d.boxes && (d.no_html || !svg->has_html()))
+				{
+					d.no_html = true;
+					waiting.push_back(d);
+				}
+				else if(!connected(svg))
 				{
 					svg->update_source();
 				}
@@ -982,6 +1004,7 @@ namespace yurba::html::js
 				}
 			}
 		}
+		dirty_svgs = std::move(waiting);
 	}
 
 	bool engine::impl::connected(const element::ptr& el)
@@ -1198,6 +1221,13 @@ namespace yurba::html::js
 				held->end_style_cache_task();
 
 			free_dropped_elements();
+
+			// a page with animation frames and events only, whose timers don't lead to run_tasks
+			if(!root_frame->frozen && std::chrono::steady_clock::now() - root_frame->collected > std::chrono::milliseconds(100))
+			{
+				root_frame->collected = std::chrono::steady_clock::now();
+				root_frame->h->wake();
+			}
 		}
 	}
 
@@ -1261,6 +1291,27 @@ namespace yurba::html::js
 		return f ? f : this;
 	}
 
+	void engine::impl::note_children_of(const element::ptr& el)
+	{
+		impl* m = engine_of(el);
+		if(m == this) return;
+
+		m->dom_generation++;
+		m->child_generation++;
+	}
+
+	auto engine::impl::engine_to_change(const element::ptr& el) -> impl*
+	{
+		impl* m = engine_of(el);
+		if(m != this)
+		{
+			// this one's cached queries may hold what is in it
+			dom_generation++;
+			child_generation++;
+		}
+		return m;
+	}
+
 	bool engine::impl::same_origin(const impl* other) const
 	{
 		return other && page_origin() == other->page_origin() && page_origin() != "null";
@@ -1268,6 +1319,9 @@ namespace yurba::html::js
 
 	void engine::impl::run_jobs()
 	{
+		static const bool at_once = getenv("YURBA_HTML_JS_GC_IN_SCRIPTS") != nullptr;
+		if(at_once) rt->pump();
+
 		rt->run_microtasks();
 	}
 

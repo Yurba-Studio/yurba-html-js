@@ -144,7 +144,7 @@ namespace yurba::html::js
 
 		// scroll anchoring adjusts the scroll position during layout
 		// the page's clientWidth needs none, but before the first frame it tells which styles were seen (note_layout_read)
-		if(in.argc < 1 || in.cx.to_bool(in[0]) || (in.argc > 1 && !m->doc->drawn())) m->ensure_layout();
+		if(in.argc < 1 || in.cx.to_bool(in[0]) || (in.argc > 1 && !m->doc->drawn())) m->ensure_layout(true, true);
 
 		position vp;
 		m->doc->container()->get_viewport(vp);

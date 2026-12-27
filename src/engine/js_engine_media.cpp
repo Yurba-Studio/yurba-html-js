@@ -1145,6 +1145,18 @@ namespace yurba::html::js
 		return prevented;
 	}
 
+	double engine::impl::next_tree_timer_due() const
+	{
+		double ret = next_timer_due();
+		for(const auto* frame : child_frames)
+		{
+			const double due = frame->next_tree_timer_due();
+			if(due >= 0 && (ret < 0 || due < ret)) ret = due;
+		}
+
+		return ret;
+	}
+
 	double engine::impl::next_timer_due() const
 	{
 		if(focus_fixup_due) return now();

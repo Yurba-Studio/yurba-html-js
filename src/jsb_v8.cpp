@@ -55,6 +55,7 @@ namespace yurba::html::js
 		namespace
 		{
 			void wake_isolate(v8::Isolate* iso);
+			void note_delayed_task(v8::Isolate* iso, double seconds);
 
 			// wakes the page's event loop, or an idle page would never run new tasks
 			class waking_runner : public v8::TaskRunner
@@ -87,12 +88,14 @@ namespace yurba::html::js
 					void PostDelayedTaskImpl(std::unique_ptr<v8::Task> task, double delay, const v8::SourceLocation& location) override
 					{
 						m_inner->PostDelayedTask(std::move(task), delay, location);
+						note_delayed_task(m_iso, delay);
 					}
 
 					void PostNonNestableDelayedTaskImpl(std::unique_ptr<v8::Task> task, double delay,
 					                                    const v8::SourceLocation& location) override
 					{
 						m_inner->PostNonNestableDelayedTask(std::move(task), delay, location);
+						note_delayed_task(m_iso, delay);
 					}
 
 					void PostIdleTaskImpl(std::unique_ptr<v8::IdleTask> task, const v8::SourceLocation& location) override
@@ -935,6 +938,11 @@ namespace yurba::html::js
 				std::unordered_multimap<int, std::pair<v8::Global<v8::Module>, std::string>> module_urls;
 
 				std::thread watchdog;
+				// when V8's delayed tasks are due
+				std::mutex pump_lock;
+				std::vector<std::chrono::steady_clock::time_point> pump_due;
+				bool pump_left = false; // the last pump() ran out of time
+
 				std::mutex wd_lock;
 				std::condition_variable wd_cv;
 				bool wd_task = false;
@@ -2177,17 +2185,58 @@ namespace yurba::html::js
 
 		void runtime::run_microtasks()
 		{
-			pump();
 			m->iso->PerformMicrotaskCheckpoint();
 		}
 
-		bool runtime::pump()
+		bool runtime::pump(double budget_ms)
 		{
+			const auto start = std::chrono::steady_clock::now();
+			{
+				std::lock_guard<std::mutex> g(m->pump_lock);
+				std::erase_if(m->pump_due, [start](const auto& due) { return due <= start; });
+			}
+
 			bool ran = false;
+			m->pump_left = false;
 			while(v8::platform::PumpMessageLoop(g_platform->inner(), m->iso, v8::platform::MessageLoopBehavior::kDoNotWait))
+			{
 				ran = true;
 
+				const std::chrono::duration<double, std::milli> spent = std::chrono::steady_clock::now() - start;
+				if(budget_ms > 0 && spent.count() >= budget_ms)
+				{
+					m->pump_left = true;
+					break;
+				}
+			}
+
 			return ran;
+		}
+
+		double runtime::next_pump() const
+		{
+			if(m->pump_left) return 0;
+
+			std::lock_guard<std::mutex> g(m->pump_lock);
+			if(m->pump_due.empty()) return -1;
+
+			const std::chrono::duration<double, std::milli> wait = std::ranges::min(m->pump_due) - std::chrono::steady_clock::now();
+			return std::max(0.0, wait.count());
+		}
+
+		void runtime::note_delayed(v8::Isolate* iso, double seconds)
+		{
+			auto* rt = static_cast<impl*>(iso->GetData(0));
+			if(!rt) return;
+
+			{
+				// a little later than V8's own clock says, so that the task is due by then
+				const auto wait = std::chrono::microseconds(static_cast<long long>(seconds * 1e6) + 500);
+				std::lock_guard<std::mutex> g(rt->pump_lock);
+				rt->pump_due.push_back(std::chrono::steady_clock::now() + wait);
+			}
+
+			wake(iso);
 		}
 
 		void runtime::wake(v8::Isolate* iso)
@@ -2201,6 +2250,12 @@ namespace yurba::html::js
 			void wake_isolate(v8::Isolate* iso)
 			{
 				runtime::wake(iso);
+			}
+
+			void note_delayed_task(v8::Isolate* iso, double seconds)
+			{
+				// later ones (V8 shrinking an idle heap) wait for the page's next task
+				if(seconds <= 1) runtime::note_delayed(iso, seconds);
 			}
 		} // namespace
 
