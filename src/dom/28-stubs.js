@@ -244,6 +244,7 @@
       set: getOwn({
         set [k](x) {
           v = typeof x === 'function' || (x !== null && typeof x === 'object') ? x : null;
+          lh.handlerSlot(global, k.slice(2), typeof v === 'function');
         }
       }, k).set,
       enumerable: true,

@@ -1388,7 +1388,7 @@ namespace yurba::html::js
 	// a click's default action
 	// Whether a click on the element does something of its own (element::on_click). A page's own button does nothing, and
 	// reporting a change for it would lay the whole page out.
-	static bool click_acts(const element* el)
+	bool engine::impl::click_acts(const element* el)
 	{
 		for(const element* e = el; e && !e->is_root(); e = e->parent_ptr())
 		{

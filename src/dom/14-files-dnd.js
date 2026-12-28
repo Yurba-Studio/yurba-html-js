@@ -265,17 +265,7 @@
     return false;
   };
 
-  // click() from script runs the default action too
-  const HTMLElement = global.HTMLElement;
-  const origClick = HTMLElement.prototype.click;
-  defProp(HTMLElement.prototype, 'click', {
-    value: function () {
-      if (!hasDialog(this)) return origClick.call(this);
-      origClick.call(this);
-      if (!this._clickCanceled) openDialog(this);
-    },
-    writable: true, configurable: true
-  });
+  lh.openInputDialog = openDialog; // click() from script runs the default action too
 
   // the engine's form data has no files; returns true if it sent the form
   lh.fileSubmit = function (form, submitter) {

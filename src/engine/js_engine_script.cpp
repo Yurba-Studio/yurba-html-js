@@ -679,6 +679,13 @@ namespace yurba::html::js
 		return value();
 	}
 
+	// whether the engine called the running script itself, not from a script of this or another frame
+	value engine::impl::n_outermost_task(const args& in)
+	{
+		const impl* m = self(in.cx);
+		return value::boolean(m->depth == 1 && (!m->root_frame || m->root_frame->tasks == 1));
+	}
+
 	value engine::impl::set_timer(const args& in, bool own)
 	{
 		impl* m = self(in.cx);
@@ -1063,66 +1070,113 @@ namespace yurba::html::js
 		return value();
 	}
 
-	// eventRoute(target, flags): an event's path through shadow trees, with the nodes on it that may have a listener.
-	// flags: 1 composed, 2 the arrays even when no element may have one, 4 not to the window (load).
-	// null: not a node, or one dom.js walks itself. Without a listener on any element 1 or 0 (whether the path gets to the
-	// document), or [that, event.target afterwards] when it left a shadow tree. Else [path, targets, heard, handlers]: a
-	// null in the path is the shadow root of the host after it, targets is null when all are the target, heard has the
-	// indexes to visit, the document and the window always among them, handlers tells whether an element can have an on*
-	// handler no script set.
-	value engine::impl::n_event_route(const args& in)
+	// hears(target, type, bits, root): the listeners a node, its shadow root, the document or the window has for a type now
+	value engine::impl::n_hears(const args& in)
 	{
 		impl* m = self(in.cx);
-		node_data* nd = in.argc > 1 ? m->node_of(in[0]) : nullptr;
-		if(!nd || !nd->el || !m->doc) return value::null();
+		if(!m || in.argc < 4) return value(); // no page: the snapshot is being made
 
+		node_data::hears_list* list = nullptr;
+		if(node_data* nd = m->node_of(in[0]))
+		{
+			if(!nd->hears) nd->hears = std::make_unique<node_data::hears_list>();
+			list = nd->hears.get();
+		}
+		else if(in[0].local()->StrictEquals(in.cx.raw()->Global()))
+			list = &m->window_hears;
+		else if(const value d = m->document_obj.get(in.cx); d.is_object() && in[0].local()->StrictEquals(d.local()))
+			list = &m->document_hears;
+		else
+			return value();
+
+		const auto type = (string_id) in.cx.to_int32(in[1]);
+		const auto bits = (uint8_t) in.cx.to_int32(in[2]);
+		const bool of_root = in.cx.to_bool(in[3]);
+
+		const auto it = std::ranges::find_if(*list, [&](const auto& h) { return h.type == type && h.of_root == of_root; });
+		if(it == list->end())
+			list->push_back({type, bits, of_root});
+		else if(bits)
+			it->bits = bits;
+		else
+			list->erase(it);
+
+		return value();
+	}
+
+	value engine::impl::n_event_type(const args& in)
+	{
+		return in.cx.int32((int) _id(in.cx.to_string(in[0])));
+	}
+
+	// The nodes with something to call on an event's path through shadow trees, the document and the window among them.
+	// Empty: one dom.js walks itself. When nobody hears it 1 or 0 (whether the path gets to a document), or
+	// [event.target afterwards] when it left a shadow tree. Else [event.target afterwards, step, and for each from the target
+	// up: node, event.target, bits | index << 5]: bits are HEARS in 01-core.js, with root the node is the host. The path is
+	// kept for routePath(depth).
+	v8::Local<v8::Value> engine::impl::event_route(const context& cx, element* target, string_id type, int flags, size_t depth, int step)
+	{
 		enum
 		{
-			composed = 1,
-			full = 2,
-			no_window = 4
+			handler = 4,
+			at_target = 8,
+			of_root = 16,
+			index_shift = 5
 		};
 
-		struct step
+		struct path_step
 		{
 				element* el; // null: the shadow root of the next step's
 				element* shown;
-				bool heard;
 		};
 
-		static thread_local std::vector<step> steps;
+		struct hearing
+		{
+				element* el;
+				element* shown;
+				int bits;
+		};
+
+		static thread_local std::vector<path_step> steps;
+		static thread_local std::vector<hearing> heard;
 		steps.clear();
+		heard.clear();
+
+		const std::string& name = _s(type);
 
 		auto data_of = [](element* e)
 		{
 			return static_cast<node_data*>(e->script_data());
 		};
 
-		bool handlers = false;
-		auto may_hear = [&](element* e)
+		// a handler in the markup has no slot until script changes it
+		auto bits_of = [&](element* e) -> int
 		{
-			// the on* properties of these tags are the window's or their own kind
-			const auto tag = e->tag();
-			const bool handler = tag == _body_ || tag == _frameset_ || tag == _video_ || tag == _audio_ ||
-			                     std::ranges::any_of(e->attributes(), [](const auto& a) { return a.first[0] == 'o' && a.first[1] == 'n'; });
-			handlers = handlers || handler;
+			const node_data* d = data_of(e);
+			const int bits = d ? d->hears_bits(type, false) : 0;
+			if(bits & handler) return bits;
 
-			node_data* d = data_of(e);
-			return handler || (d && (d->heard & node_data::k_heard));
+			const auto tag = e->tag();
+			if((flags & route_body_handler) && (tag == _body_ || tag == _frameset_)) return bits | handler;
+
+			for(const auto& a : e->attributes())
+			{
+				const char* n = a.first.c_str();
+				if(n[0] == 'o' && n[1] == 'n' && name == n + 2) return bits | handler;
+			}
+			return bits;
 		};
 
-		const int flags = in.cx.to_int32(in[1]);
-		element* target = nd->el.get();
 		element* shown = target;
 		element* e = target;
-		bool any = false;
 		bool inside = true; // false: it ended at the target's own shadow root
 		int slots = 0;      // slots the path is in whose host it hasn't passed: that host's root isn't shown's own
 
 		for(;;)
 		{
-			steps.push_back({e, shown, may_hear(e)});
-			any = any || steps.back().heard;
+			if(const int bits = bits_of(e))
+				heard.push_back({e, shown, bits | (e == shown ? at_target : 0) | (int) steps.size() << index_shift});
+			steps.push_back({e, shown});
 
 			element* p = shown_parent(e);
 			if(!p) break;
@@ -1131,13 +1185,14 @@ namespace yurba::html::js
 			// a host's child in its shadow tree, not a light child no slot took
 			if(const int scope = p->shadow_scope(); scope != 0 && e->scope_root() == scope)
 			{
-				node_data* d = data_of(p);
-				steps.push_back({nullptr, shown, d && (d->heard & node_data::k_root_heard)});
-				any = any || steps.back().heard;
+				const node_data* d = data_of(p);
+				if(const int bits = d ? d->hears_bits(type, true) : 0)
+					heard.push_back({p, shown, bits | of_root | (int) steps.size() << index_shift});
+				steps.push_back({nullptr, shown});
 
 				if(slots > 0)
 					slots--;
-				else if(shown == target && !(flags & composed))
+				else if(shown == target && !(flags & route_composed))
 				{
 					inside = false;
 					break;
@@ -1149,82 +1204,252 @@ namespace yurba::html::js
 			e = p;
 		}
 
-		element* root = m->doc->root().get();
-		const bool reaches = inside && e == root;
-		if(inside && !reaches)
+		impl* top = nullptr;
+		if(inside && doc && e == doc->root().get())
+			top = this;
+		else if(inside)
 		{
-			// another document's
-			const auto d = e->get_document();
-			if(!d || d->root().get() == e || (data_of(e) && (data_of(e)->heard & node_data::k_foreign))) return value::null();
+			// another document's: a frame's, or one made by script
+			const node_data* d = data_of(e);
+			if(d && (d->heard & node_data::k_foreign)) return {};
+
+			const auto other = e->get_document();
+			if(!other) return {};
+			if(other->root().get() == e)
+			{
+				top = root_frame ? root_frame->impl_of(other) : nullptr;
+				if(!top || !top->alive()) return {};
+			}
 		}
 
+		int document_bits = 0;
+		int window_bits = 0;
+		const bool to_window = top && !(flags & route_no_window);
+		if(top) document_bits = node_data::hears_bits(top->document_hears, type, false);
+		if(to_window) window_bits = node_data::hears_bits(top->window_hears, type, false) | (flags & route_window_handler ? handler : 0);
+
+		v8::Isolate* iso = cx.isolate();
+		if(heard.empty() && !document_bits && !window_bits)
+		{
+			if(shown == target) return v8::Integer::New(iso, top ? 1 : 0);
+			v8::Local<v8::Value> r[] = {object_of(iso, shown)};
+			return v8::Array::New(iso, r, 1);
+		}
+
+		if(depth >= event_routes.size()) event_routes.resize(depth + 1);
+		route_path& kept = event_routes[depth];
+		kept.steps.clear();
+		kept.steps.reserve(steps.size());
+		kept.top = top ? top->doc : nullptr;
+		kept.to_window = to_window;
+		for(const path_step& s : steps)
+		{
+			auto to =
+				kept.steps.empty() || kept.steps.back().shown.get() != s.shown ? s.shown->shared_from_this() : kept.steps.back().shown;
+			kept.steps.push_back({s.el ? s.el->shared_from_this() : nullptr, std::move(to)});
+		}
+
+		v8::LocalVector<v8::Value> items(iso);
+		items.reserve(8 + heard.size() * 3);
+		items.push_back(object_of(iso, shown));
+		items.push_back(v8::Integer::New(iso, step));
+
+		auto add = [&](v8::Local<v8::Value> object, v8::Local<v8::Value> to, int bits)
+		{
+			items.push_back(object);
+			items.push_back(to);
+			items.push_back(v8::Integer::New(iso, bits));
+		};
+
+		for(const hearing& h : heard)
+		{
+			const auto object = object_of(iso, h.el);
+			add(object, h.shown == h.el ? object : object_of(iso, h.shown), h.bits);
+		}
+
+		if(document_bits) add(top->document_obj.get(cx).local(), items[0], document_bits | (int) steps.size() << index_shift);
+		if(window_bits) add(top->v8ctx.Get(iso)->Global(), items[0], window_bits | (int) (steps.size() + 1) << index_shift);
+
+		if(std::ranges::any_of(items, [](const auto& o) { return o.IsEmpty(); })) return {};
+		return v8::Array::New(iso, items.data(), items.size());
+	}
+
+	// eventRoute(target, type, flags, depth)
+	value engine::impl::n_event_route(const args& in)
+	{
+		impl* m = self(in.cx);
+		node_data* nd = in.argc > 3 ? m->node_of(in[0]) : nullptr;
+		if(!nd || !nd->el || !m->doc) return value::null();
+
+		const auto route = m->event_route(in.cx, nd->el.get(), (string_id) in.cx.to_int32(in[1]), in.cx.to_int32(in[2]),
+		                                  (size_t) in.cx.to_int32(in[3]), 0);
+		return route.IsEmpty() ? value::null() : value(route);
+	}
+
+	v8::Local<v8::Value> engine::impl::object_of(v8::Isolate* iso, element* el)
+	{
+		if(auto* d = static_cast<node_data*>(el->script_data())) return static_cast<jsb::wrapper_shim*>(d->shim)->self.Get(iso);
+		return wrap(el->shared_from_this()).local();
+	}
+
+	// routePath(depth): [path, targets] of the event eventRoute was asked about at that depth. A null in the path is the
+	// shadow root of the host after it, targets is null when all are the target.
+	value engine::impl::n_route_path(const args& in)
+	{
+		impl* m = self(in.cx);
+		const auto depth = (size_t) in.cx.to_int32(in[0]);
 		v8::Isolate* iso = in.cx.isolate();
-		auto object_of = [&](element* el) -> v8::Local<v8::Value>
+		v8::LocalVector<v8::Value> path(iso), targets(iso);
+
+		if(depth < m->event_routes.size())
 		{
-			if(auto* d = data_of(el)) return static_cast<jsb::wrapper_shim*>(d->shim)->self.Get(iso);
-			return m->wrap(el->shared_from_this()).local();
-		};
+			const route_path& kept = m->event_routes[depth];
+			const bool retargeted = std::ranges::any_of(kept.steps, [](const auto& s) { return !s.el; });
 
-		if(!any && !(flags & full))
-		{
-			if(shown == target) return in.cx.int32(reaches);
-			v8::Local<v8::Value> r[] = {v8::Integer::New(iso, reaches), object_of(shown)};
-			return value(v8::Array::New(iso, r, 2));
-		}
+			for(const auto& s : kept.steps)
+			{
+				path.push_back(s.el ? m->object_of(iso, s.el.get()) : v8::Null(iso).As<v8::Value>());
+				if(retargeted) targets.push_back(m->object_of(iso, s.shown.get()));
+			}
 
-		v8::LocalVector<v8::Value> path(iso), targets(iso), heard(iso);
-		const bool retargeted = std::ranges::any_of(steps, [](const step& s) { return !s.el; });
-
-		element* last = nullptr;
-		v8::Local<v8::Value> last_object;
-		auto add = [&](v8::Local<v8::Value> object, element* to, bool hears)
-		{
-			if(hears) heard.push_back(v8::Integer::New(iso, (int) path.size()));
-			path.push_back(object);
-			if(!retargeted) return;
-
-			if(to != last) last_object = object_of(last = to);
-			targets.push_back(last_object);
-		};
-
-		for(const step& s : steps)
-		{
-			v8::Local<v8::Value> object = s.el ? object_of(s.el) : v8::Null(iso).As<v8::Value>();
-			if(object.IsEmpty()) return value::null();
-			add(object, s.shown, s.heard);
-		}
-
-		if(reaches)
-		{
-			value d = m->document_obj.get(in.cx);
-			if(!d.is_object()) return value::null();
-			add(d.local(), shown, true);
-			if(!(flags & no_window)) add(iso->GetCurrentContext()->Global(), shown, true);
+			const auto doc = kept.top.lock();
+			impl* top = !doc || !m->root_frame ? nullptr : m->root_frame->impl_of(doc);
+			if(top && top->alive())
+			{
+				path.push_back(top->document_obj.get(in.cx).local());
+				if(kept.to_window) path.push_back(top->v8ctx.Get(iso)->Global());
+			}
+			while(!targets.empty() && targets.size() < path.size())
+				targets.push_back(targets.back());
 		}
 
 		v8::Local<v8::Value> r[] = {v8::Array::New(iso, path.data(), path.size()),
-		                            retargeted ? v8::Array::New(iso, targets.data(), targets.size()).As<v8::Value>()
-		                                       : v8::Null(iso).As<v8::Value>(),
-		                            v8::Array::New(iso, heard.data(), heard.size()), v8::Boolean::New(iso, handlers)};
-		return value(v8::Array::New(iso, r, 4));
+		                            targets.empty() ? v8::Null(iso).As<v8::Value>()
+		                                            : v8::Array::New(iso, targets.data(), targets.size()).As<v8::Value>()};
+		return value(v8::Array::New(iso, r, 2));
 	}
 
-	// the nearest <button> or <input>, el itself among them
-	// What click() needs of the elements around: 1 a disabled control, 2 in a button with a command or a popover, 4 in a
-	// reset button
-	value engine::impl::n_click_at(const args& in)
+	// click(el, step, depth): what click() does up to the next event somebody hears, whose route it returns. step is the
+	// one of the event dispatched last, negative when it was canceled, 0 at the beginning. A number: it is over (done, or turned
+	// for a checkbox whose last events nobody heard), or 01-core.js goes on (script: with all of it, actions: with what
+	// the click does) and calls clickEnd(el).
+	value engine::impl::n_click(const args& in)
+	{
+		NODE_ARG_COPY(el, 0);
+		impl* m = self(in.cx);
+
+		enum
+		{
+			done = 0,
+			script = 1,
+			actions = 2,
+			turned = 3
+		};
+
+		enum
+		{
+			step_click = 1,
+			step_off = 2,
+			step_on = 3,
+			step_input = 4,
+			step_change = 5
+		};
+
+		static const string_id click = _id("click"), input = _id("input"), change = _id("change");
+
+		int step = in.cx.to_int32(in[1]);
+		const auto depth = (size_t) in.cx.to_int32(in[2]);
+		el_control* control = el->tag() == _input_ ? control_of(el) : nullptr;
+		const std::string type = control ? control->type() : "";
+
+		auto end = [&](int ret)
+		{
+			std::erase(m->clicking, el.get());
+			return in.cx.int32(ret);
+		};
+		auto turn = [&](bool on)
+		{
+			for(const auto& changed : control->change_checked(on))
+				attr_changed_now(in.cx, changed, "checked", "", "");
+		};
+		auto heard = [](v8::Local<v8::Value> route)
+		{
+			return !route.IsEmpty() && route->IsArray() && route.As<v8::Array>()->Length() > 1;
+		};
+
+		if(step == 0)
+		{
+			if(std::ranges::contains(m->clicking, el.get()) || (click_at(el.get()) & 1)) return in.cx.int32(done);
+			m->clicking.push_back(el.get());
+
+			const bool checkbox = type == "checkbox";
+			if(type == "radio" || (checkbox && el->has_pseudo_class(_indeterminate_))) return in.cx.int32(script);
+
+			step = !checkbox ? step_click : control->checked() ? step_on : step_off;
+			const auto route = m->event_route(in.cx, el.get(), click, route_composed, depth, step);
+			if(route.IsEmpty()) return in.cx.int32(script);
+
+			if(checkbox) turn(step == step_off);
+			if(heard(route)) return value(route);
+		}
+
+		if(step < 0)
+		{
+			if(step != -step_click) turn(step == -step_on);
+			return end(done);
+		}
+
+		if(step == step_click)
+		{
+			if((click_at(el.get()) & ~1) || type == "file" || type == "color" || (el->tag() == _a_ && !connected(el)))
+				return in.cx.int32(actions);
+
+			if(connected(el) && click_acts(el.get()))
+			{
+				el->on_click();
+				m->changed(true);
+			}
+			return end(done);
+		}
+
+		if(step == step_off || step == step_on)
+		{
+			if(control->checked() == (step == step_on) || !connected(el)) return end(done);
+
+			const auto route = m->event_route(in.cx, el.get(), input, route_composed, depth, step_input);
+			if(heard(route)) return value(route);
+			step = step_input;
+		}
+
+		if(step == step_input)
+		{
+			const auto route = m->event_route(in.cx, el.get(), change, 0, depth, step_change);
+			return heard(route) ? value(route) : end(turned);
+		}
+
+		return end(done);
+	}
+
+	value engine::impl::n_click_end(const args& in)
 	{
 		NODE_ARG(el, 0);
+		std::erase(self(in.cx)->clicking, el.get());
+		return value();
+	}
 
+	// What click() needs of the elements around: 1 a disabled control, 2 in a button with a command or a popover, 4 in a
+	// reset button
+	int engine::impl::click_at(element* el)
+	{
 		int ret = 0;
 		const auto tag = el->tag();
 		if(tag == _button_ || tag == _input_ || tag == _select_ || tag == _textarea_)
 		{
-			auto* control = dynamic_cast<const html_tag*>(el.get());
+			auto* control = dynamic_cast<const html_tag*>(el);
 			if(control && control->control_disabled()) ret |= 1;
 		}
 
-		for(element* e = el.get(); e; e = shown_parent(e))
+		for(element* e = el; e; e = shown_parent(e))
 		{
 			if(e->tag() != _button_ && e->tag() != _input_) continue;
 
@@ -1234,9 +1459,16 @@ namespace yurba::html::js
 			if(type && !_stricmp(type, "reset")) ret |= 4;
 		}
 
-		return in.cx.int32(ret);
+		return ret;
 	}
 
+	value engine::impl::n_click_at(const args& in)
+	{
+		NODE_ARG(el, 0);
+		return in.cx.int32(click_at(el.get()));
+	}
+
+	// the nearest <button> or <input>, el itself among them
 	value engine::impl::n_control_above(const args& in)
 	{
 		NODE_ARG(el, 0);

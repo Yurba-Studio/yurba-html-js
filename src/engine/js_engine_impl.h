@@ -246,11 +246,28 @@ namespace yurba::html::js
 				element::ptr el;
 				list_data* lists = nullptr; // its live lists (js_engine_lists.cpp)
 
-				// it has a listener map (dom.js listenerMap): an event's path asks the others nothing
-				static constexpr uint8_t k_heard = 1;
-				static constexpr uint8_t k_root_heard = 2; // its shadow root has one
-				static constexpr uint8_t k_foreign = 4;    // the root of a document made by script, which only dom.js knows
-				static constexpr uint8_t k_slotting = 8;   // light children of it were put into slots
+				static constexpr uint8_t k_foreign = 4;  // the root of a document made by script, which only dom.js knows
+				static constexpr uint8_t k_slotting = 8; // light children of it were put into slots
+
+				// The event types it, or its shadow root, has listeners for. The bits are HEARS in 01-core.js.
+				struct hears_type
+				{
+						string_id type;
+						uint8_t bits;
+						bool of_root;
+				};
+
+				using hears_list = std::vector<hears_type>;
+				std::unique_ptr<hears_list> hears;
+
+				static uint8_t hears_bits(const hears_list& list, string_id type, bool of_root)
+				{
+					for(const hears_type& h : list)
+						if(h.type == type && h.of_root == of_root) return h.bits;
+					return 0;
+				}
+
+				uint8_t hears_bits(string_id type, bool of_root) const { return hears ? hears_bits(*hears, type, of_root) : 0; }
 
 				explicit node_data(element::ptr e) : el(std::move(e)) {}
 		};
@@ -3791,6 +3808,7 @@ namespace yurba::html::js
 			static value n_script_position(const args& in);
 
 			static value n_microtask_checkpoint(const args& in);
+			static value n_outermost_task(const args& in);
 
 			static value n_set_timer(const args& in)
 			{
@@ -3838,7 +3856,51 @@ namespace yurba::html::js
 			static value n_define_getter(const args& in);
 			static value n_event_path(const args& in);
 			static value n_event_route(const args& in);
+			static value n_route_path(const args& in);
+			static value n_event_type(const args& in);
+			static value n_hears(const args& in);
+			v8::Local<v8::Value> object_of(v8::Isolate* iso, element* el);
+			static value n_click(const args& in);
+			static value n_click_end(const args& in);
+			static int click_at(element* el);
+			static bool click_acts(const element* el); // on_click() of el does something
 			static value n_heard(const args& in);
+
+			// flags of eventRoute()
+			enum route_flags
+			{
+				route_composed = 1,
+				route_window_handler = 2, // the window has a handler for the type
+				route_body_handler = 4,   // the handler for the type on <body> is the window's
+				route_no_window = 8       // the event ends at the document (load)
+			};
+
+			v8::Local<v8::Value> event_route(const context& cx, element* target, string_id type, int flags, size_t depth, int step);
+
+			// the paths of the events being dispatched, for composedPath()
+			struct route_path
+			{
+					struct step
+					{
+							element::ptr el; // null: the shadow root of the next step's
+							element::ptr shown;
+					};
+
+					std::vector<step> steps;
+					html::document::weak_ptr top; // whose document and window it gets to
+					bool to_window = false;
+
+					void clear()
+					{
+						steps.clear();
+						top.reset();
+					}
+			};
+
+			std::vector<route_path> event_routes;
+
+			node_data::hears_list document_hears, window_hears;
+			std::vector<element*> clicking; // click() is running on them: another does nothing
 			static value n_control_above(const args& in);
 			static value n_click_at(const args& in);
 			static value n_private_symbol(const args& in);

@@ -565,8 +565,10 @@
     });
   });
 
-  // shared by the context and Path2D; _cur and _start are kept for arcTo
+  // Shared by the context and Path2D. _cur and _start are kept for arcTo: [x, y], or [center x, center y, radius, angle] for
+  // an end of an arc, since hardly any path needs the point itself.
   const KAPPA = 0.5522847498307936;
+  const pointOf = p => p.length === 2 ? p : [p[0] + Math.cos(p[3]) * p[2], p[1] + Math.sin(p[3]) * p[2]];
 
   const pathMethods = {
     closePath() {
@@ -618,16 +620,18 @@
       if (arguments.length < 5)
         throw new TypeError(fail('arc', this._iface, '5 arguments required, but only ' + arguments.length + ' present.'));
 
-      const n = [+x, +y, +r, +start, +end];
-      if (!n.every(isFinite)) return;
-      if (n[2] < 0) throw domError(fail('arc', this._iface, 'The radius provided (' + n[2] + ') is negative.'), 'IndexSizeError');
+      x = +x;
+      y = +y;
+      r = +r;
+      start = +start;
+      end = +end;
 
-      const p0 = [n[0] + Math.cos(n[3]) * n[2], n[1] + Math.sin(n[3]) * n[2]];
-      if (!this._cur) this._start = p0;
-      this._cur = [n[0] + Math.cos(n[4]) * n[2], n[1] + Math.sin(n[4]) * n[2]];
+      if (!(isFinite(x) && isFinite(y) && isFinite(r) && isFinite(start) && isFinite(end))) return;
+      if (r < 0) throw domError(fail('arc', this._iface, 'The radius provided (' + r + ') is negative.'), 'IndexSizeError');
 
-      n.push(counterclockwise ? 1 : 0);
-      this._seg(OP.arc, n);
+      if (!this._cur) this._start = [x, y, r, start];
+      this._cur = [x, y, r, end];
+      this._seg(OP.arc, [x, y, r, start, end, counterclockwise ? 1 : 0]);
     },
 
     ellipse(x, y, rx, ry, rotation, start, end, counterclockwise) {
@@ -665,13 +669,12 @@
       if (![x1, y1, x2, y2, r].every(isFinite)) return;
       if (r < 0) throw domError(fail('arcTo', this._iface, 'The radius provided (' + r + ') is negative.'), 'IndexSizeError');
 
-      const p0 = this._cur;
-
-      if (!p0) {
+      if (!this._cur) {
         this.moveTo(x1, y1);
         return;
       }
 
+      const p0 = pointOf(this._cur);
       const d0 = [p0[0] - x1, p0[1] - y1];
       const d1 = [x2 - x1, y2 - y1];
       const l0 = Math.hypot(d0[0], d0[1]);
@@ -1112,7 +1115,7 @@
       this._buf = null;
 
       if (path._cur) {
-        const p = path._cur;
+        const p = pointOf(path._cur);
         this._cur = [m[0] * p[0] + m[2] * p[1] + m[4], m[1] * p[0] + m[3] * p[1] + m[5]];
       }
     }

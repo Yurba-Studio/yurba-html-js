@@ -1343,6 +1343,10 @@ namespace yurba::html::js
 		jsb::finish_late();
 		if(--depth > 0) return;
 
+		for(auto& route : event_routes)
+			route.clear();
+		clicking.clear();
+
 		report_dom_memory();
 		run_jobs();
 		jsb::finish_late();

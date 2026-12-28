@@ -19,14 +19,15 @@ namespace yurba::html::js
 			int seen_watch = 0;
 			std::vector<element::ptr> found;
 
-			list_data(list_kind k, std::string text) : kind(k), by_script(k >= list_kind::script), key(std::move(text))
+			// quirks: the document's elements have the names of their classes in lower case
+			list_data(list_kind k, std::string text, bool quirks) : kind(k), by_script(k >= list_kind::script), key(std::move(text))
 			{
 				list = true;
 
 				if(of_tags())
 					read_tag();
 				else if(of_classes())
-					read_classes();
+					read_classes(quirks);
 			}
 
 			bool of_tags() const { return kind == list_kind::tag || kind == list_kind::document_tag; }
@@ -55,14 +56,17 @@ namespace yurba::html::js
 					by_script = true;
 			}
 
-			void read_classes()
+			void read_classes(bool quirks)
 			{
 				static constexpr std::string_view spaces = " \t\n\f\r";
-				for(size_t at = key.find_first_not_of(spaces); at != std::string::npos;)
+				std::string names = key;
+				if(quirks) lcase(names);
+
+				for(size_t at = names.find_first_not_of(spaces); at != std::string::npos;)
 				{
-					const size_t end = std::min(key.find_first_of(spaces, at), key.size());
-					ids.push_back(_id(key.substr(at, end - at)));
-					at = key.find_first_not_of(spaces, end);
+					const size_t end = std::min(names.find_first_of(spaces, at), names.size());
+					ids.push_back(_id(names.substr(at, end - at)));
+					at = names.find_first_not_of(spaces, end);
 				}
 			}
 
@@ -409,7 +413,7 @@ namespace yurba::html::js
 		v8::Local<v8::ObjectTemplate> tmpl = list_template(c, kind != list_kind::child_nodes && kind != list_kind::script);
 		if(tmpl.IsEmpty()) return value();
 
-		auto l = std::make_unique<list_data>(kind, std::move(key));
+		auto l = std::make_unique<list_data>(kind, std::move(key), doc && doc->mode() == quirks_mode);
 		value obj = nodes->create_from(c, tmpl, l.get());
 		if(obj.is_exception()) return obj;
 

@@ -10,7 +10,7 @@
   };
   lh.WATCH = WATCH;
   // node_data::k_* in js_engine_impl.h
-  const HEARD = { self: 1, root: 2, foreign: 4, slotting: 8 };
+  const HEARD = { foreign: 4, slotting: 8 };
 
   // idb_call in js_codes.h
   lh.IDB_CALL = { load: 0, write: 1, remove: 2, names: 3, generation: 4, loadPart: 5 };
@@ -380,7 +380,7 @@
     });
   }
 
-  const listenersKey = lh.privateSymbol('listeners');
+  const listenersKey = lh.privateSymbol('listeners', true); // shared: an element may be put in another window's document
 
   // shared by all realms: frames share the runtime
   const eventBrand = lh.privateSymbol('lh.event', true);
@@ -629,9 +629,6 @@
   // the event being dispatched and its state from fastEventState (null: the general path), for invokeListeners
   let fastEvent = null;
   let fastState = null;
-  // No element on fastEvent's path has a handler in its markup (lh.eventRoute): one set by script has a slot among the
-  // listeners, so the on* properties of the elements needn't be read
-  let slotsOnly = false;
 
   // Object.assign for an object with read-only attributes
   lh.roAssign = (o, src) => {
@@ -938,6 +935,7 @@
     }
 
     composedPath() {
+      if (typeof this._path === 'number') buildPath(this, this._path);
       return this._path ? composedPathOf(this) : [];
     }
 
@@ -1392,22 +1390,50 @@
   let listenerWatch = null; // told of each new listener's type, for a while (07-media.js)
   lh.watchListeners = (fn) => { listenerWatch = fn; };
 
-  // counts the maps made: a dispatch whose listeners made one asks every node on the rest of its path (runRoute)
-  let listenerMaps = 0;
+  // counts the listeners and handlers added: a dispatch in which one was asks every node on the rest of its path (runRoute)
+  let listenerAdds = 0;
   let closedRoots = 0;
   let rootsMade = false;
 
   function newListenerMap(target) {
-    listenerMaps++;
-    if (lh.heard !== undefined) {
-      if (rootsMade && target instanceof ShadowRoot) lh.heard(target.host, HEARD.root);
-      else lh.heard(target, HEARD.self);
-    }
-
     return target[listenersKey] = Object.create(null);
   }
 
+  // What lh.eventRoute knows of a node's listeners for a type: HEARS.capture, bubble and handler (an on* handler's slot)
+  const HEARS = { capture: 1, bubble: 2, handler: 4, atTarget: 8, root: 16 };
+
+  function bitsOf(list) {
+    let bits = 0;
+    for (let i = 0; i < list.length; i++)
+      bits |= list[i].slot ? 4 : list[i].capture ? 1 : 2;
+    return bits;
+  }
+
+  function setList(target, map, type, list) {
+    const old = map[type];
+    map[type] = list;
+    if (lh.hears === undefined) return;
+
+    const bits = bitsOf(list);
+    if (bits === (old === undefined ? 0 : bitsOf(old))) return;
+
+    if (rootsMade && target instanceof ShadowRoot) lh.hears(target.host, routeType(type), bits, true);
+    else lh.hears(target, routeType(type), bits, false);
+  }
+
+  // the document's and the window's made with the snapshot
+  lh.docInit(() => {
+    routeTypes = Object.create(null);
+
+    for (const t of [document, global]) {
+      const map = t[listenersKey];
+      for (const type in map)
+        lh.hears(t, routeType(type), bitsOf(map[type]), false);
+    }
+  });
+
   function countListener(type, delta) {
+    if (delta > 0) listenerAdds++;
     listenerCounts[type] = (listenerCounts[type] || 0) + delta;
     if (listenerWatch !== null && delta > 0) listenerWatch(type);
   }
@@ -1470,7 +1496,7 @@
       }
 
       // copy-on-write: a running dispatch keeps its snapshot
-      map[type] = list !== undefined ? list.concat(entry) : [entry];
+      setList(this, map, type, list !== undefined ? list.concat(entry) : [entry]);
       countListener(type, 1);
       if (wheelTypes.has(type)) wheelListen(this, passive, 1);
     }
@@ -1543,7 +1569,7 @@
     entry.removed = true;
 
     const list = map[type];
-    if (list !== undefined) map[type] = list.filter(l => l !== entry);
+    if (list !== undefined) setList(target, map, type, list.filter(l => l !== entry));
 
     if (entry.unfollow !== null) {
       const unfollow = entry.unfollow;
@@ -1565,7 +1591,7 @@
       const entry = {
         listener: null, capture: false, once: false, passive: defaultPassive(target, type), removed: false, slot: true, unfollow: null
       };
-      map[type] = list !== undefined ? list.concat(entry) : [entry];
+      setList(target, map, type, list !== undefined ? list.concat(entry) : [entry]);
       countListener(type, 1);
       if (wheelTypes.has(type)) wheelListen(target, entry.passive, 1);
     } else if (slot !== undefined) removeEntry(map, type, slot, target);
@@ -1629,6 +1655,17 @@
     handlerProps[n] = '';
   }
 
+  // the number lh.eventRoute and lh.hears know a type by, another in each process
+  let routeTypes = Object.create(null);
+
+  function routeType(type) {
+    const n = routeTypes[type];
+    return n !== undefined ? n : (routeTypes[type] = lh.eventType(type));
+  }
+
+  // types with a second, prefixed name: every node on the path is asked
+  const twoNames = type => legacyTypes[type] !== undefined || (handlerProps[type] !== undefined && handlerProps[type] !== 'on' + type);
+
   // An event the engine dispatches with no script running (the user's input) calls each listener with an empty stack:
   // what a listener queued as microtasks runs when it returns, before the next listener (HTML's clean up after running a
   // callback), as in Chrome. Listeners of an event a listener dispatches don't.
@@ -1637,6 +1674,18 @@
 
   function listenerDone() {
     if (--listenerDepth === 0 && freshDispatch) lh.microtaskCheckpoint();
+  }
+
+  // An event the browser makes, a load for one: with no script of the page running its listeners have an empty stack too.
+  function dispatchOwn(target, event) {
+    const outer = freshDispatch;
+    freshDispatch = listenerDepth === 0 && lh.outermostTask();
+
+    try {
+      return dispatchEvent(target, event);
+    } finally {
+      freshDispatch = outer;
+    }
   }
 
   // The getters of the window's and the document's on* handlers by name. Any other name is no handler, nor is what the page
@@ -1650,6 +1699,10 @@
     documentHandlers = ofDocument;
   };
 
+  // Whether a handler of the window or the document for type has a slot among its listeners. The <body>'s attributes for the
+  // window's own types make one only when script changes them.
+  const slotAtTop = type => windowHandlers !== null && !bodyWindowHandlers.has(type);
+
   function handlerOf(target, p) {
     if (windowHandlers === null || (target !== global && target !== document)) return target[p];
 
@@ -1657,7 +1710,7 @@
     return get === undefined ? null : etApply(get, target, noArgs);
   }
 
-  // which: 1 capture, 2 bubble + on* handler, 3 all (at target)
+  // which: 1 capture, 2 bubble, 4 the on* handler if there is one
   function invokeListeners(target, event, phase, which) {
     const map = target[listenersKey];
     // capture: no on* handler runs, so a node with no listeners at all has nothing to do (most of a path)
@@ -1681,12 +1734,11 @@
     }
 
     let handler = null;
-    if (which & 2) {
+    if (which & 4) {
       let p = handlerProps[type];
       // cached: a fresh 'on' + type string would be hashed again on every node
       if (p === undefined) p = handlerProps[type] = 'on' + type;
-      const noHandler = st !== null && slotsOnly && target !== document && target !== global && (list === undefined || !hasSlot(list));
-      const h = p && !noHandler ? handlerOf(target, p) : null;
+      const h = p ? handlerOf(target, p) : null;
       if (typeof h === 'function') handler = h;
     }
 
@@ -1989,106 +2041,157 @@
     }
   }
 
-  // a listener or an on* handler for type on the document or the window
-  function heardAtTop(type) {
+  // the window has an on* handler for type, perhaps without a slot: one of the <body>'s attributes
+  function bodyHandler(type) {
     let p = handlerProps[type];
     if (p === undefined) p = handlerProps[type] = 'on' + type;
-
-    for (let t = document; ; t = global) {
-      const map = t[listenersKey];
-      if (map !== undefined && (map[type] !== undefined || legacyTypes[type] !== undefined)) return true;
-      if (p && typeof handlerOf(t, p) === 'function') return true;
-      if (t === global || type === 'load') return false;
-    }
+    return typeof handlerOf(global, p) === 'function';
   }
 
-  // Capture, target, bubble. heard: the path's indexes with something to call (lh.eventRoute), good until a listener
-  // makes another node's map; null: ask them all.
-  function runRoute(target, event, s, path, targets, heard) {
-    const maps = listenerMaps;
-    let k = heard === null ? 0 : heard.length - 1;
+  function hearsNow(t, type) {
+    const map = t[listenersKey];
+    return map !== undefined && ((map[type] !== undefined && map[type].length !== 0) || legacyTypes[type] !== undefined);
+  }
 
-    for (let i = path.length - 1; i > 0 && !s._stop; i--) {
-      if (heard !== null && maps === listenerMaps) {
-        while (k >= 0 && heard[k] > i) k--;
-        if (k < 0 || heard[k] === 0) break;
-        i = heard[k];
-      }
+  // a listener or an on* handler for type on the document or the window
+  const heardAtTop = type => hearsNow(document, type) || (type !== 'load' && (hearsNow(global, type) || bodyHandler(type)));
 
-      const t = targets === null ? target : targets[i];
+  // Every node on the path asked for its listeners. at: where to begin, an index of the capture phase or ~index of the
+  // bubble phase.
+  function runRoute(target, event, s, path, targets, at) {
+    for (; at >= 0; at--) {
+      if (s._stop) return;
+
+      const t = targets === null ? target : targets[at];
       s.target = t;
-      invokeListeners(path[i], event, t === path[i] ? 2 : 1, 1);
+      invokeListeners(path[at], event, t === path[at] ? 2 : 1, 1);
     }
 
-    s.target = target;
-    if (!s._stop && (heard === null || heard[0] === 0 || maps !== listenerMaps)) invokeListeners(target, event, 2, 3);
-    if (targets === null && !s.bubbles) return;
-
-    k = 0;
-    for (let i = 1; i < path.length && !s._stop; i++) {
-      if (heard !== null && maps === listenerMaps) {
-        while (k < heard.length && heard[k] < i) k++;
-        if (k === heard.length) break;
-        i = heard[k];
-      }
-
+    for (let i = ~at; i < path.length && !s._stop; i++) {
       const t = targets === null ? target : targets[i];
       if (t !== path[i] && !s.bubbles) continue;
 
       s.target = t;
-      invokeListeners(path[i], event, t === path[i] ? 2 : 3, 2);
+      invokeListeners(path[i], event, t === path[i] ? 2 : 3, 6);
     }
   }
 
-  // on the state itself (fastEventState)
-  function dispatchFast(target, event, s) {
+  // Only the nodes with something to call (lh.eventRoute), until a listener adds one
+  function runHeard(target, event, s, route) {
+    const adds = listenerAdds;
+
+    for (let k = route.length - 3; k >= ROUTE_NODES && !s._stop; k -= 3) {
+      const bits = route[k + 2];
+      if (!(bits & 1)) continue;
+
+      s.target = route[k + 1];
+      invokeListeners(bits & 16 ? route[k]._shadow : route[k], event, bits & 8 ? 2 : 1, 1);
+      if (adds !== listenerAdds) return runRest(target, event, s, (bits >> 5) - 1);
+    }
+
+    for (let k = ROUTE_NODES; k < route.length && !s._stop; k += 3) {
+      const bits = route[k + 2];
+      if (!(bits & 6) || !(bits & 8 || s.bubbles)) continue;
+
+      s.target = route[k + 1];
+      invokeListeners(bits & 16 ? route[k]._shadow : route[k], event, bits & 8 ? 2 : 3, bits & 6);
+      if (adds !== listenerAdds) return runRest(target, event, s, ~((bits >> 5) + 1));
+    }
+  }
+
+  function runRest(target, event, s, at) {
+    if (typeof s._path === 'number') buildPath(s, s._path);
+    runRoute(target, event, s, s._path, s._targets, at);
+  }
+
+  // The path of the running dispatch (to: its event or state), whose nodes the engine kept: most events are never asked
+  function buildPath(to, depth) {
+    const [path, targets] = lh.routePath(depth - 1);
+
+    if (targets !== null) {
+      for (let i = 0; i < path.length; i++)
+        if (path[i] === null) path[i] = targets[i + 1] !== undefined ? path[i + 1]._shadow : rootNodeOf(path[0]);
+    }
+
+    to._path = path;
+    to._targets = targets;
+  }
+
+  // the dispatches running
+  let dispatchDepth = 0;
+  // lh.eventRoute's array: event.target afterwards, the step of click(), and from here on the nodes
+  const ROUTE_NODES = 2;
+
+  // lh.eventRoute's answer for an event of type: a number or one item when nobody on the path hears it, null when
+  // dom.js has to walk the path itself
+  function routeOf(target, type, composed) {
+    if (closedRoots !== 0 || twoNames(type)) return null; // a closed root's flags (composedPathOf) are the JavaScript walk's
+
+    // on <body> these handlers are the window's, without a slot
+    const ofBody = bodyWindowHandlers.has(type);
+    const flags = (composed ? 1 : 0) | (ofBody && bodyHandler(type) ? 2 : 0) | (ofBody ? 4 : 0) | (type === 'load' ? 8 : 0);
+    return lh.eventRoute(target, routeType(type), flags, dispatchDepth);
+  }
+
+  const unheard = route => typeof route === 'number' || (route !== null && route.length === 1);
+
+  // One of click()'s events (ownEvent), made only if somebody hears it. False: a listener canceled it.
+  function fireOwn(target, kind, type, init, trusted) {
+    const route = routeOf(target, type, init.composed);
+
+    if (unheard(route)) {
+      lastStopped = false;
+      if (trusted && lh.countEvent) lh.countEvent(type);
+      return true;
+    }
+
+    const ev = ownEvent(kind, type, init);
+    if (trusted) trust(ev);
+
+    const s = fastEventState(ev);
+    return s !== null ? dispatchFast(target, ev, s, route) : dispatchEvent(target, ev);
+  }
+
+  // on the state itself (fastEventState); route: routeOf's answer, if it was asked already
+  function dispatchFast(target, event, s, route) {
     const outerEvent = currentEvent;
     const outerFastEvent = fastEvent;
     const outerFastState = fastState;
-    const outerSlotsOnly = slotsOnly;
-
-    currentEvent = event;
-    fastEvent = event;
-    fastState = s;
-    slotsOnly = false;
+    const writes = currentWrites;
+    const type = s.type;
 
     if (s._dispatched === false) s._dispatched = true;
     s.target = target;
 
-    const writes = currentWrites;
+    if (route === undefined) route = routeOf(target, type, s.composed);
+
+    if (unheard(route)) {
+      if (typeof route !== 'number') s.target = route[0];
+      lastStopped = s._stop;
+      s._stop = s._stopImmediate = false;
+      return !s.defaultPrevented;
+    }
+
+    currentEvent = event;
+    fastEvent = event;
+    fastState = s;
+    dispatchDepth++;
+
     try {
-      // a closed root's flags (composedPathOf) are the JavaScript walk's
-      const flags = (s.composed ? 1 : 0) | (s.type === 'load' ? 4 : 0);
-      let route = closedRoots === 0 ? lh.eventRoute(target, flags) : null;
-
-      if (typeof route === 'number' || (route !== null && route.length === 2)) {
-        const plain = typeof route === 'number';
-        if ((plain ? route : route[0]) === 0 || !heardAtTop(s.type)) {
-          if (!plain) s.target = route[1];
-          return !s.defaultPrevented;
-        }
-        route = lh.eventRoute(target, flags | 2);
-      }
-
       if (route === null) {
         eventPath(target, event);
-        runRoute(target, event, s, s._path, s._targets, null);
+        runRoute(target, event, s, s._path, s._targets, s._path.length - 1);
       } else {
-        const path = route[0];
-        const targets = route[1];
-        if (targets !== null) {
-          for (let i = 0; i < path.length; i++)
-            if (path[i] === null) path[i] = targets[i + 1] !== undefined ? path[i + 1]._shadow : rootNodeOf(target);
-        }
-
-        s._path = path;
-        s._targets = targets;
-        slotsOnly = route[3] === false;
-        runRoute(target, event, s, path, targets, route[2]);
+        s._path = dispatchDepth; // until somebody asks (buildPath)
+        runHeard(target, event, s, route);
+        s._targets = null;
+        s.target = route[0];
       }
 
       return !s.defaultPrevented;
     } finally {
+      dispatchDepth--;
+
       const targets = s._targets;
       if (targets !== null) s.target = targets[targets.length - 1];
 
@@ -2105,7 +2208,6 @@
       currentEvent = outerEvent;
       fastEvent = outerFastEvent;
       fastState = outerFastState;
-      slotsOnly = outerSlotsOnly;
     }
   }
 
@@ -2139,25 +2241,25 @@
     const path = event._path;
     const targets = event._targets;
 
-    for (let i = path.length - 1; i > 0 && !event._stop; i--) {
-      if (targets === null) {
+    for (let i = path.length - 1; i >= 0 && !event._stop; i--) {
+      if (targets === null && i > 0) {
         invokeListeners(path[i], event, Event.CAPTURING_PHASE, 1);
         continue;
       }
 
-      const t = targets[i];
+      const t = targets === null ? target : targets[i];
       setTarget(event, t);
       invokeListeners(path[i], event, t === path[i] ? Event.AT_TARGET : Event.CAPTURING_PHASE, 1);
     }
 
     // retargeted in a shadow tree's capture phase: the target again (without shadow trees it never changed)
     if (targets !== null) setTarget(event, target);
-    if (!event._stop) invokeListeners(target, event, Event.AT_TARGET, 3);
+    if (!event._stop) invokeListeners(target, event, Event.AT_TARGET, 6);
 
     for (let i = 1; i < path.length && !event._stop; i++) {
       if (targets === null) {
         if (!event.bubbles) break;
-        invokeListeners(path[i], event, Event.BUBBLING_PHASE, 2);
+        invokeListeners(path[i], event, Event.BUBBLING_PHASE, 6);
         continue;
       }
 
@@ -2165,7 +2267,7 @@
       if (t !== path[i] && !event.bubbles) continue;
 
       setTarget(event, t);
-      invokeListeners(path[i], event, t === path[i] ? Event.AT_TARGET : Event.BUBBLING_PHASE, 2);
+      invokeListeners(path[i], event, t === path[i] ? Event.AT_TARGET : Event.BUBBLING_PHASE, 6);
     }
   }
 
@@ -7658,7 +7760,7 @@
 
   // keeps per-node state out of Object.keys, for-in and JSON.stringify
   for (const k of ['_style', '_dataset', '_attrStyleMap', '_computed', '_cssAnimCache',
-    '_sheet', '_sheets', '_relList', '_loadFired', '_scriptRun', '_explicitAsync', '_content', '_clickCanceled',
+    '_sheet', '_sheets', '_relList', '_loadFired', '_scriptRun', '_explicitAsync', '_content',
     '_media', '_textTracks', '_remote', '_muted', '_volume', '_waSource', '_complete', '_failed', '_natural', '_files',
     '_modal', '_returnValue', '_popoverOpen', '_popoverOwner', '_popoverFocused', '_popoverHiding', '_popoverSource',
     '_popoverInvokerOf', '_pendingToggle', '_hrefAnim', '_targetAnim', '_classAnim', '_slotHost', '_scopeId', '_light',
@@ -7941,6 +8043,102 @@
     return ev;
   }
 
+  const CLICK = { done: 0, script: 1, actions: 2, turned: 3 };
+  const STEP = { click: 1, off: 2, on: 3, input: 4, change: 5 }; // off and on: a checkbox that was so
+
+  // The rest of click() after lh.click's first answer: the route of the next event somebody hears, or one of CLICK
+  function runClick(el, next) {
+    let step = 0;
+
+    while (typeof next !== 'number') {
+      if (next[1] === STEP.change && step !== STEP.input) countOwn('input');
+      step = next[1];
+
+      const ev = step < STEP.input ? ownEvent(POINTER, 'click', clickInit)
+        : trust(step === STEP.input ? ownEvent(0, 'input', inputInit) : ownEvent(0, 'change', changeInit));
+      const s = fastEventState(ev);
+      const goesOn = s !== null ? dispatchFast(el, ev, s, next) : dispatchEvent(el, ev);
+      next = lh.click(el, goesOn || step >= STEP.input ? step : -step, dispatchDepth);
+    }
+
+    if (next === CLICK.turned) {
+      if (step !== STEP.input) countOwn('input');
+      countOwn('change');
+    } else if (next !== CLICK.done) {
+      try {
+        if (next === CLICK.script) clickByScript(el);
+        else clickActions(el);
+      } finally {
+        lh.clickEnd(el);
+      }
+    }
+  }
+
+  // an event nobody heard, which wasn't made
+  function countOwn(type) {
+    if (lh.countEvent) lh.countEvent(type);
+  }
+
+  // the kinds lh.click leaves alone: radios, mixed checkboxes, documents with a closed shadow root
+  function clickByScript(el) {
+    if (lh.clickAt(el) & 1) return;
+
+    const tag = el.localName;
+    const type = tag === 'input' ? el.type : '';
+    if (type === 'checkbox' || type === 'radio') {
+      const was = lh.isChecked(el);
+      const wasMixed = el._indeterminate;
+      let wasRadio = null;
+      if (type === 'radio' && el.name) {
+        const scope = el.form || document;
+        for (const r of scope.querySelectorAll('input[type=radio]'))
+          if (r !== el && r.name === el.name && lh.isChecked(r)) wasRadio = r;
+      }
+
+      if (wasMixed) el.indeterminate = false;
+      lh.setChecked(el, type === 'radio' || !was);
+      if (!fireOwn(el, POINTER, 'click', clickInit, false)) {
+        lh.setChecked(el, was);
+        if (wasMixed) el.indeterminate = true;
+        if (wasRadio) lh.setChecked(wasRadio, true);
+        return;
+      }
+
+      if (lh.isChecked(el) !== was && lh.connected(el)) {
+        fireOwn(el, 0, 'input', inputInit, true);
+        fireOwn(el, 0, 'change', changeInit, true);
+      }
+
+      return;
+    }
+
+    if (!fireOwn(el, POINTER, 'click', clickInit, false)) return;
+
+    clickActions(el);
+  }
+
+  // what a click that wasn't canceled does by itself
+  function clickActions(el) {
+    if (lh.clickAt(el) !== 0) {
+      invokerAction(el);
+      if (resetAction(el)) return;
+    }
+
+    if (lh.connected(el)) lh.activate(el);
+    else if (el.localName === 'a' && attrHas(el, 'href')) {
+      // links never inserted still work: the usual way to save a blob: file
+      const href = el.href;
+      if (attrHas(el, 'download')) {
+        const blob = href.startsWith('blob:') && lh.blobForUrl ? lh.blobForUrl(href) : null;
+        if (blob) lh.download(href, attrGet(el, 'download'), blob[0], blob[1]);
+        else if (!href.startsWith('blob:')) lh.download(href, attrGet(el, 'download'));
+      } else if (/^_blank$/i.test(el.target)) global.open(href);
+      else if (!/^javascript:/i.test(href)) global.location.href = href;
+    }
+
+    if (el.localName === 'input' && /^(file|color)$/.test(el.type)) lh.openInputDialog(el);
+  }
+
   function adjacentPosition(value, method) {
     const pos = String(value).toLowerCase();
     if (pos === 'beforebegin' || pos === 'afterbegin' || pos === 'beforeend' || pos === 'afterend') return pos;
@@ -8027,7 +8225,9 @@
         throw selectorError(e, 'querySelectorAll', this);
       }
     },
+  };
 
+  const elementListMethods = {
     getElementsByTagName(tag) { return lh.liveList(this, LIST_TAG, String(tag)); },
 
     getElementsByTagNameNS(ns, tag) {
@@ -8752,58 +8952,8 @@
     }
 
     click() {
-      const tag = this.localName;
-      const at = lh.clickAt(this); // 1 disabled, 2 in a button with a command or a popover, 4 in a reset button
-      if (at & 1) return;
-
-      const type = tag === 'input' ? this.type : '';
-      if ((type === 'checkbox' || type === 'radio') && !this.disabled) {
-        const was = this.checked;
-        const wasMixed = this._indeterminate;
-        let wasRadio = null;
-        if (type === 'radio' && this.name) {
-          const scope = this.form || document;
-          for (const r of scope.querySelectorAll('input[type=radio]'))
-            if (r !== this && r.name === this.name && r.checked) wasRadio = r;
-        }
-
-        if (wasMixed) this.indeterminate = false;
-        this.checked = type === 'radio' ? true : !was;
-        if (!dispatchEvent(this, ownEvent(POINTER, 'click', clickInit))) {
-          this.checked = was;
-          if (wasMixed) this.indeterminate = true;
-          if (wasRadio) wasRadio.checked = true;
-          return;
-        }
-
-        if (this.checked !== was) {
-          dispatchEvent(this, trust(ownEvent(0, 'input', inputInit)));
-          dispatchEvent(this, trust(ownEvent(0, 'change', changeInit)));
-        }
-
-        return;
-      }
-
-      const canceled = !dispatchEvent(this, ownEvent(POINTER, 'click', clickInit));
-      if (tag === 'input') this._clickCanceled = canceled; // for the file input's dialog
-      if (canceled) return;
-
-      if (lh.clickAt(this) !== 0) {
-        invokerAction(this);
-        if (resetAction(this)) return;
-      }
-
-      if (lh.connected(this)) lh.activate(this);
-      else if (tag === 'a' && attrHas(this, 'href')) {
-        // links never inserted still work: the usual way to save a blob: file
-        const href = this.href;
-        if (attrHas(this, 'download')) {
-          const blob = href.startsWith('blob:') && lh.blobForUrl ? lh.blobForUrl(href) : null;
-          if (blob) lh.download(href, attrGet(this, 'download'), blob[0], blob[1]);
-          else if (!href.startsWith('blob:')) lh.download(href, attrGet(this, 'download'));
-        } else if (/^_blank$/i.test(this.target)) global.open(href);
-        else if (!/^javascript:/i.test(href)) global.location.href = href;
-      }
+      const next = closedRoots === 0 && lh.eventShaped === true ? lh.click(this, 0, dispatchDepth) : 1;
+      if (next !== 0) runClick(this, next);
     }
 
     requestFullscreen(options) {
@@ -8898,6 +9048,7 @@
   }
 
   mixin(Element.prototype, parentNodeMethods);
+  mixin(Element.prototype, elementListMethods);
   mixin(Element.prototype, childNodeMethods);
 
   // images outside the document, kept until load or error
@@ -13192,15 +13343,6 @@
       return id ? lightQueryOne(this, this.host, '#' + cssEscape(id)) : null;
     }
 
-    getElementsByTagName(tag) {
-      tag = String(tag);
-      return queryList(() => byTag(lightQueryAll(this, this.host, tagSelector(tag)), tag), true);
-    }
-
-    getElementsByClassName(cls) {
-      return parentNodeMethods.getElementsByClassName.call(this.host, cls);
-    }
-
     contains(n) {
       for (let c = n; c; c = lightParent(c)) {
         if (c === this) return true;
@@ -14402,7 +14544,7 @@
       }, true);
     },
 
-    getElementsByClassName(cls) { return parentNodeMethods.getElementsByClassName.call(this._root, cls); },
+    getElementsByClassName(cls) { return elementListMethods.getElementsByClassName.call(this._root, cls); },
 
     querySelector(sel) {
       try {
@@ -14507,7 +14649,7 @@
       return queryList(() => byTagNS(lh.queryAll(this._tree, tagSelector(tag), false), ns, tag), true);
     },
 
-    getElementsByClassName(cls) { return parentNodeMethods.getElementsByClassName.call(this._tree, cls); },
+    getElementsByClassName(cls) { return elementListMethods.getElementsByClassName.call(this._tree, cls); },
 
     querySelector(sel) {
       try {
@@ -15052,7 +15194,11 @@
       lh.insertBefore(root, body, null);
 
       let start = '';
-      if (documentMarkup.test(text)) {
+      // the usual way to parse a fragment: nothing but a body, so nothing to cut
+      const inner = text.startsWith('<body>') && text.endsWith('</body>') && text.length >= 13 ? text.slice(6, -7) : null;
+
+      if (inner !== null && !documentMarkup.test(inner)) lh.setInnerHTML(body, inner);
+      else if (documentMarkup.test(text)) {
         splitDocument(text, root, head, body);
         start = doctypeStart(text);
       } else {
@@ -16806,7 +16952,7 @@
     if (link._loadFired) return;
 
     link._loadFired = true;
-    dispatchEvent(link, trust(new Event('load')));
+    dispatchOwn(link, trust(new Event('load')));
   }
 
   // t: the node's type, checked
@@ -16969,13 +17115,13 @@
     readyState = 'complete';
     if (lh.navPhase) lh.navPhase('complete');
 
-    dispatchEvent(document, trust(new Event('readystatechange')));
+    dispatchOwn(document, trust(new Event('readystatechange')));
     if (lh.navPhase) lh.navPhase('loadStart');
 
-    dispatchEvent(global, trust(new Event('load')));
+    dispatchOwn(global, trust(new Event('load')));
     if (lh.navPhase) lh.navPhase('loadEnd');
 
-    dispatchEvent(global, trust(new PageTransitionEvent('pageshow')));
+    dispatchOwn(global, trust(new PageTransitionEvent('pageshow')));
 
     lh.loadFired();
   }
@@ -17043,12 +17189,12 @@
         currentScript = prev;
       }
 
-      if (src !== null) dispatchEvent(el, trust(new Event('load')));
+      if (src !== null) dispatchOwn(el, trust(new Event('load')));
     };
 
     const failed = (url, error) => {
       lh.log(lh.LOG.error, 'Failed to load script ' + url + ': ' + error);
-      dispatchEvent(el, trust(new Event('error')));
+      dispatchOwn(el, trust(new Event('error')));
     };
 
     if (src === null) {
@@ -17955,7 +18101,7 @@
         break;
       case 'frameloadevent':
         // a frame's document fired its load later than its parse ended (frame_loaded() for those that did not)
-        dispatchEvent(args[0], trust(new Event('load')));
+        dispatchOwn(args[0], trust(new Event('load')));
         lh.frameLoadedForDocument(args[0]);
         break;
       case 'interactive':
@@ -18038,7 +18184,7 @@
           fireStylesheetLoad(link);
         } else {
           link._loadFired = true;
-          dispatchEvent(link, trust(new Event('error')));
+          dispatchOwn(link, trust(new Event('error')));
         }
 
         break;
@@ -18208,7 +18354,7 @@
         }
 
         for (let i = 0; i < events.length; i += 2)
-          dispatchEvent(events[i], trust(new Event(events[i + 1] ? 'load' : 'error')));
+          dispatchOwn(events[i], trust(new Event(events[i + 1] ? 'load' : 'error')));
 
         break;
       }
