@@ -1,14 +1,76 @@
 #include "js_engine_impl.h"
+#include "js_codes.h"
 
 namespace yurba::html::js
 {
 #include "webgl_gen.inc"
 #define GLF(name) gl_fns()[GLI_##name]
 
+	namespace
+	{
+		constexpr uint32_t GL_MAP_READ_BIT = 0x0001;
+		constexpr uint32_t GL_INVALID_VALUE = 0x0501;
+		constexpr uint32_t GL_INVALID_OPERATION = 0x0502;
+		constexpr uint32_t GL_UNPACK_ROW_LENGTH = 0x0CF2;
+		constexpr uint32_t GL_UNPACK_SKIP_ROWS = 0x0CF3;
+		constexpr uint32_t GL_UNPACK_SKIP_PIXELS = 0x0CF4;
+		constexpr uint32_t GL_UNPACK_ALIGNMENT = 0x0CF5;
+		constexpr uint32_t GL_BYTE = 0x1400;
+		constexpr uint32_t GL_UNSIGNED_BYTE = 0x1401;
+		constexpr uint32_t GL_SHORT = 0x1402;
+		constexpr uint32_t GL_UNSIGNED_SHORT = 0x1403;
+		constexpr uint32_t GL_INT = 0x1404;
+		constexpr uint32_t GL_UNSIGNED_INT = 0x1405;
+		constexpr uint32_t GL_FLOAT = 0x1406;
+		constexpr uint32_t GL_HALF_FLOAT = 0x140B;
+		constexpr uint32_t GL_COLOR = 0x1800;
+		constexpr uint32_t GL_DEPTH_COMPONENT = 0x1902;
+		constexpr uint32_t GL_RED = 0x1903;
+		constexpr uint32_t GL_ALPHA = 0x1906;
+		constexpr uint32_t GL_RGB = 0x1907;
+		constexpr uint32_t GL_RGBA = 0x1908;
+		constexpr uint32_t GL_LUMINANCE = 0x1909;
+		constexpr uint32_t GL_LUMINANCE_ALPHA = 0x190A;
+		constexpr uint32_t GL_EXTENSIONS = 0x1F03;
+		constexpr uint32_t GL_UNSIGNED_SHORT_4_4_4_4 = 0x8033;
+		constexpr uint32_t GL_UNSIGNED_SHORT_5_5_5_1 = 0x8034;
+		constexpr uint32_t GL_UNPACK_SKIP_IMAGES = 0x806D;
+		constexpr uint32_t GL_UNPACK_IMAGE_HEIGHT = 0x806E;
+		constexpr uint32_t GL_BGRA_EXT = 0x80E1;
+		constexpr uint32_t GL_RG = 0x8227;
+		constexpr uint32_t GL_RG_INTEGER = 0x8228;
+		constexpr uint32_t GL_UNSIGNED_SHORT_5_6_5 = 0x8363;
+		constexpr uint32_t GL_UNSIGNED_INT_2_10_10_10_REV = 0x8368;
+		constexpr uint32_t GL_DEPTH_STENCIL = 0x84F9;
+		constexpr uint32_t GL_UNSIGNED_INT_24_8 = 0x84FA;
+		constexpr uint32_t GL_PIXEL_UNPACK_BUFFER = 0x88EC;
+		constexpr uint32_t GL_PIXEL_PACK_BUFFER_BINDING = 0x88ED;
+		constexpr uint32_t GL_PIXEL_UNPACK_BUFFER_BINDING = 0x88EF;
+		constexpr uint32_t GL_UNIFORM_BLOCK_NAME_LENGTH = 0x8A41;
+		constexpr uint32_t GL_INFO_LOG_LENGTH = 0x8B84;
+		constexpr uint32_t GL_ACTIVE_UNIFORM_MAX_LENGTH = 0x8B87;
+		constexpr uint32_t GL_ACTIVE_ATTRIBUTE_MAX_LENGTH = 0x8B8A;
+		constexpr uint32_t GL_UNSIGNED_INT_10F_11F_11F_REV = 0x8C3B;
+		constexpr uint32_t GL_UNSIGNED_INT_5_9_9_9_REV = 0x8C3E;
+		constexpr uint32_t GL_SRGB = 0x8C40;
+		constexpr uint32_t GL_SRGB_ALPHA_EXT = 0x8C42;
+		constexpr uint32_t GL_TRANSFORM_FEEDBACK_VARYING_MAX_LENGTH = 0x8C76;
+		constexpr uint32_t GL_DRAW_FRAMEBUFFER = 0x8CA9;
+		constexpr uint32_t GL_FRAMEBUFFER = 0x8D40;
+		constexpr uint32_t GL_HALF_FLOAT_OES = 0x8D61;
+		constexpr uint32_t GL_RED_INTEGER = 0x8D94;
+		constexpr uint32_t GL_RGB_INTEGER = 0x8D98;
+		constexpr uint32_t GL_RGBA_INTEGER = 0x8D99;
+		constexpr uint32_t GL_FLOAT_32_UNSIGNED_INT_24_8_REV = 0x8DAD;
+		constexpr uint32_t GL_WAIT_FAILED = 0x911D;
+		constexpr uint32_t GL_TRANSLATED_SHADER_SOURCE_LENGTH_ANGLE = 0x93A0;
+	} // namespace
+
 	// tight unpack state for one upload, restored afterwards
 	struct engine::impl::unpack_guard
 	{
-			static constexpr uint32_t names[5] = {0x0CF2, 0x806E, 0x0CF4, 0x0CF3, 0x806D};
+			static constexpr uint32_t names[5] = {GL_UNPACK_ROW_LENGTH, GL_UNPACK_IMAGE_HEIGHT, GL_UNPACK_SKIP_PIXELS, GL_UNPACK_SKIP_ROWS,
+			                                      GL_UNPACK_SKIP_IMAGES};
 			int32_t saved[7] = {4, 0, 0, 0, 0, 0, 0};
 			bool es3;
 
@@ -17,8 +79,8 @@ namespace yurba::html::js
 				auto get = reinterpret_cast<void(WINAPI*)(uint32_t, int32_t*)>(GLF(GetIntegerv));
 				auto set = reinterpret_cast<void(WINAPI*)(uint32_t, int32_t)>(GLF(PixelStorei));
 
-				get(0x0CF5, &saved[0]);
-				set(0x0CF5, 1);
+				get(GL_UNPACK_ALIGNMENT, &saved[0]);
+				set(GL_UNPACK_ALIGNMENT, 1);
 				if(!es3) return;
 
 				for(int i = 0; i < 5; i++)
@@ -27,14 +89,14 @@ namespace yurba::html::js
 					if(saved[i + 1]) set(names[i], 0);
 				}
 
-				get(0x88EF, &saved[6]);
-				if(saved[6]) reinterpret_cast<void(WINAPI*)(uint32_t, uint32_t)>(GLF(BindBuffer))(0x88EC, 0);
+				get(GL_PIXEL_UNPACK_BUFFER_BINDING, &saved[6]);
+				if(saved[6]) reinterpret_cast<void(WINAPI*)(uint32_t, uint32_t)>(GLF(BindBuffer))(GL_PIXEL_UNPACK_BUFFER, 0);
 			}
 
 			~unpack_guard()
 			{
 				auto set = reinterpret_cast<void(WINAPI*)(uint32_t, int32_t)>(GLF(PixelStorei));
-				set(0x0CF5, saved[0]);
+				set(GL_UNPACK_ALIGNMENT, saved[0]);
 				if(!es3) return;
 
 				for(int i = 0; i < 5; i++)
@@ -42,7 +104,8 @@ namespace yurba::html::js
 					if(saved[i + 1]) set(names[i], saved[i + 1]);
 				}
 
-				if(saved[6]) reinterpret_cast<void(WINAPI*)(uint32_t, uint32_t)>(GLF(BindBuffer))(0x88EC, (uint32_t) saved[6]);
+				if(saved[6])
+					reinterpret_cast<void(WINAPI*)(uint32_t, uint32_t)>(GLF(BindBuffer))(GL_PIXEL_UNPACK_BUFFER, (uint32_t) saved[6]);
 			}
 	};
 
@@ -705,7 +768,7 @@ namespace yurba::html::js
 		if(!r) return in.cx.str("");
 
 		auto get_string = reinterpret_cast<const char*(WINAPI*) (uint32_t)>(GLF(GetString));
-		const char* e = get_string ? get_string(0x1F03) : nullptr;
+		const char* e = get_string ? get_string(GL_EXTENSIONS) : nullptr;
 		return in.cx.str(std::string(e ? e : "") + " " + r->ctx->requestable());
 	}
 
@@ -721,17 +784,17 @@ namespace yurba::html::js
 		f(target, name);
 
 		// FRAMEBUFFER and DRAW_FRAMEBUFFER set the draw target
-		if(target == 0x8D40 || target == 0x8CA9) r->draw_fb = name;
+		if(target == GL_FRAMEBUFFER || target == GL_DRAW_FRAMEBUFFER) r->draw_fb = name;
 		return value();
 	}
 
-	// op: 0 glGenX, 1 glDeleteX, 2 glIsX, 3 one-argument call, 4 no-argument call
+	// (context, gl_obj_op, function, name or argument)
 	value engine::impl::n_gl_obj(const args& in)
 	{
 		gl_use r = webgl_of(self(in.cx), in);
 		if(!r) return value();
 
-		int32_t op = int_arg(in, 1);
+		const auto op = static_cast<gl_obj_op>(int_arg(in, 1));
 		int32_t fn = int_arg(in, 2);
 		uint32_t a = (uint32_t) (int64_t) num_arg(in, 3);
 
@@ -740,20 +803,20 @@ namespace yurba::html::js
 
 		switch(op)
 		{
-		case 0:
+		case gl_obj_op::gen:
 		{
 			uint32_t n = 0;
 			reinterpret_cast<void(WINAPI*)(int32_t, uint32_t*)>(p)(1, &n);
 			return in.cx.num(n);
 		}
-		case 1:
+		case gl_obj_op::del:
 			reinterpret_cast<void(WINAPI*)(int32_t, const uint32_t*)>(p)(1, &a);
 			return value();
-		case 2:
+		case gl_obj_op::is:
 			return value::boolean(reinterpret_cast<unsigned char(WINAPI*)(uint32_t)>(p)(a) != 0);
-		case 3:
+		case gl_obj_op::call:
 			return in.cx.num((double) reinterpret_cast<uint32_t(WINAPI*)(uint32_t)>(p)(a));
-		case 4:
+		case gl_obj_op::call_no_arg:
 			return in.cx.num((double) reinterpret_cast<uint32_t(WINAPI*)()>(p)());
 		}
 		return value();
@@ -773,25 +836,27 @@ namespace yurba::html::js
 		return value();
 	}
 
-	// kind: 0 shader log, 1 program log, 2 translated shader source
 	value engine::impl::n_gl_log(const args& in)
 	{
 		gl_use r = webgl_of(self(in.cx), in);
 		if(!r) return value::null();
 
-		int32_t kind = int_arg(in, 1);
+		const auto kind = static_cast<gl_log_kind>(int_arg(in, 1));
 		uint32_t name = (uint32_t) int_arg(in, 2);
 
-		auto getiv = reinterpret_cast<void(WINAPI*)(uint32_t, uint32_t, int32_t*)>(kind == 1 ? GLF(GetProgramiv) : GLF(GetShaderiv));
+		auto getiv = reinterpret_cast<void(WINAPI*)(uint32_t, uint32_t, int32_t*)>(kind == gl_log_kind::program ? GLF(GetProgramiv)
+		                                                                                                        : GLF(GetShaderiv));
 
 		int32_t len = 0;
-		getiv(name, kind == 2 ? 0x93A0 /* TRANSLATED_SHADER_SOURCE_LENGTH_ANGLE */ : 0x8B84 /* INFO_LOG_LENGTH */, &len);
+		getiv(name, kind == gl_log_kind::translated_shader ? GL_TRANSLATED_SHADER_SOURCE_LENGTH_ANGLE : GL_INFO_LOG_LENGTH, &len);
 		if(len <= 0) return in.cx.str("");
 
 		std::string out(size_t(len), '\0');
 		int32_t got = 0;
 
-		void* f = kind == 0 ? GLF(GetShaderInfoLog) : kind == 1 ? GLF(GetProgramInfoLog) : GLF(GetTranslatedShaderSourceANGLE);
+		void* f = kind == gl_log_kind::shader    ? GLF(GetShaderInfoLog)
+		          : kind == gl_log_kind::program ? GLF(GetProgramInfoLog)
+		                                         : GLF(GetTranslatedShaderSourceANGLE);
 		if(!f) return in.cx.str("");
 
 		reinterpret_cast<void(WINAPI*)(uint32_t, int32_t, int32_t*, char*)>(f)(name, len, &got, out.data());
@@ -799,23 +864,23 @@ namespace yurba::html::js
 		return in.cx.str(out);
 	}
 
-	// kind: 0 attrib, 1 uniform, 2 frag data location, 3 uniform block index
 	value engine::impl::n_gl_loc(const args& in)
 	{
 		gl_use r = webgl_of(self(in.cx), in);
 		if(!r || in.argc < 4) return in.cx.int32(-1);
 
-		int32_t kind = int_arg(in, 1);
+		const auto kind = static_cast<gl_loc_kind>(int_arg(in, 1));
 		uint32_t prog = (uint32_t) int_arg(in, 2);
 		std::string name = in.cx.to_string(in[3]);
 
-		void* f = kind == 0   ? GLF(GetAttribLocation)
-		          : kind == 1 ? GLF(GetUniformLocation)
-		          : kind == 2 ? GLF(GetFragDataLocation)
-		                      : GLF(GetUniformBlockIndex);
+		void* f = kind == gl_loc_kind::attrib      ? GLF(GetAttribLocation)
+		          : kind == gl_loc_kind::uniform   ? GLF(GetUniformLocation)
+		          : kind == gl_loc_kind::frag_data ? GLF(GetFragDataLocation)
+		                                           : GLF(GetUniformBlockIndex);
 		if(!f) return in.cx.int32(-1);
 
-		if(kind == 3) return in.cx.num((double) reinterpret_cast<uint32_t(WINAPI*)(uint32_t, const char*)>(f)(prog, name.c_str()));
+		if(kind == gl_loc_kind::uniform_block)
+			return in.cx.num((double) reinterpret_cast<uint32_t(WINAPI*)(uint32_t, const char*)>(f)(prog, name.c_str()));
 		return in.cx.int32(reinterpret_cast<int32_t(WINAPI*)(uint32_t, const char*)>(f)(prog, name.c_str()));
 	}
 
@@ -830,23 +895,23 @@ namespace yurba::html::js
 		return value();
 	}
 
-	// [size, type, name]; kind: 0 attribute, 1 uniform, 2 feedback varying, 3 block name (a string)
+	// [size, type, name]; the name alone for a uniform block
 	value engine::impl::n_gl_active(const args& in)
 	{
 		gl_use r = webgl_of(self(in.cx), in);
 		if(!r) return value::null();
 
-		int32_t kind = int_arg(in, 1);
+		const auto kind = static_cast<gl_active_kind>(int_arg(in, 1));
 		uint32_t prog = (uint32_t) int_arg(in, 2);
 		uint32_t index = (uint32_t) int_arg(in, 3);
 
 		auto get_prog = reinterpret_cast<void(WINAPI*)(uint32_t, uint32_t, int32_t*)>(GLF(GetProgramiv));
 		int32_t max_len = 0;
 
-		if(kind == 3)
+		if(kind == gl_active_kind::uniform_block_name)
 		{
 			auto blockiv = reinterpret_cast<void(WINAPI*)(uint32_t, uint32_t, uint32_t, int32_t*)>(GLF(GetActiveUniformBlockiv));
-			if(blockiv) blockiv(prog, index, 0x8A41 /* UNIFORM_BLOCK_NAME_LENGTH */, &max_len);
+			if(blockiv) blockiv(prog, index, GL_UNIFORM_BLOCK_NAME_LENGTH, &max_len);
 
 			auto f = reinterpret_cast<void(WINAPI*)(uint32_t, uint32_t, int32_t, int32_t*, char*)>(GLF(GetActiveUniformBlockName));
 			if(!f || max_len <= 0) return value::null();
@@ -858,7 +923,11 @@ namespace yurba::html::js
 			return in.cx.str(name);
 		}
 
-		get_prog(prog, kind == 0 ? 0x8B8A : kind == 1 ? 0x8B87 : 0x8C76, &max_len);
+		get_prog(prog,
+		         kind == gl_active_kind::attrib    ? GL_ACTIVE_ATTRIBUTE_MAX_LENGTH
+		         : kind == gl_active_kind::uniform ? GL_ACTIVE_UNIFORM_MAX_LENGTH
+		                                           : GL_TRANSFORM_FEEDBACK_VARYING_MAX_LENGTH,
+		         &max_len);
 		if(max_len <= 0) max_len = 256;
 
 		std::string name(size_t(max_len), '\0');
@@ -866,7 +935,9 @@ namespace yurba::html::js
 		int32_t size = 0;
 		uint32_t type = 0;
 
-		void* f = kind == 0 ? GLF(GetActiveAttrib) : kind == 1 ? GLF(GetActiveUniform) : GLF(GetTransformFeedbackVarying);
+		void* f = kind == gl_active_kind::attrib    ? GLF(GetActiveAttrib)
+		          : kind == gl_active_kind::uniform ? GLF(GetActiveUniform)
+		                                            : GLF(GetTransformFeedbackVarying);
 		if(!f) return value::null();
 
 		reinterpret_cast<void(WINAPI*)(uint32_t, uint32_t, int32_t, int32_t*, int32_t*, uint32_t*, char*)>(f)(prog, index, max_len, &got,
@@ -882,33 +953,32 @@ namespace yurba::html::js
 		return ret;
 	}
 
-	// kind: 0 int, 1 float, 2 bool, 3 int64, 4 unsigned
 	value engine::impl::n_gl_get(const args& in)
 	{
 		gl_use r = webgl_of(self(in.cx), in);
 		if(!r) return value::null();
 
-		int32_t kind = int_arg(in, 1);
+		const auto kind = static_cast<gl_get_kind>(int_arg(in, 1));
 		int32_t count = std::max(1, std::min(int_arg(in, 3, 1), 4096));
 		uint32_t pname = (uint32_t) int_arg(in, 2);
 
 		value ret = in.cx.array();
 
-		if(kind == 1)
+		if(kind == gl_get_kind::real)
 		{
 			std::vector<float> v(size_t(count) + 4, 0.0f);
 			reinterpret_cast<void(WINAPI*)(uint32_t, float*)>(GLF(GetFloatv))(pname, v.data());
 			for(int i = 0; i < count; i++)
 				in.cx.set_index(ret, (uint32_t) i, in.cx.num(v[size_t(i)]));
 		}
-		else if(kind == 2)
+		else if(kind == gl_get_kind::boolean)
 		{
 			std::vector<unsigned char> v(size_t(count) + 4, 0);
 			reinterpret_cast<void(WINAPI*)(uint32_t, unsigned char*)>(GLF(GetBooleanv))(pname, v.data());
 			for(int i = 0; i < count; i++)
 				in.cx.set_index(ret, (uint32_t) i, value::boolean(v[size_t(i)] != 0));
 		}
-		else if(kind == 3)
+		else if(kind == gl_get_kind::integer64)
 		{
 			std::vector<int64_t> v(size_t(count) + 4, 0);
 			if(GLF(GetInteger64v)) reinterpret_cast<void(WINAPI*)(uint32_t, int64_t*)>(GLF(GetInteger64v))(pname, v.data());
@@ -920,7 +990,9 @@ namespace yurba::html::js
 			std::vector<int32_t> v(size_t(count) + 4, 0);
 			reinterpret_cast<void(WINAPI*)(uint32_t, int32_t*)>(GLF(GetIntegerv))(pname, v.data());
 			for(int i = 0; i < count; i++)
-				in.cx.set_index(ret, (uint32_t) i, in.cx.num(kind == 4 ? (double) (uint32_t) v[size_t(i)] : (double) v[size_t(i)]));
+				in.cx.set_index(
+					ret, (uint32_t) i,
+					in.cx.num(kind == gl_get_kind::unsigned_integer ? (double) (uint32_t) v[size_t(i)] : (double) v[size_t(i)]));
 		}
 
 		return ret;
@@ -935,7 +1007,7 @@ namespace yurba::html::js
 		return s ? in.cx.str(s) : value::null();
 	}
 
-	// getters shaped fn(a, [b, [c,]] out); kind: 0 int, 1 float, 2 unsigned, 3 int64
+	// getters shaped fn(a, [b, [c,]] out)
 	value engine::impl::n_gl_getv(const args& in)
 	{
 		gl_use r = webgl_of(self(in.cx), in);
@@ -944,7 +1016,7 @@ namespace yurba::html::js
 		int32_t fn = int_arg(in, 1);
 		int32_t nargs = int_arg(in, 2);
 		int32_t count = std::max(1, std::min(int_arg(in, 6, 1), 4096));
-		int32_t kind = int_arg(in, 7);
+		const auto kind = static_cast<gl_getv_kind>(int_arg(in, 7));
 
 		void* f = gl_fn_checked(fn);
 		if(!f) return value::null();
@@ -968,10 +1040,10 @@ namespace yurba::html::js
 		value ret = in.cx.array();
 		for(int i = 0; i < count; i++)
 		{
-			double v = kind == 1   ? (double) reinterpret_cast<float*>(out)[i]
-			           : kind == 2 ? (double) reinterpret_cast<uint32_t*>(out)[i]
-			           : kind == 3 ? (double) reinterpret_cast<int64_t*>(out)[i]
-			                       : (double) reinterpret_cast<int32_t*>(out)[i];
+			double v = kind == gl_getv_kind::real               ? (double) reinterpret_cast<float*>(out)[i]
+			           : kind == gl_getv_kind::unsigned_integer ? (double) reinterpret_cast<uint32_t*>(out)[i]
+			           : kind == gl_getv_kind::integer64        ? (double) reinterpret_cast<int64_t*>(out)[i]
+			                                                    : (double) reinterpret_cast<int32_t*>(out)[i];
 			in.cx.set_index(ret, (uint32_t) i, in.cx.num(v));
 		}
 
@@ -1029,7 +1101,7 @@ namespace yurba::html::js
 		{
 			if(len < 0)
 			{
-				r->ctx->synthesize_error(0x0501);
+				r->ctx->synthesize_error(GL_INVALID_VALUE);
 				return value();
 			}
 			f(target, (intptr_t) len, nullptr, usage);
@@ -1040,7 +1112,7 @@ namespace yurba::html::js
 		size_t size = 0;
 		if(!bytes_part(in, 2, off, len, data, size))
 		{
-			r->ctx->synthesize_error(0x0501);
+			r->ctx->synthesize_error(GL_INVALID_VALUE);
 			return value();
 		}
 
@@ -1061,7 +1133,7 @@ namespace yurba::html::js
 		size_t size = 0;
 		if(!bytes_part(in, 3, (int64_t) num_arg(in, 4), (int64_t) num_arg(in, 5, -1), data, size))
 		{
-			r->ctx->synthesize_error(0x0501);
+			r->ctx->synthesize_error(GL_INVALID_VALUE);
 			return value();
 		}
 
@@ -1083,14 +1155,14 @@ namespace yurba::html::js
 		size_t size = 0;
 		if(!bytes_part(in, 3, (int64_t) num_arg(in, 4), (int64_t) num_arg(in, 5, -1), data, size))
 		{
-			r->ctx->synthesize_error(0x0501);
+			r->ctx->synthesize_error(GL_INVALID_VALUE);
 			return value();
 		}
 
 		if(!size) return value();
 
 		void* p = reinterpret_cast<void*(WINAPI*) (uint32_t, intptr_t, intptr_t, uint32_t)>(GLF(MapBufferRange))(
-			target, src_offset, (intptr_t) size, 0x0001 /* MAP_READ_BIT */);
+			target, src_offset, (intptr_t) size, GL_MAP_READ_BIT);
 		if(!p) return value();
 
 		memcpy(data, p, size);
@@ -1103,59 +1175,59 @@ namespace yurba::html::js
 		int comps = 0;
 		switch(format)
 		{
-		case 0x1906:
-		case 0x1909:
-		case 0x1903:
-		case 0x8D94:
-		case 0x1902:
+		case GL_ALPHA:
+		case GL_LUMINANCE:
+		case GL_RED:
+		case GL_RED_INTEGER:
+		case GL_DEPTH_COMPONENT:
 			comps = 1;
-			break; // ALPHA LUMINANCE RED RED_INTEGER DEPTH
-		case 0x190A:
-		case 0x8227:
-		case 0x8228:
-		case 0x84F9:
+			break;
+		case GL_LUMINANCE_ALPHA:
+		case GL_RG:
+		case GL_RG_INTEGER:
+		case GL_DEPTH_STENCIL:
 			comps = 2;
 			break; // LUMINANCE_ALPHA RG RG_INTEGER DEPTH_STENCIL
-		case 0x1907:
-		case 0x8D98:
-		case 0x8C40:
+		case GL_RGB:
+		case GL_RGB_INTEGER:
+		case GL_SRGB:
 			comps = 3;
-			break; // RGB RGB_INTEGER SRGB
-		case 0x1908:
-		case 0x8D99:
-		case 0x8C42:
-		case 0x80E1:
+			break;
+		case GL_RGBA:
+		case GL_RGBA_INTEGER:
+		case GL_SRGB_ALPHA_EXT:
+		case GL_BGRA_EXT:
 			comps = 4;
-			break; // RGBA RGBA_INTEGER SRGB_ALPHA BGRA
+			break;
 		default:
 			return 0;
 		}
 
 		switch(type)
 		{
-		case 0x1400:
-		case 0x1401:
-			return comps; // BYTE UNSIGNED_BYTE
-		case 0x1402:
-		case 0x1403:
-		case 0x140B:
-		case 0x8D61:
-			return comps * 2; // SHORT UNSIGNED_SHORT HALF_FLOAT(_OES)
-		case 0x1404:
-		case 0x1405:
-		case 0x1406:
-			return comps * 4; // INT UNSIGNED_INT FLOAT
-		case 0x8363:
-		case 0x8033:
-		case 0x8034:
-			return 2; // 5_6_5 4_4_4_4 5_5_5_1
-		case 0x8368:
-		case 0x8C3B:
-		case 0x8C3E:
-		case 0x84FA:
-			return 4; // 2_10_10_10_REV 10F_11F_11F_REV 5_9_9_9_REV 24_8
-		case 0x8DAD:
-			return 8; // FLOAT_32_UNSIGNED_INT_24_8_REV
+		case GL_BYTE:
+		case GL_UNSIGNED_BYTE:
+			return comps;
+		case GL_SHORT:
+		case GL_UNSIGNED_SHORT:
+		case GL_HALF_FLOAT:
+		case GL_HALF_FLOAT_OES:
+			return comps * 2;
+		case GL_INT:
+		case GL_UNSIGNED_INT:
+		case GL_FLOAT:
+			return comps * 4;
+		case GL_UNSIGNED_SHORT_5_6_5:
+		case GL_UNSIGNED_SHORT_4_4_4_4:
+		case GL_UNSIGNED_SHORT_5_5_5_1:
+			return 2;
+		case GL_UNSIGNED_INT_2_10_10_10_REV:
+		case GL_UNSIGNED_INT_10F_11F_11F_REV:
+		case GL_UNSIGNED_INT_5_9_9_9_REV:
+		case GL_UNSIGNED_INT_24_8:
+			return 4;
+		case GL_FLOAT_32_UNSIGNED_INT_24_8_REV:
+			return 8;
 		}
 		return 0;
 	}
@@ -1188,7 +1260,7 @@ namespace yurba::html::js
 	                                  bool straight, std::vector<uint8_t>& out)
 	{
 		int bpp = gl_pixel_bytes(format, type);
-		if(bpp <= 0 || format == 0x1902 || format == 0x84F9) return false; // a picture has no depth or stencil
+		if(bpp <= 0 || format == GL_DEPTH_COMPONENT || format == GL_DEPTH_STENCIL) return false; // a picture has no depth or stencil
 
 		out.assign(size_t(w) * h * bpp, 0);
 
@@ -1223,26 +1295,26 @@ namespace yurba::html::js
 
 				switch(format)
 				{
-				case 0x1906:
+				case GL_ALPHA:
 					c[n++] = a;
 					break;
-				case 0x1909:
-				case 0x1903:
-				case 0x8D94:
+				case GL_LUMINANCE:
+				case GL_RED:
+				case GL_RED_INTEGER:
 					c[n++] = lum;
 					break;
-				case 0x190A:
+				case GL_LUMINANCE_ALPHA:
 					c[n++] = lum;
 					c[n++] = a;
 					break;
-				case 0x8227:
-				case 0x8228:
+				case GL_RG:
+				case GL_RG_INTEGER:
 					c[n++] = rr;
 					c[n++] = gg;
 					break;
-				case 0x1907:
-				case 0x8D98:
-				case 0x8C40:
+				case GL_RGB:
+				case GL_RGB_INTEGER:
+				case GL_SRGB:
 					c[n++] = rr;
 					c[n++] = gg;
 					c[n++] = bb;
@@ -1262,35 +1334,35 @@ namespace yurba::html::js
 
 				switch(type)
 				{
-				case 0x1401:
+				case GL_UNSIGNED_BYTE:
 					for(int i = 0; i < n; i++)
 						dst[i] = u8(c[i]);
 					break;
-				case 0x1406:
+				case GL_FLOAT:
 					memcpy(dst, c, size_t(n) * 4);
 					break;
-				case 0x140B:
-				case 0x8D61:
+				case GL_HALF_FLOAT:
+				case GL_HALF_FLOAT_OES:
 					for(int i = 0; i < n; i++)
 					{
 						uint16_t hv = half_of(c[i]);
 						memcpy(dst + i * 2, &hv, 2);
 					}
 					break;
-				case 0x8363:
+				case GL_UNSIGNED_SHORT_5_6_5:
 				{
 					uint16_t v = (uint16_t) ((std::lround(c[0] * 31) << 11) | (std::lround(c[1] * 63) << 5) | std::lround(c[2] * 31));
 					memcpy(dst, &v, 2);
 				}
 				break;
-				case 0x8033:
+				case GL_UNSIGNED_SHORT_4_4_4_4:
 				{
 					uint16_t v = (uint16_t) ((std::lround(c[0] * 15) << 12) | (std::lround(c[1] * 15) << 8) |
 					                         (std::lround(c[2] * 15) << 4) | std::lround(c[3] * 15));
 					memcpy(dst, &v, 2);
 				}
 				break;
-				case 0x8034:
+				case GL_UNSIGNED_SHORT_5_5_5_1:
 				{
 					uint16_t v = (uint16_t) ((std::lround(c[0] * 31) << 11) | (std::lround(c[1] * 31) << 6) |
 					                         (std::lround(c[2] * 31) << 1) | (c[3] >= 0.5f ? 1 : 0));
@@ -1310,9 +1382,9 @@ namespace yurba::html::js
 	static void flip_premultiply(std::vector<uint8_t>& converted, int64_t w, int64_t h, int64_t d, size_t row, uint32_t format,
 	                             uint32_t type, int32_t flags)
 	{
-		if((flags & 2) && type == 0x1401 && (format == 0x1908 || format == 0x190A))
+		if((flags & 2) && type == GL_UNSIGNED_BYTE && (format == GL_RGBA || format == GL_LUMINANCE_ALPHA))
 		{
-			int comps = format == 0x1908 ? 4 : 2;
+			int comps = format == GL_RGBA ? 4 : 2;
 			for(size_t img = 0; img < size_t(d); img++)
 				for(size_t y = 0; y < size_t(h); y++)
 				{
@@ -1408,10 +1480,10 @@ namespace yurba::html::js
 			// without a bound unpack buffer GL would treat the offset as a pointer
 			int32_t unpack = 0;
 			if(r->ctx->attrs().webgl2)
-				reinterpret_cast<void(WINAPI*)(uint32_t, int32_t*)>(GLF(GetIntegerv))(0x88EF /* PIXEL_UNPACK_BUFFER_BINDING */, &unpack);
+				reinterpret_cast<void(WINAPI*)(uint32_t, int32_t*)>(GLF(GetIntegerv))(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack);
 			if(!unpack)
 			{
-				r->ctx->synthesize_error(0x0502);
+				r->ctx->synthesize_error(GL_INVALID_OPERATION);
 				return value();
 			}
 
@@ -1424,7 +1496,7 @@ namespace yurba::html::js
 			size_t sz = 0;
 			if(!bytes_part(in, 3, (int64_t) num_arg(in, 4), (int64_t) num_arg(in, 5, -1), p, sz))
 			{
-				r->ctx->synthesize_error(0x0501);
+				r->ctx->synthesize_error(GL_INVALID_VALUE);
 				return value();
 			}
 
@@ -1436,12 +1508,12 @@ namespace yurba::html::js
 				// the page picks w and h in WebGL 2
 				if(w < 0 || h < 0 || w > 0x7FFFFFFF || h > 0x7FFFFFFF || uint64_t(w) * uint64_t(h) > sz / 4 || kind >= 4)
 				{
-					r->ctx->synthesize_error(0x0501);
+					r->ctx->synthesize_error(GL_INVALID_VALUE);
 					return value();
 				}
 				if(!gl_convert_dom(p, (int) w, (int) h, format, type, (flags & 2) != 0, (flags & 1) != 0, (flags & 8) != 0, converted))
 				{
-					r->ctx->synthesize_error(0x0502);
+					r->ctx->synthesize_error(GL_INVALID_OPERATION);
 					return value();
 				}
 
@@ -1453,7 +1525,7 @@ namespace yurba::html::js
 			{
 				// flipY/premultiply for a view; rows honor UNPACK_ALIGNMENT
 				int32_t align = 4;
-				reinterpret_cast<void(WINAPI*)(uint32_t, int32_t*)>(GLF(GetIntegerv))(0x0CF5, &align);
+				reinterpret_cast<void(WINAPI*)(uint32_t, int32_t*)>(GLF(GetIntegerv))(GL_UNPACK_ALIGNMENT, &align);
 
 				int bpp = gl_pixel_bytes(format, type);
 				size_t row =
@@ -1560,10 +1632,10 @@ namespace yurba::html::js
 			// without a bound pack buffer GL would write through the offset
 			int32_t pack = 0;
 			if(r->ctx->attrs().webgl2)
-				reinterpret_cast<void(WINAPI*)(uint32_t, int32_t*)>(GLF(GetIntegerv))(0x88ED /* PIXEL_PACK_BUFFER_BINDING */, &pack);
+				reinterpret_cast<void(WINAPI*)(uint32_t, int32_t*)>(GLF(GetIntegerv))(GL_PIXEL_PACK_BUFFER_BINDING, &pack);
 			if(!pack)
 			{
-				r->ctx->synthesize_error(0x0502);
+				r->ctx->synthesize_error(GL_INVALID_OPERATION);
 				return value();
 			}
 
@@ -1576,7 +1648,7 @@ namespace yurba::html::js
 		size_t size = 0;
 		if(!bytes_part(in, 7, (int64_t) num_arg(in, 8), -1, data, size))
 		{
-			r->ctx->synthesize_error(0x0501);
+			r->ctx->synthesize_error(GL_INVALID_VALUE);
 			return value();
 		}
 
@@ -1594,7 +1666,7 @@ namespace yurba::html::js
 			int bpp = gl_pixel_bytes(format, type);
 			if(bpp <= 0 || size < size_t(std::max(0, w)) * size_t(std::max(0, h)) * size_t(bpp))
 			{
-				r->ctx->synthesize_error(0x0502);
+				r->ctx->synthesize_error(GL_INVALID_OPERATION);
 				return value();
 			}
 
@@ -1622,41 +1694,50 @@ namespace yurba::html::js
 		size_t size = 0;
 		if(in.argc < 4 || !bytes_view(in, in[3], data, size)) return value();
 
-		static const int comps[] = {1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4, 4, 9, 16, 6, 6, 8, 8, 12, 12};
-		static const int fns[] = {GLI_Uniform1fv,         GLI_Uniform2fv,         GLI_Uniform3fv,         GLI_Uniform4fv,
-		                          GLI_Uniform1iv,         GLI_Uniform2iv,         GLI_Uniform3iv,         GLI_Uniform4iv,
-		                          GLI_Uniform1uiv,        GLI_Uniform2uiv,        GLI_Uniform3uiv,        GLI_Uniform4uiv,
-		                          GLI_UniformMatrix2fv,   GLI_UniformMatrix3fv,   GLI_UniformMatrix4fv,   GLI_UniformMatrix2x3fv,
-		                          GLI_UniformMatrix3x2fv, GLI_UniformMatrix2x4fv, GLI_UniformMatrix4x2fv, GLI_UniformMatrix3x4fv,
-		                          GLI_UniformMatrix4x3fv};
+		// by the kind 16-webgl.js gives uniformv()
+		struct uniform_kind
+		{
+				int function;
+				int components; // of one value
+		};
 
-		if(kind < 0 || kind > 20) return value();
+		static const uniform_kind kinds[] = {
+			{GLI_Uniform1fv, 1},          {GLI_Uniform2fv, 2},         {GLI_Uniform3fv, 3},         {GLI_Uniform4fv, 4},
+			{GLI_Uniform1iv, 1},          {GLI_Uniform2iv, 2},         {GLI_Uniform3iv, 3},         {GLI_Uniform4iv, 4},
+			{GLI_Uniform1uiv, 1},         {GLI_Uniform2uiv, 2},        {GLI_Uniform3uiv, 3},        {GLI_Uniform4uiv, 4},
+			{GLI_UniformMatrix2fv, 4},    {GLI_UniformMatrix3fv, 9},   {GLI_UniformMatrix4fv, 16},  {GLI_UniformMatrix2x3fv, 6},
+			{GLI_UniformMatrix3x2fv, 6},  {GLI_UniformMatrix2x4fv, 8}, {GLI_UniformMatrix4x2fv, 8}, {GLI_UniformMatrix3x4fv, 12},
+			{GLI_UniformMatrix4x3fv, 12},
+		};
+		constexpr int k_first_matrix = 12;
+
+		if(kind < 0 || kind >= (int) std::size(kinds)) return value();
 
 		size_t elems = size / 4;
 		size_t off = (size_t) std::max(0, src_offset);
 		size_t len = (size_t) std::max(0, src_length);
 		if(off > elems || (len && off + len > elems))
 		{
-			r->ctx->synthesize_error(0x0501);
+			r->ctx->synthesize_error(GL_INVALID_VALUE);
 			return value();
 		}
 
 		if(!len) len = elems - off;
 
-		int c = comps[kind];
+		int c = kinds[kind].components;
 		if(len == 0 || len % size_t(c))
 		{
-			r->ctx->synthesize_error(0x0501);
+			r->ctx->synthesize_error(GL_INVALID_VALUE);
 			return value();
 		}
 
-		void* f = gl_fns()[fns[kind]];
+		void* f = gl_fns()[kinds[kind].function];
 		if(!f) return value();
 
 		int32_t count = (int32_t) (len / size_t(c));
 		const void* p = data + off * 4;
 
-		if(kind >= 12)
+		if(kind >= k_first_matrix)
 			reinterpret_cast<void(WINAPI*)(int32_t, int32_t, unsigned char, const void*)>(f)(
 				loc, count, in.argc > 6 && in.cx.to_bool(in[6]) ? 1 : 0, p);
 		else
@@ -1665,13 +1746,12 @@ namespace yurba::html::js
 		return value();
 	}
 
-	// op: 0 drawBuffers, 1 drawBuffersWEBGL, 2 invalidateFramebuffer, 3 invalidateSubFramebuffer
 	value engine::impl::n_gl_enums(const args& in)
 	{
 		gl_use r = webgl_of(self(in.cx), in);
 		if(!r || in.argc < 3 || !in[2].is_array()) return value();
 
-		int32_t op = int_arg(in, 1);
+		const auto op = static_cast<gl_enums_op>(int_arg(in, 1));
 
 		std::vector<uint32_t> list;
 		int64_t n = std::min<int64_t>(64, in.cx.length(in[2]));
@@ -1682,17 +1762,17 @@ namespace yurba::html::js
 
 		switch(op)
 		{
-		case 0:
-		case 1:
-			if(void* f = op == 0 ? GLF(DrawBuffers) : GLF(DrawBuffersEXT))
+		case gl_enums_op::draw_buffers:
+		case gl_enums_op::draw_buffers_webgl:
+			if(void* f = op == gl_enums_op::draw_buffers ? GLF(DrawBuffers) : GLF(DrawBuffersEXT))
 				reinterpret_cast<void(WINAPI*)(int32_t, const uint32_t*)>(f)(count, list.data());
 			break;
-		case 2:
+		case gl_enums_op::invalidate:
 			if(GLF(InvalidateFramebuffer))
 				reinterpret_cast<void(WINAPI*)(uint32_t, int32_t, const uint32_t*)>(GLF(InvalidateFramebuffer))((uint32_t) int_arg(in, 3),
 				                                                                                                count, list.data());
 			break;
-		case 3:
+		case gl_enums_op::invalidate_sub:
 			if(GLF(InvalidateSubFramebuffer))
 				reinterpret_cast<void(WINAPI*)(uint32_t, int32_t, const uint32_t*, int32_t, int32_t, int32_t, int32_t)>(
 					GLF(InvalidateSubFramebuffer))((uint32_t) int_arg(in, 3), count, list.data(), int_arg(in, 4), int_arg(in, 5),
@@ -1702,13 +1782,12 @@ namespace yurba::html::js
 		return value();
 	}
 
-	// kind: 0 fv, 1 iv, 2 uiv
 	value engine::impl::n_gl_clear_bufferv(const args& in)
 	{
 		gl_use r = webgl_of(self(in.cx), in);
 		if(!r) return value();
 
-		int32_t kind = int_arg(in, 1);
+		const auto kind = static_cast<gl_clear_kind>(int_arg(in, 1));
 
 		// Convert numbers first; valueOf could detach the buffer.
 		uint32_t buffer = (uint32_t) int_arg(in, 2);
@@ -1720,27 +1799,28 @@ namespace yurba::html::js
 		if(in.argc < 5 || !bytes_view(in, in[4], data, size)) return value();
 
 		// color needs 4 values, depth or stencil 1
-		size_t need = buffer == 0x1800 /* COLOR */ ? 16 : 4;
+		size_t need = buffer == GL_COLOR ? 16 : 4;
 		if(off > size || size - off < need)
 		{
-			r->ctx->synthesize_error(0x0501);
+			r->ctx->synthesize_error(GL_INVALID_VALUE);
 			return value();
 		}
 
-		void* f = kind == 0 ? GLF(ClearBufferfv) : kind == 1 ? GLF(ClearBufferiv) : GLF(ClearBufferuiv);
+		void* f = kind == gl_clear_kind::real      ? GLF(ClearBufferfv)
+		          : kind == gl_clear_kind::integer ? GLF(ClearBufferiv)
+		                                           : GLF(ClearBufferuiv);
 		if(f) reinterpret_cast<void(WINAPI*)(uint32_t, int32_t, const void*)>(f)(buffer, drawbuffer, data + off);
 
 		if(r->draw_fb == 0) r->ctx->set_dirty();
 		return value();
 	}
 
-	// op: 0 transformFeedbackVaryings, 1 getUniformIndices
 	value engine::impl::n_gl_strings(const args& in)
 	{
 		gl_use r = webgl_of(self(in.cx), in);
 		if(!r || in.argc < 4 || !in[3].is_array()) return value::null();
 
-		int32_t op = int_arg(in, 1);
+		const auto op = static_cast<gl_strings_op>(int_arg(in, 1));
 		uint32_t prog = (uint32_t) int_arg(in, 2);
 
 		std::vector<std::string> names;
@@ -1752,7 +1832,7 @@ namespace yurba::html::js
 		for(auto& s : names)
 			ptrs.push_back(s.c_str());
 
-		if(op == 0)
+		if(op == gl_strings_op::feedback_varyings)
 		{
 			if(GLF(TransformFeedbackVaryings))
 				reinterpret_cast<void(WINAPI*)(uint32_t, int32_t, const char* const*, uint32_t)>(GLF(TransformFeedbackVaryings))(
@@ -1791,13 +1871,12 @@ namespace yurba::html::js
 		return ret;
 	}
 
-	// op: 0 fence, 1 clientWait, 2 wait, 3 delete, 4 isSync, 5 getSyncParameter
 	value engine::impl::n_gl_sync(const args& in)
 	{
 		gl_use r = webgl_of(self(in.cx), in);
 		if(!r || !GLF(FenceSync)) return value();
 
-		int32_t op = int_arg(in, 1);
+		const auto op = static_cast<gl_sync_op>(int_arg(in, 1));
 		int32_t sid = int_arg(in, 2);
 
 		auto it = r->syncs.find(sid);
@@ -1805,7 +1884,7 @@ namespace yurba::html::js
 
 		switch(op)
 		{
-		case 0:
+		case gl_sync_op::fence:
 		{
 			void* sync =
 				reinterpret_cast<void*(WINAPI*) (uint32_t, uint32_t)>(GLF(FenceSync))((uint32_t) int_arg(in, 3), (uint32_t) int_arg(in, 4));
@@ -1815,23 +1894,23 @@ namespace yurba::html::js
 			r->syncs[id] = sync;
 			return in.cx.int32(id);
 		}
-		case 1:
-			if(!s) return in.cx.num(0x911D /* WAIT_FAILED */);
+		case gl_sync_op::client_wait:
+			if(!s) return in.cx.num(GL_WAIT_FAILED);
 			return in.cx.num((double) reinterpret_cast<uint32_t(WINAPI*)(void*, uint32_t, uint64_t)>(GLF(ClientWaitSync))(
 				s, (uint32_t) int_arg(in, 3), (uint64_t) std::max(0.0, num_arg(in, 4))));
-		case 2:
+		case gl_sync_op::wait:
 			if(s) reinterpret_cast<void(WINAPI*)(void*, uint32_t, uint64_t)>(GLF(WaitSync))(s, 0, 0xFFFFFFFFFFFFFFFFull);
 			return value();
-		case 3:
+		case gl_sync_op::del:
 			if(s)
 			{
 				reinterpret_cast<void(WINAPI*)(void*)>(GLF(DeleteSync))(s);
 				r->syncs.erase(it);
 			}
 			return value();
-		case 4:
+		case gl_sync_op::is:
 			return value::boolean(s && reinterpret_cast<unsigned char(WINAPI*)(void*)>(GLF(IsSync))(s) != 0);
-		case 5:
+		case gl_sync_op::parameter:
 		{
 			if(!s) return value::null();
 
@@ -1878,18 +1957,17 @@ namespace yurba::html::js
 		return ret;
 	}
 
-	// op: 0 arrays, 1 arrays instanced, 2 elements, 3 elements instanced
 	value engine::impl::n_gl_multi_draw(const args& in)
 	{
 		gl_use r = webgl_of(self(in.cx), in);
 		if(!r) return value();
 
-		int32_t op = int_arg(in, 1);
+		const auto op = static_cast<gl_multi_draw_op>(int_arg(in, 1));
 		int32_t count = int_arg(in, 7);
 		uint32_t mode = (uint32_t) int_arg(in, 2);
 
 		// Convert numbers first; valueOf could detach the lists' buffers.
-		uint32_t type = op >= 2 ? (uint32_t) int_arg(in, 4) : 0;
+		uint32_t type = op >= gl_multi_draw_op::elements ? (uint32_t) int_arg(in, 4) : 0;
 
 		auto list = [&](int k, size_t need) -> const int32_t*
 		{
@@ -1905,7 +1983,7 @@ namespace yurba::html::js
 
 		switch(op)
 		{
-		case 0:
+		case gl_multi_draw_op::arrays:
 		{
 			auto a = list(3, n);
 			auto b = list(4, n);
@@ -1914,7 +1992,7 @@ namespace yurba::html::js
 				                                                                                                              count);
 			break;
 		}
-		case 1:
+		case gl_multi_draw_op::arrays_instanced:
 		{
 			auto a = list(3, n);
 			auto b = list(4, n);
@@ -1924,22 +2002,22 @@ namespace yurba::html::js
 					GLF(MultiDrawArraysInstancedANGLE))(mode, a, b, c, count);
 			break;
 		}
-		case 2:
-		case 3:
+		case gl_multi_draw_op::elements:
+		case gl_multi_draw_op::elements_instanced:
 		{
 			auto a = list(3, n);
 			auto c = list(5, n);
-			auto d = op == 3 ? list(6, n) : nullptr;
-			if(!a || !c || (op == 3 && !d)) break;
+			auto d = op == gl_multi_draw_op::elements_instanced ? list(6, n) : nullptr;
+			if(!a || !c || (op == gl_multi_draw_op::elements_instanced && !d)) break;
 
 			std::vector<const void*> offsets(n);
 			for(size_t i = 0; i < n; i++)
 				offsets[i] = reinterpret_cast<const void*>((intptr_t) c[i]);
 
-			if(op == 2 && GLF(MultiDrawElementsANGLE))
+			if(op == gl_multi_draw_op::elements && GLF(MultiDrawElementsANGLE))
 				reinterpret_cast<void(WINAPI*)(uint32_t, const int32_t*, uint32_t, const void* const*, int32_t)>(
 					GLF(MultiDrawElementsANGLE))(mode, a, type, offsets.data(), count);
-			else if(op == 3 && GLF(MultiDrawElementsInstancedANGLE))
+			else if(op == gl_multi_draw_op::elements_instanced && GLF(MultiDrawElementsInstancedANGLE))
 				reinterpret_cast<void(WINAPI*)(uint32_t, const int32_t*, uint32_t, const void* const*, const int32_t*, int32_t)>(
 					GLF(MultiDrawElementsInstancedANGLE))(mode, a, type, offsets.data(), d, count);
 			break;

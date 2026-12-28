@@ -1,4 +1,5 @@
 #include "js_engine_impl.h"
+#include "js_codes.h"
 #include <yurba/html/json.h>
 
 namespace yurba::html::js
@@ -932,21 +933,21 @@ namespace yurba::html::js
 		hook("media", 4, args);
 	}
 
-	// code: 1 source ended, 2 script processor input, 3 offline render done, 4 decode done, 5 audible changed
 	void engine::impl::audio_event(const net_event& e)
 	{
-		if(e.code == 5)
+		const auto what = static_cast<wa_event>(e.code);
+		if(what == wa_event::audible_changed)
 		{
 			update_audible();
 			return;
 		}
 
-		if((e.code == 3 || e.code == 4) && audio_jobs > 0) audio_jobs--;
+		if((what == wa_event::offline_done || what == wa_event::decoded) && audio_jobs > 0) audio_jobs--;
 
 		context ctx = cx();
 		std::vector<value> args = {ctx.int32(e.op), ctx.int32(e.code), ctx.int32(e.sb)};
 
-		if(e.code == 2 || e.code == 3 || e.code == 4)
+		if(what == wa_event::script_input || what == wa_event::offline_done || what == wa_event::decoded)
 		{
 			if(!e.text.empty())
 				args.push_back(ctx.str(e.text));
@@ -1513,25 +1514,25 @@ namespace yurba::html::js
 	{
 		impl* m = self(in.cx);
 		int id = int_arg(in, 0);
-		int op = int_arg(in, 1);
+		const auto op = static_cast<recorder_call>(int_arg(in, 1));
 
 		auto it = m->recorders.find(id);
 		if(it == m->recorders.end()) return value::boolean(false);
 
 		switch(op)
 		{
-		case 0:
+		case recorder_call::start:
 			return value::boolean(it->second->start());
-		case 1:
+		case recorder_call::flush:
 			it->second->flush();
 			break;
-		case 2:
+		case recorder_call::pause:
 			it->second->pause();
 			break;
-		case 3:
+		case recorder_call::resume:
 			it->second->resume();
 			break;
-		case 4:
+		case recorder_call::stop:
 			it->second->stop();
 			break;
 		}
@@ -1813,7 +1814,7 @@ namespace yurba::html::js
 		return value();
 	}
 
-	// op: 0 play, 1 pause, 2 seek (time, fast), 3 volume, 4 muted, 5 rate, 6 loop, 7 preload
+	// (media, media_call, value); seek: (media, seek, time, fast)
 	value engine::impl::n_media_call(const args& in)
 	{
 		impl* m = self(in.cx);
@@ -1823,31 +1824,31 @@ namespace yurba::html::js
 		double a = num_arg(in, 2);
 		double b = num_arg(in, 3);
 
-		switch(int_arg(in, 1, -1))
+		switch(static_cast<media_call>(int_arg(in, 1, -1)))
 		{
-		case 0:
+		case media_call::play:
 			player->play();
 			break;
-		case 1:
+		case media_call::pause:
 			player->pause();
 			break;
-		case 2:
+		case media_call::seek:
 			player->seek(a, b != 0);
 			if(impl::media_rec* r = m->media_of(media_id(in))) m->media_live(*r, 1500);
 			break;
-		case 3:
+		case media_call::volume:
 			player->set_volume(a);
 			break;
-		case 4:
+		case media_call::muted:
 			player->set_muted(a != 0);
 			break;
-		case 5:
+		case media_call::rate:
 			player->set_rate(a);
 			break;
-		case 6:
+		case media_call::loop:
 			player->set_loop(a != 0);
 			break;
-		case 7:
+		case media_call::preload:
 			player->set_preload(static_cast<int>(a));
 			break;
 		}
@@ -1894,8 +1895,7 @@ namespace yurba::html::js
 		return sb >= 0 ? in.cx.int32(sb) : in.cx.str(error);
 	}
 
-	// op: 0 remove buffer, 1 abort, 2 timestampOffset, 3 append window, 4 sequence mode, 5 remove range,
-	// 6 duration, 7 endOfStream, 8 readyState
+	// (media, source buffer, mse_call, value, value)
 	value engine::impl::n_mse_call(const args& in)
 	{
 		impl* m = self(in.cx);
@@ -1906,33 +1906,33 @@ namespace yurba::html::js
 		double a = num_arg(in, 3);
 		double b = num_arg(in, 4);
 
-		switch(int_arg(in, 2, -1))
+		switch(static_cast<mse_call>(int_arg(in, 2, -1)))
 		{
-		case 0:
+		case mse_call::remove_buffer:
 			player->remove_source_buffer(sb);
 			m->eme_streams.erase({media_id(in), sb});
 			break;
-		case 1:
+		case mse_call::abort:
 			player->abort(sb);
 			break;
-		case 2:
+		case mse_call::timestamp_offset:
 			player->set_timestamp_offset(sb, a);
 			break;
-		case 3:
+		case mse_call::append_window:
 			player->set_append_window(sb, a, b);
 			break;
-		case 4:
+		case mse_call::sequence_mode:
 			player->set_sequence_mode(sb, a != 0);
 			break;
-		case 5:
+		case mse_call::remove_range:
 			return value::boolean(player->remove(sb, a, b));
-		case 6:
+		case mse_call::duration:
 			player->set_duration(a);
 			break;
-		case 7:
+		case mse_call::end_of_stream:
 			player->end_of_stream(static_cast<int>(a));
 			break;
-		case 8:
+		case mse_call::source_state:
 			return in.cx.int32(player->source_state());
 		}
 		return value();
@@ -2128,12 +2128,12 @@ namespace yurba::html::js
 		ctx.g = std::make_shared<webaudio::graph>(rate, std::clamp<int32_t>(channels, 1, webaudio::max_channels), offline);
 
 		std::shared_ptr<net_inbox> inbox = m->inbox;
-		auto push = [inbox, id](int code, int node, std::string&& data, double number, bool flag)
+		auto push = [inbox, id](wa_event what, int node, std::string&& data, double number, bool flag)
 		{
 			net_event e;
 			e.op = id;
 			e.kind = net_event::k_audio;
-			e.code = code;
+			e.code = static_cast<int>(what);
 			e.sb = node;
 			e.data = std::move(data);
 			e.number = number;
@@ -2143,17 +2143,17 @@ namespace yurba::html::js
 
 		ctx.g->on_ended = [push](int node)
 		{
-			push(1, node, {}, 0, false);
+			push(wa_event::source_ended, node, {}, 0, false);
 		};
 
 		ctx.g->on_script = [push](int node, std::vector<std::vector<float>>&& data)
 		{
-			push(2, node, planar(data), double(data.size()), false);
+			push(wa_event::script_input, node, planar(data), double(data.size()), false);
 		};
 
 		ctx.g->on_audible = [push](bool on)
 		{
-			push(5, 0, {}, 0, on);
+			push(wa_event::audible_changed, 0, {}, 0, on);
 		};
 
 		impl* root = m->root_frame ? m->root_frame : m;
@@ -2200,7 +2200,7 @@ namespace yurba::html::js
 			return it == m->audio.end() ? nullptr : &it->second;
 		};
 
-		int op = int_arg(in, 1, -1);
+		const auto op = static_cast<wa_call>(int_arg(in, 1, -1));
 		auto i = [&](int k, int32_t def = 0)
 		{
 			return int_arg(in, k, def);
@@ -2212,12 +2212,12 @@ namespace yurba::html::js
 
 		switch(op)
 		{
-		case 0:
+		case wa_call::create:
 			return in.cx.int32(g.create(webaudio::node_type(i(2)), i(3, 1), i(4, 1), i(5, 2)));
-		case 1:
+		case wa_call::param:
 			g.set_param(i(2), i(3), d(4));
 			break;
-		case 2:
+		case wa_call::automate:
 		{
 			webaudio::automation e;
 			e.kind = webaudio::automation::kind_t(i(4));
@@ -2229,48 +2229,48 @@ namespace yurba::html::js
 			g.automate(i(2), i(3), std::move(e));
 			break;
 		}
-		case 3:
+		case wa_call::cancel:
 			g.cancel(i(2), i(3), d(4), i(5) != 0);
 			break;
-		case 4:
+		case wa_call::param_value:
 		{
 			auto s = g.shared(i(2));
 			int p = i(3);
 			return in.cx.num(s && p >= 0 && p < 8 ? double(s->params[p].load()) : 0);
 		}
-		case 5:
+		case wa_call::prop:
 			g.set_prop(i(2), i(3), d(4));
 			break;
-		case 6:
+		case wa_call::connect:
 			g.connect(i(2), i(3), i(4), i(5));
 			break;
-		case 7:
+		case wa_call::connect_param:
 			g.connect_param(i(2), i(3), i(4), i(5));
 			break;
-		case 8:
+		case wa_call::disconnect:
 			g.disconnect(i(2), i(3, -1), i(4), i(5, -1), i(6, -1));
 			break;
-		case 9:
+		case wa_call::start:
 			g.start(i(2), d(3), d(4), d(5, -1));
 			break;
-		case 10:
+		case wa_call::stop:
 			g.stop(i(2), d(3));
 			break;
-		case 11:
+		case wa_call::release:
 			g.release(i(2));
 			break;
-		case 12:
+		case wa_call::time:
 			return in.cx.num(g.current_time());
-		case 13:
+		case wa_call::running:
 			g.set_running(i(2) != 0);
 			break;
-		case 14:
+		case wa_call::close:
 		{
 			if(impl::audio_ctx* a = rec()) a->dev.reset();
 			m->audio.erase(ctx_id);
 			break;
 		}
-		case 15:
+		case wa_call::buffer:
 		{
 			int node = i(2);
 			int buffer = i(3);
@@ -2281,13 +2281,13 @@ namespace yurba::html::js
 			g.set_buffer(node, it == a->buffers.end() ? nullptr : it->second);
 			break;
 		}
-		case 24:
+		case wa_call::drop_buffer:
 		{
 			int buffer = i(2);
 			if(impl::audio_ctx* a = rec()) a->buffers.erase(buffer);
 			break;
 		}
-		case 23:
+		case wa_call::make_buffer:
 		{
 			auto data = std::make_shared<webaudio::buffer_data>();
 			data->sample_rate = d(2, g.sample_rate());
@@ -2320,14 +2320,14 @@ namespace yurba::html::js
 			a->buffers[id] = data;
 			return in.cx.int32(id);
 		}
-		case 16:
+		case wa_call::curve:
 		{
 			std::vector<float> curve;
 			floats_of(in, 3, curve);
 			g.set_curve(i(2), std::move(curve));
 			break;
 		}
-		case 17:
+		case wa_call::wave:
 		{
 			std::vector<float> re;
 			std::vector<float> im;
@@ -2336,7 +2336,7 @@ namespace yurba::html::js
 			g.set_periodic_wave(i(2), std::move(re), std::move(im), i(5, 1) != 0);
 			break;
 		}
-		case 18:
+		case wa_call::iir:
 		{
 			std::vector<float> ff;
 			std::vector<float> fb;
@@ -2345,7 +2345,7 @@ namespace yurba::html::js
 			g.set_iir(i(2), std::vector<double>(ff.begin(), ff.end()), std::vector<double>(fb.begin(), fb.end()));
 			break;
 		}
-		case 19:
+		case wa_call::analyser:
 		{
 			auto s = g.shared(i(2));
 			uint8_t* p = nullptr;
@@ -2359,18 +2359,18 @@ namespace yurba::html::js
 			if(!s || in.argc < 5 || !in[4].is_array_buffer() || !in.cx.array_buffer_data(in[4], p, size)) break;
 
 			size_t n = size / sizeof(float);
-			if(kind == 0)
+			if(kind == 0) // the wave itself
 				webaudio::graph::analyser_time(*s, reinterpret_cast<float*>(p), std::min(n, fft));
 			else if(n >= fft / 2)
 				webaudio::graph::analyser_frequency(*s, reinterpret_cast<float*>(p), fft, smoothing);
 			break;
 		}
-		case 20:
+		case wa_call::reduction:
 		{
 			auto s = g.shared(i(2));
 			return in.cx.num(s ? double(s->reduction.load()) : 0);
 		}
-		case 21:
+		case wa_call::script_output:
 		{
 			std::vector<std::vector<float>> data;
 
@@ -2392,7 +2392,7 @@ namespace yurba::html::js
 			g.script_output(i(2), std::move(data));
 			break;
 		}
-		case 22:
+		case wa_call::render:
 		{
 			auto graph = keep;
 			size_t length = size_t(std::max(0.0, d(2)));
@@ -2407,7 +2407,7 @@ namespace yurba::html::js
 					net_event e;
 					e.op = id;
 					e.kind = net_event::k_audio;
-					e.code = 3;
+					e.code = static_cast<int>(wa_event::offline_done);
 					// the length comes from the page
 					try
 					{
@@ -2458,7 +2458,7 @@ namespace yurba::html::js
 				net_event e;
 				e.op = job;
 				e.kind = net_event::k_audio;
-				e.code = 4;
+				e.code = static_cast<int>(wa_event::decoded);
 
 				webaudio::buffer_data b;
 				std::string error;

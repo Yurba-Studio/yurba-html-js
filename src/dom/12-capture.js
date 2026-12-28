@@ -1,6 +1,9 @@
 // A track holds its device until stop() or until the page goes away.
 'use strict';
 (function (global) {
+  // recorder_call in js_codes.h
+  const RECORDER_CALL = { start: 0, flush: 1, pause: 2, resume: 3, stop: 4 };
+
   const lh = global.__yh;
   const { setTimeout, clearTimeout, setInterval, clearInterval, requestAnimationFrame } = lh.ownTimers;
   if (!lh.captureOpen) return;
@@ -1002,7 +1005,7 @@
         const was = !el.paused;
 
         attach(el, this);
-        if (was && el._media && el._media.id) lh.mediaCall(el._media.id, 0);
+        if (was && el._media && el._media.id) lh.mediaCall(el._media.id, lh.MEDIA_CALL.play);
       }
     }
 
@@ -1567,9 +1570,9 @@
       this._type = recordedType(type, this._stream);
 
       recorders.set(id, this);
-      lh.recorderCall(id, 0);
+      lh.recorderCall(id, RECORDER_CALL.start);
 
-      if (this._sliced) this._timer = setInterval(() => lh.recorderCall(id, 1), Math.max(100, +timeslice || 0));
+      if (this._sliced) this._timer = setInterval(() => lh.recorderCall(id, RECORDER_CALL.flush), Math.max(100, +timeslice || 0));
 
       lh.queueTask(() => lh.dispatch(this, trust(new Event('start'))));
     }
@@ -1583,7 +1586,7 @@
         this._timer = 0;
       }
 
-      lh.recorderCall(this._id, 4);
+      lh.recorderCall(this._id, RECORDER_CALL.stop);
     }
 
     pause() {
@@ -1597,7 +1600,7 @@
       if (this._state === 'paused') return;
 
       this._state = 'paused';
-      lh.recorderCall(this._id, 2);
+      lh.recorderCall(this._id, RECORDER_CALL.pause);
       lh.queueTask(() => lh.dispatch(this, trust(new Event('pause'))));
     }
 
@@ -1612,7 +1615,7 @@
       if (this._state === 'recording') return;
 
       this._state = 'recording';
-      lh.recorderCall(this._id, 3);
+      lh.recorderCall(this._id, RECORDER_CALL.resume);
       lh.queueTask(() => lh.dispatch(this, trust(new Event('resume'))));
     }
 
@@ -1625,7 +1628,7 @@
       }
 
       this._requested = true;
-      lh.recorderCall(this._id, 1);
+      lh.recorderCall(this._id, RECORDER_CALL.flush);
     }
 
     _deliver(parts) {

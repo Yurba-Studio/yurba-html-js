@@ -25,7 +25,7 @@ namespace
 
 		static std::once_flag started;
 		static bool ok = false;
-		std::call_once(started, [] { ok = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_FULL)); });
+		std::call_once(started, [] { ok = yurba::html::js::media::mf_available() && SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_FULL)); });
 
 		return ok;
 	}

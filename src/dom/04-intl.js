@@ -3,6 +3,9 @@
   'use strict';
   const lh = global.__yh;
 
+  // icu_values in js_codes.h
+  lh.ICU_VALUES = { calendars: 0, collations: 1, hourCycle: 2, numbering: 3, zones: 4, currencies: 5 };
+
   const NBSP = ' ';
   const NNBSP = ' ';
 
@@ -983,22 +986,22 @@
 
   // newer CLDR than ICU 72: Latin digits for ar, ne, my; Gregorian calendar in Saudi Arabia
   const numberingOverrides = { ar: 'latn', ne: 'latn', my: 'latn' };
-  const defaultNumbering = locale => dataOf(locale, 'nu', () => numberingOverrides[locale] || lh.icuValues(3, locale)[0] || 'latn');
-  const defaultCalendar = locale => dataOf(locale, 'ca', () => (/-SA$/.test(locale) ? 'gregory' : lh.icuValues(0, locale)[0] || 'gregory'));
-  const defaultHourCycle = locale => dataOf(locale, 'hc', () => lh.icuValues(2, locale)[0] || 'h23');
+  const defaultNumbering = locale => dataOf(locale, 'nu', () => numberingOverrides[locale] || lh.icuValues(lh.ICU_VALUES.numbering, locale)[0] || 'latn');
+  const defaultCalendar = locale => dataOf(locale, 'ca', () => (/-SA$/.test(locale) ? 'gregory' : lh.icuValues(lh.ICU_VALUES.calendars, locale)[0] || 'gregory'));
+  const defaultHourCycle = locale => dataOf(locale, 'hc', () => lh.icuValues(lh.ICU_VALUES.hourCycle, locale)[0] || 'h23');
 
   let numberingSystems = null;
   let calendars = null;
 
   const validNumbering = nu => {
-    if (!numberingSystems) numberingSystems = new Set(lh.icuValues(3, ''));
+    if (!numberingSystems) numberingSystems = new Set(lh.icuValues(lh.ICU_VALUES.numbering, ''));
     return numberingSystems.has(nu);
   };
 
   const calendarAliases = { islamicc: 'islamic-civil', ethiopic_amete_alem: 'ethioaa', gregorian: 'gregory' };
 
   const validCalendar = ca => {
-    if (!calendars) calendars = new Set(lh.icuValues(0, ''));
+    if (!calendars) calendars = new Set(lh.icuValues(lh.ICU_VALUES.calendars, ''));
     return calendars.has(ca);
   };
 
@@ -2149,7 +2152,7 @@
     const keys = r.keys;
 
     // standard and search are usages, not collations
-    const collations = icuOk ? dataOf(r.locale, 'co', () => lh.icuValues(1, r.locale)) : [];
+    const collations = icuOk ? dataOf(r.locale, 'co', () => lh.icuValues(lh.ICU_VALUES.collations, r.locale)) : [];
 
     if (co !== undefined && !collations.includes(co)) co = undefined;
     if (keys.co !== undefined && !collations.includes(keys.co)) delete keys.co;

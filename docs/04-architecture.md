@@ -413,6 +413,9 @@ written by hand next to them.
 | `MediaRecorder` | the sink writer | `recorder.cpp` |
 | Speech synthesis | SAPI | `speech.cpp` |
 
+Windows N has no Media Foundation until its Media Feature Pack is installed. The engine starts without media then: `canPlayType` returns `""`, `play()` rejects with `NotSupportedError`,
+`decodeAudioData` with `EncodingError`, and cameras aren't listed. Web Audio, microphones and screen capture keep working.
+
 Players decode on their own threads. A frame lands in a BGRA texture on YurbaDisplay's shared device, sized as the
 video is drawn rather than as it was encoded (a canvas that reads it gets it whole); the renderer draws the texture
 (`yurba::display::d2d::video_source`). Frames that come as pixels (a camera) are uploaded into such a texture.
@@ -501,6 +504,7 @@ fixes.
 | `YURBA_BROWSER_MEMLOG=<file>` | Appends each isolate's heap and cage size when it is disposed |
 | `YURBA_HTML_MEDIA_IDLE_MS=<ms>` | How long a paused player waits before it releases its decoder (default 15000) |
 | `YURBA_HTML_NO_MEDIA_SUSPEND`, `YURBA_HTML_NO_BACKGROUND_VIDEO_SUSPEND` | Players keep their decoders while paused / while playing silently in a hidden tab |
+| `YURBA_HTML_NO_MEDIA_FOUNDATION=1` | Runs as on Windows N: without Media Foundation and the audio thread's priority boost |
 | `YURBA_HTML_VIDEO_SHARED_DEVICE=1` | Video decoders use the shared device instead of one of their own |
 | `YURBA_FAKE_CAPTURE=1` | Fake cameras and microphones, as Chrome's `--use-fake-device-for-media-stream`: one camera (a moving square on dark green with a frame counter, 640x480 by default, up to 3840x2160 at 60 fps), two microphones (a 440 Hz tone); a screen capture draws the same picture at 1920x1080. Speakers stay real |
 | `YURBA_DISPLAY_GPU=low` or `high` | The GPU WebGL draws on: the power-saving one, or ANGLE's choice |

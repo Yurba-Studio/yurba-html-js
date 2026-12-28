@@ -47,14 +47,21 @@ namespace yurba::html::js::media
 			return w;
 		}
 
-		bool mf_ready()
+		bool com_ready()
 		{
 			thread_local HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-			if(FAILED(com) && com != RPC_E_CHANGED_MODE) return false;
+			return SUCCEEDED(com) || com == RPC_E_CHANGED_MODE;
+		}
+
+		// cameras only: microphones, speakers and the screen don't need Media Foundation
+		bool mf_ready()
+		{
+			if(!com_ready()) return false;
 
 			static std::once_flag started;
 			static bool ok = false;
-			std::call_once(started, [] { ok = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_FULL)); });
+			std::call_once(started,
+			               [] { ok = mf_available() && media_dll(L"mf.dll") && SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_FULL)); });
 			return ok;
 		}
 
@@ -1447,7 +1454,7 @@ namespace yurba::html::js::media
 			return out;
 		}
 
-		if(!mf_ready()) return out;
+		if(!com_ready()) return out;
 
 		for(auto& act : camera_activates())
 		{
@@ -1480,7 +1487,7 @@ namespace yurba::html::js::media
 			return fake_open(req);
 		}
 
-		if(!mf_ready())
+		if(!com_ready())
 		{
 			error = "NotReadableError";
 			return nullptr;

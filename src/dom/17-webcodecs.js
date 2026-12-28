@@ -553,12 +553,15 @@
     }
   }
 
+  // vcodec_* in js_engine_impl.h
+  const VCODEC = { chunk: 1, frame: 2, error: 3, flushed: 4, done: 5 };
+
   const codecs = new Map(); // native codec id -> its run (CodecBase._start)
 
   lh.vcodecEvent = function (id, code, payload, number, flag) {
     const run = codecs.get(id);
     if (!run) {
-      if (code === 2) lh.vfClose(payload);
+      if (code === VCODEC.frame) lh.vfClose(payload);
       return;
     }
 
@@ -683,12 +686,12 @@
         return;
       }
 
-      if (code === 5) {
+      if (code === VCODEC.done) {
         this._dequeued();
         return;
       }
 
-      if (code === 4 && payload === 0) {
+      if (code === VCODEC.flushed && payload === 0) {
         this._end(run);
         const next = this._runs[0];
 
@@ -701,14 +704,14 @@
         return;
       }
 
-      if (code === 4) {
+      if (code === VCODEC.flushed) {
         const p = this._flushes.get(payload);
         this._flushes.delete(payload);
         if (p) p.resolve();
         return;
       }
 
-      if (code === 3) {
+      if (code === VCODEC.error) {
         this._fatal(new DOMException(String(payload || 'Codec error.'), 'EncodingError'));
         return;
       }

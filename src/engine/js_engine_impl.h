@@ -1757,8 +1757,6 @@ namespace yurba::html::js
 
 			// What querySelectorAll('.x') found under an element, in tree order. It outlives tasks and changes: a found element
 			// may have left or lost the class since, but none came in while the list is fresh.
-			// The home outlives changes: all elements of the class that are under the root are under the home too, no home:
-			// there are none.
 			struct class_list
 			{
 					std::weak_ptr<element> root;
@@ -1768,9 +1766,6 @@ namespace yurba::html::js
 					std::vector<std::weak_ptr<element>> found;
 					// what the script got, until an element leaves or loses the class, or the next task: it holds the elements
 					v8::Global<v8::Array> answer;
-					bool homed = false;
-					std::weak_ptr<element> home;
-					unsigned long_walks = 0; // walks past many elements
 
 					// a weak pointer keeps the memory of its element
 					void stale()
@@ -1778,13 +1773,6 @@ namespace yurba::html::js
 						answer.Reset();
 						fresh = false;
 						found.clear();
-					}
-
-					void end()
-					{
-						stale();
-						homed = false;
-						home.reset();
 					}
 			};
 
@@ -1794,12 +1782,6 @@ namespace yurba::html::js
 			uint32_t noted_children = 0;
 			class_list* kept_classes(const element::ptr& root, string_id name);
 			class_list& make_class_list(const element::ptr& root, string_id name);
-			// the home of a homed list, null when it isn't under the root or nothing under it can be found
-			static element::ptr home_of(const class_list& list, const element* root);
-			// added got the class, or came in with elements that have it
-			static void widen_home(class_list& list, const element* added);
-			// a query walked past many elements: finds the home when that happens again
-			void note_long_walk(const element::ptr& root, string_id name);
 			// a subtree came into the document
 			void note_classes(const element::ptr& root);
 			void note_class_change(const element::ptr& el, const id_list& old);
@@ -2412,6 +2394,15 @@ namespace yurba::html::js
 
 			static value n_is_node(const args& in);
 
+			// Node.nodeType
+			enum
+			{
+				node_element = 1,
+				node_text = 3,
+				node_comment = 8,
+				node_fragment = 11
+			};
+
 			static int node_type(const element* el);
 
 			static value n_node_type(const args& in);
@@ -2524,7 +2515,7 @@ namespace yurba::html::js
 				if(el->shadow_scope() != 0 || el->tag() == _slot_) return false;
 
 				element* e = edge_child_of(el, Last);
-				if(e && node_type(e) != 1) e = sibling_of(c.m(), e->shared_from_this(), Last ? -1 : 1, true);
+				if(e && node_type(e) != node_element) e = sibling_of(c.m(), e->shared_from_this(), Last ? -1 : 1, true);
 
 				c.ret(e);
 				return true;
@@ -2540,7 +2531,7 @@ namespace yurba::html::js
 			static bool fast_attr_text(const fast_call& c, node_data* nd)
 			{
 				const element* el = nd->el.get();
-				if(node_type(el) != 1) return false;
+				if(node_type(el) != node_element) return false;
 
 				c.ret_text(attr_of(el, ClassName ? std::string_view("class") : std::string_view("id")), false);
 				return true;
@@ -2698,10 +2689,10 @@ namespace yurba::html::js
 				const int type = node_type(el);
 				impl* m = c.m();
 
-				if(type != 1)
+				if(type != node_element)
 				{
 					if(!AnyNode || m->data_kinds) return false;
-					c.ret_text(type == 3 ? "#text" : type == 8 ? "#comment" : "#document-fragment", false);
+					c.ret_text(type == node_text ? "#text" : type == node_comment ? "#comment" : "#document-fragment", false);
 					return true;
 				}
 

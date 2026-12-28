@@ -42,6 +42,17 @@ namespace yurba::html::js::media
 			return codec::utf8_to_wide(html::codec::html_escape(text));
 		}
 
+		// SAPI waits for the sound already handed to the output, forever when the device takes none (headphones that are
+		// off), so the output stops first.
+		void stop_speaking(ISpVoice* voice)
+		{
+			ComPtr<ISpStreamFormat> stream;
+			ComPtr<ISpAudio> audio;
+			if(SUCCEEDED(voice->GetOutputStream(&stream)) && stream && SUCCEEDED(stream.As(&audio))) audio->SetState(SPAS_STOP, 0);
+
+			voice->Speak(nullptr, SPF_PURGEBEFORESPEAK, nullptr);
+		}
+
 		class sapi_synth : public html::speech_synth
 		{
 				struct command
@@ -212,7 +223,7 @@ namespace yurba::html::js::media
 										if(current && voice)
 										{
 											if(paused) voice->Resume();
-											voice->Speak(nullptr, SPF_PURGEBEFORESPEAK, nullptr);
+											stop_speaking(voice.Get());
 											m_client->speech_event(current, "interrupted", 0, 0);
 											current = 0;
 										}
@@ -285,7 +296,7 @@ namespace yurba::html::js::media
 							}
 						}
 
-						if(voice) voice->Speak(nullptr, SPF_PURGEBEFORESPEAK, nullptr);
+						if(voice) stop_speaking(voice.Get());
 					}
 
 					CoUninitialize();

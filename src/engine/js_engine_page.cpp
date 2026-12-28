@@ -1,4 +1,5 @@
 #include "js_engine_impl.h"
+#include "js_codes.h"
 #include <yurba/html/el_anchor.h>
 #include <simdutf.h>
 
@@ -808,15 +809,15 @@ namespace yurba::html::js
 		impl* m = self(in.cx);
 		if(!m->speech) return value();
 
-		switch(int_arg(in, 0))
+		switch(static_cast<speech_call>(int_arg(in, 0)))
 		{
-		case 0:
+		case speech_call::cancel:
 			m->speech->cancel();
 			break;
-		case 1:
+		case speech_call::pause:
 			m->speech->pause();
 			break;
-		case 2:
+		case speech_call::resume:
 			m->speech->resume();
 			break;
 		}
@@ -1061,7 +1062,7 @@ namespace yurba::html::js
 		NODE_ARG(el, 0);
 		for(const auto& c : el->children())
 		{
-			if(!hidden(c) && node_type(c.get()) == 1) return value::boolean(true);
+			if(!hidden(c) && node_type(c.get()) == node_element) return value::boolean(true);
 		}
 
 		return value::boolean(false);

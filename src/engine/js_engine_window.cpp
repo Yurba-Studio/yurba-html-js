@@ -1,4 +1,5 @@
 #include "js_engine_impl.h"
+#include "js_codes.h"
 
 namespace yurba::html::js
 {
@@ -219,7 +220,7 @@ namespace yurba::html::js
 		return in.cx.int32(m->h->permission(name, request));
 	}
 
-	// notify(0, id, title, body) shows, notify(1, id) closes
+	// (notify_call, id, title, body)
 	value engine::impl::n_notify(const args& in)
 	{
 		impl* m = self(in.cx);
@@ -228,7 +229,7 @@ namespace yurba::html::js
 		if(in.argc > 0) in.cx.to_int32(op, in[0]);
 		if(in.argc > 1) in.cx.to_number(id, in[1]);
 
-		if(op == 0)
+		if(static_cast<notify_call>(op) == notify_call::show)
 			m->h->notification_show(int_of<uint64_t>(id), in.argc > 2 ? in.cx.to_string(in[2]) : "",
 			                        in.argc > 3 ? in.cx.to_string(in[3]) : "");
 		else
@@ -248,7 +249,7 @@ namespace yurba::html::js
 		return in.cx.boolean(m->h->geolocation_request(int_of<uint64_t>(id), in.argc > 1 && in.cx.to_bool(in[1])));
 	}
 
-	// webauthn(op, id, arg): 0 sends a request (arg: its JSON), true if the host took it; 1 cancels it; 2 tells the
+	// webauthn(webauthn_call, id, arg): a request (arg: its JSON) answers true if the host took it; pick tells the
 	// host the user focused the passkey field of a pending conditional request (arg: the element)
 	value engine::impl::n_webauthn(const args& in)
 	{
@@ -258,15 +259,16 @@ namespace yurba::html::js
 		if(in.argc > 0) in.cx.to_int32(op, in[0]);
 		if(in.argc > 1) in.cx.to_number(id, in[1]);
 
+		const auto call = static_cast<webauthn_call>(op);
 		uint64_t key = int_of<uint64_t>(id);
 
-		if(op == 1)
+		if(call == webauthn_call::cancel)
 		{
 			if(m->webauthn_pending.erase(key)) m->h->webauthn_cancel(key);
 			return value();
 		}
 
-		if(op == 2)
+		if(call == webauthn_call::pick)
 		{
 			NODE_ARG(el, 2);
 			if(!m->webauthn_pending.contains(key)) return value();
@@ -355,7 +357,7 @@ namespace yurba::html::js
 		return self(in.cx)->rt->eval_console(in.cx, code, async);
 	}
 
-	// op: 0 load parts, 1 write (parts, removed, generation), 2 delete, 3 names, 4 generation, 5 load one part (name).
+	// (idb_call, database, ...): write takes parts, removed names and a generation, load_part a name.
 	// A write that names the generation its caller read answers the new one, or 0 if that one is outdated.
 	value engine::impl::n_idb(const args& in)
 	{
@@ -368,9 +370,9 @@ namespace yurba::html::js
 
 		std::string db = in.argc > 1 ? in.cx.to_string(in[1]) : "";
 
-		switch(op)
+		switch(static_cast<idb_call>(op))
 		{
-		case 0:
+		case idb_call::load:
 		{
 			std::map<std::string, std::string> parts;
 			if(!idb_store::load(origin, db, parts)) return value::null();
@@ -383,7 +385,7 @@ namespace yurba::html::js
 			}
 			return obj;
 		}
-		case 1:
+		case idb_call::write:
 		{
 			std::map<std::string, std::string> parts;
 			std::vector<std::string> removed;
@@ -424,16 +426,16 @@ namespace yurba::html::js
 			idb_store::write(origin, db, parts, removed);
 			return value();
 		}
-		case 2:
+		case idb_call::remove:
 			idb_store::drop(origin, db);
 			return value();
-		case 5:
+		case idb_call::load_part:
 		{
 			std::string data;
 			if(in.argc < 3 || !idb_store::load_part(origin, db, in.cx.to_string(in[2]), data)) return value::null();
 			return in.cx.array_buffer(data);
 		}
-		case 3:
+		case idb_call::names:
 		{
 			value arr = in.cx.array();
 			uint32_t i = 0;
@@ -441,6 +443,7 @@ namespace yurba::html::js
 				in.cx.set_index(arr, i++, in.cx.str(n.data(), n.size()));
 			return arr;
 		}
+		case idb_call::generation:
 		default:
 			return in.cx.num((double) idb_store::generation(origin, db));
 		}
@@ -529,7 +532,7 @@ namespace yurba::html::js
 		return ret;
 	}
 
-	// storage(op, session, key, value); op: 0 get, 1 set (false over quota), 2 remove, 3 clear, 4 keys
+	// storage(storage_call, session, key, value); set answers false over quota
 	value engine::impl::n_storage(const args& in)
 	{
 		impl* m = self(in.cx);
@@ -549,22 +552,23 @@ namespace yurba::html::js
 
 		std::string key = in.argc > 2 ? in.cx.to_string(in[2]) : "";
 
-		switch(op)
+		switch(static_cast<storage_call>(op))
 		{
-		case 0:
+		case storage_call::get:
 		{
 			std::string value;
 			if(!web_storage::get(tab, origin, key, value)) return value::null();
 			return in.cx.str(value.data(), value.size());
 		}
-		case 1:
+		case storage_call::set:
 			return in.cx.boolean(web_storage::set(tab, origin, key, in.argc > 3 ? in.cx.to_string(in[3]) : ""));
-		case 2:
+		case storage_call::remove:
 			web_storage::remove(tab, origin, key);
 			return value();
-		case 3:
+		case storage_call::clear:
 			web_storage::clear(tab, origin);
 			return value();
+		case storage_call::keys:
 		default:
 		{
 			value arr = in.cx.array();

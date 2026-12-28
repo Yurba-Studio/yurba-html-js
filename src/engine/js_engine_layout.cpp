@@ -98,7 +98,7 @@ namespace yurba::html::js
 			const auto& transform = e->css().get_transform();
 			if(transform.empty() || e->is_text() || e->css().get_display() == display_inline) continue;
 
-			auto ri = e->get_render_item();
+			auto ri = e->painted_item();
 			if(!ri) continue;
 
 			position box = ri->border_box_placement();
@@ -312,66 +312,9 @@ namespace yurba::html::js
 		else if(is_one_of(el->css().get_display(), display_table_row, display_table_row_group, display_table_header_group,
 		                  display_table_footer_group))
 		{
-			// rows have no layout box; use the table grid's rows so rowspan cells don't stretch them
+			// the box in the table, which a cell of several rows doesn't stretch
 			m->ensure_layout();
-
-			std::function<void(const element::ptr&)> visit = [&](const element::ptr& e)
-			{
-				if(e->css().get_display() == display_table_row)
-				{
-					// without a table element, the cells give the box
-					position box;
-					std::shared_ptr<render_item_table> table;
-					for(auto te = e->parent(); te && !table; te = te->parent())
-					{
-						if(is_one_of(te->css().get_display(), display_table, display_inline_table))
-							table = std::dynamic_pointer_cast<render_item_table>(te->get_render_item());
-					}
-					bool found = table && table->row_box(e.get(), box);
-					if(!found)
-					{
-						bool any = false;
-						for(const auto& cell : e->children())
-						{
-							auto r = cell->get_render_item();
-							if(!r || cell->css().get_display() != display_table_cell) continue;
-
-							position p = r->get_placement();
-							position b(p.x - r->get_paddings().left - r->get_borders().left,
-							           p.y - r->get_paddings().top - r->get_borders().top,
-							           p.width + r->get_paddings().width() + r->get_borders().width(),
-							           p.height + r->get_paddings().height() + r->get_borders().height());
-
-							if(!any)
-								box = b;
-							else
-							{
-								pixel_t r2 = std::max(box.right(), b.right());
-								pixel_t b2 = std::max(box.bottom(), b.bottom());
-
-								box.x = std::min(box.x, b.x);
-								box.y = std::min(box.y, b.y);
-								box.width = r2 - box.x;
-								box.height = b2 - box.y;
-							}
-							any = true;
-						}
-						if(!any) return;
-					}
-
-					position tp = found ? table->get_placement() : position();
-
-					add_box((float) (tp.x + box.x), (float) (tp.y + box.y), (float) box.width, (float) box.height);
-					return;
-				}
-
-				for(const auto& child : e->children())
-				{
-					if(!child->is_text()) visit(child);
-				}
-			};
-
-			visit(el);
+			if(const auto part = el->painted_item()) add_render(part);
 		}
 		else if(auto ri = render_of(m, el))
 		{

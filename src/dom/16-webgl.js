@@ -210,6 +210,36 @@
     return new TypeError(`Failed to construct '${name}': Illegal constructor`);
   }
 
+  // js_codes.h
+  const GL_OBJ_OP = { gen: 0, del: 1, is: 2, call: 3, callNoArg: 4 };
+  const GL_LOG_KIND = { shader: 0, program: 1, translatedShader: 2 };
+  const GL_LOC_KIND = { attrib: 0, uniform: 1, fragData: 2, uniformBlock: 3 };
+  const GL_ACTIVE_KIND = { attrib: 0, uniform: 1, varying: 2, uniformBlockName: 3 };
+  const GL_GET_KIND = { integer: 0, real: 1, boolean: 2, integer64: 3, unsignedInteger: 4 };
+  const GL_GETV_KIND = { integer: 0, real: 1, unsignedInteger: 2, integer64: 3 };
+  const GL_ENUMS_OP = { drawBuffers: 0, drawBuffersWebgl: 1, invalidate: 2, invalidateSub: 3 };
+  const GL_CLEAR_KIND = { real: 0, integer: 1, unsignedInteger: 2 };
+  const GL_STRINGS_OP = { feedbackVaryings: 0, uniformIndices: 1 };
+  const GL_SYNC_OP = { fence: 0, clientWait: 1, wait: 2, del: 3, is: 4, parameter: 5 };
+  const GL_MULTI_DRAW_OP = { arrays: 0, arraysInstanced: 1, elements: 2, elementsInstanced: 3 };
+
+  // constants of extensions, and of GL ES that WebGL has no name for
+  const COMPLETION_STATUS_KHR = 0x91B1;
+  const UNMASKED_VENDOR_WEBGL = 0x9245;
+  const UNMASKED_RENDERER_WEBGL = 0x9246;
+  const TEXTURE_MAX_ANISOTROPY_EXT = 0x84FE;
+  const MAX_TEXTURE_MAX_ANISOTROPY_EXT = 0x84FF;
+  const VERTEX_ARRAY_BINDING_OES = 0x85B5;
+  const FRAGMENT_SHADER_DERIVATIVE_HINT_OES = 0x8B8B;
+  const MAX_DRAW_BUFFERS_WEBGL = 0x8824;
+  const DRAW_BUFFER0_WEBGL = 0x8825;
+  const DRAW_BUFFER7_WEBGL = 0x882C;
+  const MAX_COLOR_ATTACHMENTS_WEBGL = 0x8CDF;
+  const MAX_CLIENT_WAIT_TIMEOUT_WEBGL = 0x9247;
+  const NUM_COMPRESSED_TEXTURE_FORMATS = 0x86A2;
+  const VERTEX_ATTRIB_ARRAY_INTEGER = 0x88FD;
+  const NUM_SAMPLE_COUNTS = 0x9380;
+
   const INVALID_ENUM = 0x0500;
   const INVALID_VALUE = 0x0501;
   const INVALID_OPERATION = 0x0502;
@@ -714,7 +744,7 @@
     target('create' + short, function () {
       if (this._lost) return null;
 
-      const n = lh.glObj(this._id, 0, gen, 0);
+      const n = lh.glObj(this._id, GL_OBJ_OP.gen, gen, 0);
 
       return n ? make(type, this, n) : null;
     });
@@ -725,7 +755,7 @@
       const x = deleteName(this, o, type, 'delete' + short);
       if (x <= 0) return;
 
-      lh.glObj(this._id, 1, del, x);
+      lh.glObj(this._id, GL_OBJ_OP.del, del, x);
       o._deleted = true;
       this._objs[type].delete(x);
     });
@@ -733,14 +763,14 @@
     target('is' + short, function (o) {
       if (!o || !(o instanceof TYPES[type]) || o._ctx !== this || o._deleted || this._lost) return false;
 
-      return lh.glObj(this._id, 2, is, o._name);
+      return lh.glObj(this._id, GL_OBJ_OP.is, is, o._name);
     });
   }
 
   both('createProgram', function () {
     if (this._lost) return null;
 
-    const n = lh.glObj(this._id, 4, GLI.CreateProgram, 0);
+    const n = lh.glObj(this._id, GL_OBJ_OP.callNoArg, GLI.CreateProgram, 0);
 
     if (!n) return null;
 
@@ -756,7 +786,7 @@
 
     if (this._lost) return null;
 
-    const n = lh.glObj(this._id, 3, GLI.CreateShader, type);
+    const n = lh.glObj(this._id, GL_OBJ_OP.call, GLI.CreateShader, type);
     if (!n) return null;
 
     const s = make('WebGLShader', this, n);
@@ -790,12 +820,12 @@
 
   both('isProgram', function (o) {
     return !!o && o instanceof TYPES.WebGLProgram && o._ctx === this && !o._deleted
-      && !this._lost && lh.glObj(this._id, 2, GLI.IsProgram, o._name);
+      && !this._lost && lh.glObj(this._id, GL_OBJ_OP.is, GLI.IsProgram, o._name);
   });
 
   both('isShader', function (o) {
     return !!o && o instanceof TYPES.WebGLShader && o._ctx === this && !o._deleted
-      && !this._lost && lh.glObj(this._id, 2, GLI.IsShader, o._name);
+      && !this._lost && lh.glObj(this._id, GL_OBJ_OP.is, GLI.IsShader, o._name);
   });
 
   both('bindBuffer', function (target, b) {
@@ -864,7 +894,7 @@
 
     G(this._id, SIMPLE_OP.linkProgram, x);
     p._linkGen++;
-    p._linked = !!lh.glGetv(this._id, GLI.GetProgramiv, 2, x, C.LINK_STATUS, 0, 1, 0)[0];
+    p._linked = !!lh.glGetv(this._id, GLI.GetProgramiv, 2, x, C.LINK_STATUS, 0, 1, GL_GETV_KIND.integer)[0];
     p._uniformTypes = null;
   });
 
@@ -922,14 +952,14 @@
     need(this, 'getShaderInfoLog', 1, arguments);
 
     const x = nameOf(this, s, 'WebGLShader', false, 'getShaderInfoLog', 0);
-    return x < 0 || this._lost ? null : lh.glLog(this._id, 0, x);
+    return x < 0 || this._lost ? null : lh.glLog(this._id, GL_LOG_KIND.shader, x);
   });
 
   both('getProgramInfoLog', function (p) {
     need(this, 'getProgramInfoLog', 1, arguments);
 
     const x = nameOf(this, p, 'WebGLProgram', false, 'getProgramInfoLog', 0);
-    return x < 0 || this._lost ? null : lh.glLog(this._id, 1, x);
+    return x < 0 || this._lost ? null : lh.glLog(this._id, GL_LOG_KIND.program, x);
   });
 
   both('getShaderParameter', function (s, pname) {
@@ -938,10 +968,10 @@
     const x = nameOf(this, s, 'WebGLShader', false, 'getShaderParameter', 0);
     if (x < 0 || this._lost) return null;
 
-    if (pname === C.SHADER_TYPE) return lh.glGetv(this._id, GLI.GetShaderiv, 2, x, pname, 0, 1, 0)[0];
-    if (pname === 0x91B1) return true; // COMPLETION_STATUS_KHR; shaders compile immediately
+    if (pname === C.SHADER_TYPE) return lh.glGetv(this._id, GLI.GetShaderiv, 2, x, pname, 0, 1, GL_GETV_KIND.integer)[0];
+    if (pname === COMPLETION_STATUS_KHR) return true; // shaders compile immediately
     if (pname === C.DELETE_STATUS || pname === C.COMPILE_STATUS)
-      return !!lh.glGetv(this._id, GLI.GetShaderiv, 2, x, pname, 0, 1, 0)[0];
+      return !!lh.glGetv(this._id, GLI.GetShaderiv, 2, x, pname, 0, 1, GL_GETV_KIND.integer)[0];
 
     synth(this, INVALID_ENUM);
     return null;
@@ -957,12 +987,12 @@
       case C.DELETE_STATUS:
       case C.LINK_STATUS:
       case C.VALIDATE_STATUS:
-        return !!lh.glGetv(this._id, GLI.GetProgramiv, 2, x, pname, 0, 1, 0)[0];
-      case 0x91B1: return true; // COMPLETION_STATUS_KHR; shaders compile immediately
+        return !!lh.glGetv(this._id, GLI.GetProgramiv, 2, x, pname, 0, 1, GL_GETV_KIND.integer)[0];
+      case COMPLETION_STATUS_KHR: return true; // shaders compile immediately
       case C.ATTACHED_SHADERS:
       case C.ACTIVE_ATTRIBUTES:
       case C.ACTIVE_UNIFORMS:
-        return lh.glGetv(this._id, GLI.GetProgramiv, 2, x, pname, 0, 1, 0)[0];
+        return lh.glGetv(this._id, GLI.GetProgramiv, 2, x, pname, 0, 1, GL_GETV_KIND.integer)[0];
     }
 
     if (
@@ -973,7 +1003,7 @@
         || pname === C.ACTIVE_UNIFORM_BLOCKS
       )
     ) {
-      return lh.glGetv(this._id, GLI.GetProgramiv, 2, x, pname, 0, 1, 0)[0];
+      return lh.glGetv(this._id, GLI.GetProgramiv, 2, x, pname, 0, 1, GL_GETV_KIND.integer)[0];
     }
 
     synth(this, INVALID_ENUM);
@@ -995,7 +1025,7 @@
     const x = nameOf(this, p, 'WebGLProgram', false, 'getAttribLocation', 0);
     if (x < 0 || this._lost) return -1;
 
-    return lh.glLoc(this._id, 0, x, String(name));
+    return lh.glLoc(this._id, GL_LOC_KIND.attrib, x, String(name));
   });
 
   both('bindAttribLocation', function (p, index, name) {
@@ -1018,10 +1048,10 @@
     if (p._uniformTypes) return p._uniformTypes;
 
     const map = new Map();
-    const n = lh.glGetv(gl._id, GLI.GetProgramiv, 2, p._name, C.ACTIVE_UNIFORMS, 0, 1, 0)[0];
+    const n = lh.glGetv(gl._id, GLI.GetProgramiv, 2, p._name, C.ACTIVE_UNIFORMS, 0, 1, GL_GETV_KIND.integer)[0];
 
     for (let i = 0; i < n; i++) {
-      const a = lh.glActive(gl._id, 1, p._name, i);
+      const a = lh.glActive(gl._id, GL_ACTIVE_KIND.uniform, p._name, i);
       if (!a) continue;
 
       const base = a[2].replace(/\[0\]$/, '');
@@ -1042,7 +1072,7 @@
 
     name = String(name);
 
-    const loc = lh.glLoc(this._id, 1, x, name);
+    const loc = lh.glLoc(this._id, GL_LOC_KIND.uniform, x, name);
     if (loc < 0) return null;
 
     const l = Object.create(WebGLUniformLocation.prototype);
@@ -1061,7 +1091,7 @@
     const x = nameOf(this, p, 'WebGLProgram', false, 'getActiveAttrib', 0);
     if (x < 0 || this._lost) return null;
 
-    const a = lh.glActive(this._id, 0, x, i);
+    const a = lh.glActive(this._id, GL_ACTIVE_KIND.attrib, x, i);
     return a ? new WebGLActiveInfo(KEY, a[0], a[1], a[2]) : null;
   });
 
@@ -1071,7 +1101,7 @@
     const x = nameOf(this, p, 'WebGLProgram', false, 'getActiveUniform', 0);
     if (x < 0 || this._lost) return null;
 
-    const a = lh.glActive(this._id, 1, x, i);
+    const a = lh.glActive(this._id, GL_ACTIVE_KIND.uniform, x, i);
     return a ? new WebGLActiveInfo(KEY, a[0], a[1], a[2]) : null;
   });
 
@@ -1110,7 +1140,7 @@
 
     const [n, kind] = UTYPE[l._type] || [1, 'i']; // samplers are ints
     const fn = kind === 'f' ? GLI.GetUniformfv : kind === 'u' ? GLI.GetUniformuiv : GLI.GetUniformiv;
-    const v = lh.glGetv(this._id, fn, 2, x, l._loc, 0, n, kind === 'f' ? 1 : kind === 'u' ? 2 : 0);
+    const v = lh.glGetv(this._id, fn, 2, x, l._loc, 0, n, kind === 'f' ? GL_GETV_KIND.real : kind === 'u' ? GL_GETV_KIND.unsignedInteger : GL_GETV_KIND.integer);
 
     if (kind === 'b') return n === 1 ? !!v[0] : v.map((e) => !!e);
     if (n === 1) return v[0];
@@ -1566,8 +1596,8 @@
       case C.UNPACK_PREMULTIPLY_ALPHA_WEBGL: return this._unpack.premultiply;
       case C.UNPACK_COLORSPACE_CONVERSION_WEBGL: return this._unpack.colorspace;
       case C.CURRENT_PROGRAM: return this._program && !this._program._deleted ? this._program : null;
-      case 0x9245:
-      case 0x9246: // UNMASKED_VENDOR_WEBGL, UNMASKED_RENDERER_WEBGL
+      case UNMASKED_VENDOR_WEBGL:
+      case UNMASKED_RENDERER_WEBGL:
         if (!this._exts.has('WEBGL_debug_renderer_info')) break;
         // Chrome answers these from its GPU process, some 15 us each; checks time a burst of them to tell an answer
         // made up in script (more than 100 a millisecond)
@@ -1575,26 +1605,26 @@
           const until = lh.now() + 0.012;
           while (lh.now() < until) { }
         }
-        return lh.glGetStr(this._id, pname === 0x9245 ? C.VENDOR : C.RENDERER);
-      case 0x84FF: // MAX_TEXTURE_MAX_ANISOTROPY_EXT
+        return lh.glGetStr(this._id, pname === UNMASKED_VENDOR_WEBGL ? C.VENDOR : C.RENDERER);
+      case MAX_TEXTURE_MAX_ANISOTROPY_EXT:
         if (!this._exts.has('EXT_texture_filter_anisotropic')) break;
-        return lh.glGet(this._id, 1, pname, 1)[0];
-      case 0x85B5: // VERTEX_ARRAY_BINDING_OES
+        return lh.glGet(this._id, GL_GET_KIND.real, pname, 1)[0];
+      case VERTEX_ARRAY_BINDING_OES:
         if (!this._exts.has('OES_vertex_array_object')) break;
-        return objectOf(this, 'WebGLVertexArrayObjectOES', lh.glGet(this._id, 0, pname, 1)[0]);
-      case 0x8B8B: // FRAGMENT_SHADER_DERIVATIVE_HINT_OES
+        return objectOf(this, 'WebGLVertexArrayObjectOES', lh.glGet(this._id, GL_GET_KIND.integer, pname, 1)[0]);
+      case FRAGMENT_SHADER_DERIVATIVE_HINT_OES:
         if (this._v < 2 && !this._exts.has('OES_standard_derivatives')) break;
-        return lh.glGet(this._id, 0, pname, 1)[0];
-      case 0x8824:
-      case 0x8CDF: // MAX_DRAW_BUFFERS_WEBGL, MAX_COLOR_ATTACHMENTS_WEBGL
+        return lh.glGet(this._id, GL_GET_KIND.integer, pname, 1)[0];
+      case MAX_DRAW_BUFFERS_WEBGL:
+      case MAX_COLOR_ATTACHMENTS_WEBGL:
         if (this._v < 2 && !this._exts.has('WEBGL_draw_buffers')) break;
-        return lh.glGet(this._id, 0, pname, 1)[0];
-      case 0x9247: return 0; // MAX_CLIENT_WAIT_TIMEOUT_WEBGL
+        return lh.glGet(this._id, GL_GET_KIND.integer, pname, 1)[0];
+      case MAX_CLIENT_WAIT_TIMEOUT_WEBGL: return 0;
     }
 
     // DRAW_BUFFERi_WEBGL
-    if (pname >= 0x8825 && pname <= 0x882C && this._exts.has('WEBGL_draw_buffers'))
-      return lh.glGet(this._id, 0, pname, 1)[0];
+    if (pname >= DRAW_BUFFER0_WEBGL && pname <= DRAW_BUFFER7_WEBGL && this._exts.has('WEBGL_draw_buffers'))
+      return lh.glGet(this._id, GL_GET_KIND.integer, pname, 1)[0];
 
     const p = PARAMS[pname];
 
@@ -1606,20 +1636,19 @@
     const k = p[0];
 
     switch (k[0]) {
-      case 'b': return lh.glGet(this._id, 2, pname, 1)[0];
-      case 'i': return lh.glGet(this._id, 0, pname, 1)[0];
-      case 'u': return lh.glGet(this._id, 4, pname, 1)[0];
-      case 'f': return lh.glGet(this._id, 1, pname, 1)[0];
-      case 'L': return lh.glGet(this._id, 3, pname, 1)[0];
-      case 'F': return new Float32Array(lh.glGet(this._id, 1, pname, +k.slice(1)));
-      case 'I': return new Int32Array(lh.glGet(this._id, 0, pname, +k.slice(1)));
-      case 'B': return lh.glGet(this._id, 2, pname, +k.slice(1));
+      case 'b': return lh.glGet(this._id, GL_GET_KIND.boolean, pname, 1)[0];
+      case 'i': return lh.glGet(this._id, GL_GET_KIND.integer, pname, 1)[0];
+      case 'u': return lh.glGet(this._id, GL_GET_KIND.unsignedInteger, pname, 1)[0];
+      case 'f': return lh.glGet(this._id, GL_GET_KIND.real, pname, 1)[0];
+      case 'L': return lh.glGet(this._id, GL_GET_KIND.integer64, pname, 1)[0];
+      case 'F': return new Float32Array(lh.glGet(this._id, GL_GET_KIND.real, pname, +k.slice(1)));
+      case 'I': return new Int32Array(lh.glGet(this._id, GL_GET_KIND.integer, pname, +k.slice(1)));
+      case 'B': return lh.glGet(this._id, GL_GET_KIND.boolean, pname, +k.slice(1));
       case 'U': {
-        // 0x86A2 is NUM_COMPRESSED_TEXTURE_FORMATS
-        const n = lh.glGet(this._id, 0, 0x86A2, 1)[0];
-        return new Uint32Array(n ? lh.glGet(this._id, 4, pname, n) : []);
+        const n = lh.glGet(this._id, GL_GET_KIND.integer, NUM_COMPRESSED_TEXTURE_FORMATS, 1)[0];
+        return new Uint32Array(n ? lh.glGet(this._id, GL_GET_KIND.unsignedInteger, pname, n) : []);
       }
-      case 'o': return objectOf(this, k.slice(2), lh.glGet(this._id, 0, pname, 1)[0]);
+      case 'o': return objectOf(this, k.slice(2), lh.glGet(this._id, GL_GET_KIND.integer, pname, 1)[0]);
     }
 
     return null;
@@ -1635,7 +1664,7 @@
       return null;
     }
 
-    return lh.glGetv(this._id, GLI.GetBufferParameteriv, 2, target, pname, 0, 1, 0)[0];
+    return lh.glGetv(this._id, GLI.GetBufferParameteriv, 2, target, pname, 0, 1, GL_GETV_KIND.integer)[0];
   });
 
   both('getRenderbufferParameter', function (target, pname) {
@@ -1643,7 +1672,7 @@
 
     if (this._lost) return null;
 
-    return lh.glGetv(this._id, GLI.GetRenderbufferParameteriv, 2, target, pname, 0, 1, 0)[0];
+    return lh.glGetv(this._id, GLI.GetRenderbufferParameteriv, 2, target, pname, 0, 1, GL_GETV_KIND.integer)[0];
   });
 
   both('getFramebufferAttachmentParameter', function (target, attachment, pname) {
@@ -1651,7 +1680,7 @@
 
     if (this._lost) return null;
 
-    const v = lh.glGetv(this._id, GLI.GetFramebufferAttachmentParameteriv, 3, target, attachment, pname, 1, 0)[0];
+    const v = lh.glGetv(this._id, GLI.GetFramebufferAttachmentParameteriv, 3, target, attachment, pname, 1, GL_GETV_KIND.integer)[0];
 
     if (pname === C.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME) {
       const t = lh.glGetv(
@@ -1662,7 +1691,7 @@
         attachment,
         C.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,
         1,
-        0
+        GL_GETV_KIND.integer
       )[0];
       return t === C.TEXTURE ? objectOf(this, 'WebGLTexture', v)
         : t === C.RENDERBUFFER ? objectOf(this, 'WebGLRenderbuffer', v)
@@ -1677,12 +1706,11 @@
 
     if (this._lost) return null;
 
-    // 0x84FE is TEXTURE_MAX_ANISOTROPY_EXT
-    if (pname === 0x84FE || pname === C.TEXTURE_MIN_LOD || pname === C.TEXTURE_MAX_LOD) {
-      return lh.glGetv(this._id, GLI.GetTexParameterfv, 2, target, pname, 0, 1, 1)[0];
+    if (pname === TEXTURE_MAX_ANISOTROPY_EXT || pname === C.TEXTURE_MIN_LOD || pname === C.TEXTURE_MAX_LOD) {
+      return lh.glGetv(this._id, GLI.GetTexParameterfv, 2, target, pname, 0, 1, GL_GETV_KIND.real)[0];
     }
 
-    const v = lh.glGetv(this._id, GLI.GetTexParameteriv, 2, target, pname, 0, 1, 0)[0];
+    const v = lh.glGetv(this._id, GLI.GetTexParameteriv, 2, target, pname, 0, 1, GL_GETV_KIND.integer)[0];
     return pname === C.TEXTURE_IMMUTABLE_FORMAT ? !!v : v;
   });
 
@@ -1694,19 +1722,19 @@
     switch (pname) {
       case C.CURRENT_VERTEX_ATTRIB: {
         const kind = this._intAttribs.get(index >>> 0);
-        if (kind === 'i') return new Int32Array(lh.glGetv(this._id, GLI.GetVertexAttribIiv, 2, index, pname, 0, 4, 0));
-        if (kind === 'u') return new Uint32Array(lh.glGetv(this._id, GLI.GetVertexAttribIuiv, 2, index, pname, 0, 4, 2));
-        return new Float32Array(lh.glGetv(this._id, GLI.GetVertexAttribfv, 2, index, pname, 0, 4, 1));
+        if (kind === 'i') return new Int32Array(lh.glGetv(this._id, GLI.GetVertexAttribIiv, 2, index, pname, 0, 4, GL_GETV_KIND.integer));
+        if (kind === 'u') return new Uint32Array(lh.glGetv(this._id, GLI.GetVertexAttribIuiv, 2, index, pname, 0, 4, GL_GETV_KIND.unsignedInteger));
+        return new Float32Array(lh.glGetv(this._id, GLI.GetVertexAttribfv, 2, index, pname, 0, 4, GL_GETV_KIND.real));
       }
       case C.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING:
-        return objectOf(this, 'WebGLBuffer', lh.glGetv(this._id, GLI.GetVertexAttribiv, 2, index, pname, 0, 1, 0)[0]);
+        return objectOf(this, 'WebGLBuffer', lh.glGetv(this._id, GLI.GetVertexAttribiv, 2, index, pname, 0, 1, GL_GETV_KIND.integer)[0]);
       case C.VERTEX_ATTRIB_ARRAY_ENABLED:
       case C.VERTEX_ATTRIB_ARRAY_NORMALIZED:
-      case 0x88FD: // VERTEX_ATTRIB_ARRAY_INTEGER
-        return !!lh.glGetv(this._id, GLI.GetVertexAttribiv, 2, index, pname, 0, 1, 0)[0];
+      case VERTEX_ATTRIB_ARRAY_INTEGER:
+        return !!lh.glGetv(this._id, GLI.GetVertexAttribiv, 2, index, pname, 0, 1, GL_GETV_KIND.integer)[0];
     }
 
-    return lh.glGetv(this._id, GLI.GetVertexAttribiv, 2, index, pname, 0, 1, 0)[0];
+    return lh.glGetv(this._id, GLI.GetVertexAttribiv, 2, index, pname, 0, 1, GL_GETV_KIND.integer)[0];
   });
 
   both('getVertexAttribOffset', function (index, pname) {
@@ -1714,7 +1742,7 @@
 
     if (this._lost) return 0;
 
-    return lh.glGetv(this._id, GLI.GetVertexAttribPointerv, 2, index, pname, 0, 1, 3)[0];
+    return lh.glGetv(this._id, GLI.GetVertexAttribPointerv, 2, index, pname, 0, 1, GL_GETV_KIND.integer64)[0];
   });
 
   // [GL extensions needed, versions: bit 1 WebGL 1, bit 2 WebGL 2]
@@ -1797,7 +1825,7 @@
 
         if (gl._lost) return null;
 
-        const n = lh.glObj(gl._id, 0, GLI.GenVertexArraysOES, 0);
+        const n = lh.glObj(gl._id, GL_OBJ_OP.gen, GLI.GenVertexArraysOES, 0);
 
         return n ? make('WebGLVertexArrayObjectOES', gl, n) : null;
       },
@@ -1810,7 +1838,7 @@
         const x = deleteName(gl, o, 'WebGLVertexArrayObjectOES', 'deleteVertexArrayOES');
         if (x <= 0) return;
 
-        lh.glObj(gl._id, 1, GLI.DeleteVertexArraysOES, x);
+        lh.glObj(gl._id, GL_OBJ_OP.del, GLI.DeleteVertexArraysOES, x);
         o._deleted = true;
         gl._objs.WebGLVertexArrayObjectOES.delete(x);
       },
@@ -1819,14 +1847,14 @@
         const gl = this._gl;
 
         return !gl._lost && o instanceof TYPES.WebGLVertexArrayObjectOES && o._ctx === gl && !o._deleted
-          && lh.glObj(gl._id, 2, GLI.IsVertexArrayOES, o._name);
+          && lh.glObj(gl._id, GL_OBJ_OP.is, GLI.IsVertexArrayOES, o._name);
       },
     },
     WEBGL_draw_buffers: {
       drawBuffersWEBGL(list) {
         if (this._gl._lost) return;
 
-        lh.glEnums(this._gl._id, 1, Array.from(list || [], Number));
+        lh.glEnums(this._gl._id, GL_ENUMS_OP.drawBuffersWebgl, Array.from(list || [], Number));
       }
     },
     WEBGL_lose_context: {
@@ -1891,24 +1919,24 @@
 
         const x = nameOf(gl, s, 'WebGLShader', false, 'getTranslatedShaderSource', 0);
 
-        return x < 0 ? '' : lh.glLog(gl._id, 2, x);
+        return x < 0 ? '' : lh.glLog(gl._id, GL_LOG_KIND.translatedShader, x);
       }
     },
     WEBGL_multi_draw: {
       multiDrawArraysWEBGL(mode, firsts, fo, counts, co, n) {
-        md(this._gl, 0, mode, [firsts, fo], [counts, co], null, null, n);
+        md(this._gl, GL_MULTI_DRAW_OP.arrays, mode, [firsts, fo], [counts, co], null, null, n);
       },
 
       multiDrawArraysInstancedWEBGL(mode, firsts, fo, counts, co, inst, io, n) {
-        md(this._gl, 1, mode, [firsts, fo], [counts, co], [inst, io], null, n);
+        md(this._gl, GL_MULTI_DRAW_OP.arraysInstanced, mode, [firsts, fo], [counts, co], [inst, io], null, n);
       },
 
       multiDrawElementsWEBGL(mode, counts, co, type, offsets, oo, n) {
-        md(this._gl, 2, mode, [counts, co], type, [offsets, oo], null, n);
+        md(this._gl, GL_MULTI_DRAW_OP.elements, mode, [counts, co], type, [offsets, oo], null, n);
       },
 
       multiDrawElementsInstancedWEBGL(mode, counts, co, type, offsets, oo, inst, io, n) {
-        md(this._gl, 3, mode, [counts, co], type, [offsets, oo], [inst, io], n);
+        md(this._gl, GL_MULTI_DRAW_OP.elementsInstanced, mode, [counts, co], type, [offsets, oo], [inst, io], n);
       },
     },
   };
@@ -1918,7 +1946,7 @@
 
     const list = (x) => (x ? Int32Array.from(Array.from(x[0]).slice(x[1] >>> 0, (x[1] >>> 0) + (n >>> 0))) : null);
 
-    if (op === 0 || op === 1) lh.glMultiDraw(gl._id, op, mode, list(a), list(b), list(c), null, n >>> 0);
+    if (op === GL_MULTI_DRAW_OP.arrays || op === GL_MULTI_DRAW_OP.arraysInstanced) lh.glMultiDraw(gl._id, op, mode, list(a), list(b), list(c), null, n >>> 0);
     else lh.glMultiDraw(gl._id, op, mode, list(a), b, list(c), list(d), n >>> 0);
   }
 
@@ -1951,25 +1979,25 @@
   P2.drawBuffers = function (list) {
     need(this, 'drawBuffers', 1, arguments);
 
-    if (!this._lost) lh.glEnums(this._id, 0, Array.from(list || [], Number));
+    if (!this._lost) lh.glEnums(this._id, GL_ENUMS_OP.drawBuffers, Array.from(list || [], Number));
   };
 
   P2.invalidateFramebuffer = function (target, list) {
     need(this, 'invalidateFramebuffer', 2, arguments);
 
-    if (!this._lost) lh.glEnums(this._id, 2, Array.from(list || [], Number), target);
+    if (!this._lost) lh.glEnums(this._id, GL_ENUMS_OP.invalidate, Array.from(list || [], Number), target);
   };
 
   P2.invalidateSubFramebuffer = function (target, list, x, y, w, h) {
     need(this, 'invalidateSubFramebuffer', 6, arguments);
 
-    if (!this._lost) lh.glEnums(this._id, 3, Array.from(list || [], Number), target, x, y, w, h);
+    if (!this._lost) lh.glEnums(this._id, GL_ENUMS_OP.invalidateSub, Array.from(list || [], Number), target, x, y, w, h);
   };
 
   for (const [name, kind, T] of [
-    ['clearBufferfv', 0, Float32Array],
-    ['clearBufferiv', 1, Int32Array],
-    ['clearBufferuiv', 2, Uint32Array],
+    ['clearBufferfv', GL_CLEAR_KIND.real, Float32Array],
+    ['clearBufferiv', GL_CLEAR_KIND.integer, Int32Array],
+    ['clearBufferuiv', GL_CLEAR_KIND.unsignedInteger, Uint32Array],
   ]) {
     P2[name] = function (buffer, drawbuffer, values, srcOffset) {
       need(this, name, 3, arguments);
@@ -1986,7 +2014,7 @@
     const x = nameOf(this, p, 'WebGLProgram', false, 'transformFeedbackVaryings', 0);
     if (x < 0 || this._lost) return;
 
-    lh.glStrings(this._id, 0, x, Array.from(varyings || [], String), mode);
+    lh.glStrings(this._id, GL_STRINGS_OP.feedbackVaryings, x, Array.from(varyings || [], String), mode);
   };
 
   P2.getTransformFeedbackVarying = function (p, i) {
@@ -1994,7 +2022,7 @@
     const x = nameOf(this, p, 'WebGLProgram', false, 'getTransformFeedbackVarying', 0);
     if (x < 0 || this._lost) return null;
 
-    const a = lh.glActive(this._id, 2, x, i);
+    const a = lh.glActive(this._id, GL_ACTIVE_KIND.varying, x, i);
 
     return a ? new WebGLActiveInfo(KEY, a[0], a[1], a[2]) : null;
   };
@@ -2004,7 +2032,7 @@
 
     const x = nameOf(this, p, 'WebGLProgram', false, 'getFragDataLocation', 0);
 
-    return x < 0 || this._lost ? -1 : lh.glLoc(this._id, 2, x, String(name));
+    return x < 0 || this._lost ? -1 : lh.glLoc(this._id, GL_LOC_KIND.fragData, x, String(name));
   };
 
   P2.getUniformBlockIndex = function (p, name) {
@@ -2012,7 +2040,7 @@
 
     const x = nameOf(this, p, 'WebGLProgram', false, 'getUniformBlockIndex', 0);
 
-    return x < 0 || this._lost ? 0xFFFFFFFF : lh.glLoc(this._id, 3, x, String(name));
+    return x < 0 || this._lost ? 0xFFFFFFFF : lh.glLoc(this._id, GL_LOC_KIND.uniformBlock, x, String(name));
   };
 
   P2.getActiveUniformBlockName = function (p, i) {
@@ -2020,7 +2048,7 @@
 
     const x = nameOf(this, p, 'WebGLProgram', false, 'getActiveUniformBlockName', 0);
 
-    return x < 0 || this._lost ? null : lh.glActive(this._id, 3, x, i);
+    return x < 0 || this._lost ? null : lh.glActive(this._id, GL_ACTIVE_KIND.uniformBlockName, x, i);
   };
 
   P2.getActiveUniformBlockParameter = function (p, i, pname) {
@@ -2029,7 +2057,7 @@
     const x = nameOf(this, p, 'WebGLProgram', false, 'getActiveUniformBlockParameter', 0);
     if (x < 0 || this._lost) return null;
 
-    const get = (pn, n) => lh.glGetv(this._id, GLI.GetActiveUniformBlockiv, 3, x, i, pn, n, 0);
+    const get = (pn, n) => lh.glGetv(this._id, GLI.GetActiveUniformBlockiv, 3, x, i, pn, n, GL_GETV_KIND.integer);
 
     if (pname === C.UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES)
       return new Uint32Array(get(pname, Math.max(1, get(C.UNIFORM_BLOCK_ACTIVE_UNIFORMS, 1)[0])));
@@ -2056,7 +2084,7 @@
 
     const x = nameOf(this, p, 'WebGLProgram', false, 'getUniformIndices', 0);
 
-    return x < 0 || this._lost ? null : lh.glStrings(this._id, 1, x, Array.from(names || [], String));
+    return x < 0 || this._lost ? null : lh.glStrings(this._id, GL_STRINGS_OP.uniformIndices, x, Array.from(names || [], String));
   };
 
   P2.getIndexedParameter = function (target, index) {
@@ -2065,10 +2093,10 @@
     if (this._lost) return null;
 
     if (target === C.TRANSFORM_FEEDBACK_BUFFER_BINDING || target === C.UNIFORM_BUFFER_BINDING) {
-      return objectOf(this, 'WebGLBuffer', lh.glGetv(this._id, GLI.GetIntegeri_v, 2, target, index, 0, 1, 0)[0]);
+      return objectOf(this, 'WebGLBuffer', lh.glGetv(this._id, GLI.GetIntegeri_v, 2, target, index, 0, 1, GL_GETV_KIND.integer)[0]);
     }
 
-    return lh.glGetv(this._id, GLI.GetInteger64i_v, 2, target, index, 0, 1, 3)[0];
+    return lh.glGetv(this._id, GLI.GetInteger64i_v, 2, target, index, 0, 1, GL_GETV_KIND.integer64)[0];
   };
 
   P2.getInternalformatParameter = function (target, internalformat, pname) {
@@ -2076,9 +2104,8 @@
 
     if (this._lost) return null;
 
-    // 0x9380 is NUM_SAMPLE_COUNTS
-    const n = lh.glGetv(this._id, GLI.GetInternalformativ, 3, target, internalformat, 0x9380, 1, 0)[0];
-    return new Int32Array(n > 0 ? lh.glGetv(this._id, GLI.GetInternalformativ, 3, target, internalformat, pname, n, 0) : []);
+    const n = lh.glGetv(this._id, GLI.GetInternalformativ, 3, target, internalformat, NUM_SAMPLE_COUNTS, 1, GL_GETV_KIND.integer)[0];
+    return new Int32Array(n > 0 ? lh.glGetv(this._id, GLI.GetInternalformativ, 3, target, internalformat, pname, n, GL_GETV_KIND.integer) : []);
   };
 
   P2.getQuery = function (target, pname) {
@@ -2086,7 +2113,7 @@
 
     if (this._lost) return null;
 
-    return objectOf(this, 'WebGLQuery', lh.glGetv(this._id, GLI.GetQueryiv, 2, target, pname, 0, 1, 0)[0]);
+    return objectOf(this, 'WebGLQuery', lh.glGetv(this._id, GLI.GetQueryiv, 2, target, pname, 0, 1, GL_GETV_KIND.integer)[0]);
   };
 
   P2.getQueryParameter = function (q, pname) {
@@ -2095,7 +2122,7 @@
     const x = nameOf(this, q, 'WebGLQuery', false, 'getQueryParameter', 0);
     if (x < 0 || this._lost) return null;
 
-    const v = lh.glGetv(this._id, GLI.GetQueryObjectuiv, 2, x, pname, 0, 1, 2)[0];
+    const v = lh.glGetv(this._id, GLI.GetQueryObjectuiv, 2, x, pname, 0, 1, GL_GETV_KIND.unsignedInteger)[0];
 
     return pname === C.QUERY_RESULT_AVAILABLE ? !!v : v;
   };
@@ -2106,10 +2133,10 @@
     const x = nameOf(this, s, 'WebGLSampler', false, 'getSamplerParameter', 0);
     if (x < 0 || this._lost) return null;
 
-    if (pname === C.TEXTURE_MIN_LOD || pname === C.TEXTURE_MAX_LOD || pname === 0x84FE)
-      return lh.glGetv(this._id, GLI.GetSamplerParameterfv, 2, x, pname, 0, 1, 1)[0];
+    if (pname === C.TEXTURE_MIN_LOD || pname === C.TEXTURE_MAX_LOD || pname === TEXTURE_MAX_ANISOTROPY_EXT)
+      return lh.glGetv(this._id, GLI.GetSamplerParameterfv, 2, x, pname, 0, 1, GL_GETV_KIND.real)[0];
 
-    return lh.glGetv(this._id, GLI.GetSamplerParameteriv, 2, x, pname, 0, 1, 0)[0];
+    return lh.glGetv(this._id, GLI.GetSamplerParameteriv, 2, x, pname, 0, 1, GL_GETV_KIND.integer)[0];
   };
 
   P2.fenceSync = function (condition, flags) {
@@ -2117,7 +2144,7 @@
 
     if (this._lost) return null;
 
-    const id = lh.glSync(this._id, 0, 0, condition, flags);
+    const id = lh.glSync(this._id, GL_SYNC_OP.fence, 0, condition, flags);
     if (!id) return null;
 
     const s = Object.create(TYPES.WebGLSync.prototype);
@@ -2139,7 +2166,7 @@
 
     const x = syncId(this, s, 'clientWaitSync');
 
-    return x < 0 || this._lost ? C.WAIT_FAILED : lh.glSync(this._id, 1, x, flags, 0);
+    return x < 0 || this._lost ? C.WAIT_FAILED : lh.glSync(this._id, GL_SYNC_OP.clientWait, x, flags, 0);
   };
 
   P2.waitSync = function (s, flags, timeout) {
@@ -2147,7 +2174,7 @@
 
     const x = syncId(this, s, 'waitSync');
 
-    if (x >= 0 && !this._lost) lh.glSync(this._id, 2, x);
+    if (x >= 0 && !this._lost) lh.glSync(this._id, GL_SYNC_OP.wait, x);
   };
 
   P2.deleteSync = function (s) {
@@ -2156,14 +2183,14 @@
     const x = deleteName(this, s, 'WebGLSync', 'deleteSync');
 
     if (x > 0) {
-      lh.glSync(this._id, 3, x);
+      lh.glSync(this._id, GL_SYNC_OP.del, x);
       s._deleted = true;
       this._objs.WebGLSync.delete(x);
     }
   };
 
   P2.isSync = function (s) {
-    return !!s && s instanceof TYPES.WebGLSync && s._ctx === this && !s._deleted && !this._lost && lh.glSync(this._id, 4, s._name);
+    return !!s && s instanceof TYPES.WebGLSync && s._ctx === this && !s._deleted && !this._lost && lh.glSync(this._id, GL_SYNC_OP.is, s._name);
   };
 
   P2.getSyncParameter = function (s, pname) {
@@ -2171,7 +2198,7 @@
 
     const x = syncId(this, s, 'getSyncParameter');
 
-    return x < 0 || this._lost ? null : lh.glSync(this._id, 5, x, pname);
+    return x < 0 || this._lost ? null : lh.glSync(this._id, GL_SYNC_OP.parameter, x, pname);
   };
 
   for (const [k, f] of Object.entries(M)) {

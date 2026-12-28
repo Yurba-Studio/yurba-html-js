@@ -6,6 +6,10 @@
 (function (global) {
   'use strict';
   const lh = global.__yh;
+
+  // webauthn_call in js_codes.h
+  const WEBAUTHN_CALL = { request: 0, cancel: 1, pick: 2 };
+
   if (global.__yhWorker || !global.document || typeof global.Credential !== 'function') return;
 
   const defProp = Object.defineProperty;
@@ -386,7 +390,7 @@
         if (!r || !ev.isTrusted) return;
 
         const el = ev.target;
-        if (isPasskeyField(el)) lh.webauthn(2, r.id, el);
+        if (isPasskeyField(el)) lh.webauthn(WEBAUTHN_CALL.pick, r.id, el);
       };
 
       lh.listen(global, 'focusin', focusWatch, true);
@@ -426,7 +430,7 @@
       const r = { id: nextId++, op, resolve, reject, signal };
       const json = jsonStringify({ op, options, mediation, activation: !!(lh.userActivation && lh.userActivation()) });
 
-      if (!lh.webauthn(0, r.id, json)) {
+      if (!lh.webauthn(WEBAUTHN_CALL.request, r.id, json)) {
         reject(op === 'available' ? null : notAllowed());
         return;
       }
@@ -444,7 +448,7 @@
           if (!requests.has(r.id)) return;
 
           settle(r);
-          lh.webauthn(1, r.id);
+          lh.webauthn(WEBAUTHN_CALL.cancel, r.id);
           reject(abortReason(signal));
         };
 

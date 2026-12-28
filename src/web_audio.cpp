@@ -23,21 +23,86 @@ namespace yurba::html::js
 
 			constexpr double big = 3.4028234663852886e38;
 
+			// OSC_TYPES of 11-audio.js
+			enum wave_type
+			{
+				wave_sine,
+				wave_square,
+				wave_sawtooth,
+				wave_triangle
+			};
+
+			// BIQUAD_TYPES of 11-audio.js
+			enum biquad_type
+			{
+				biquad_lowpass,
+				biquad_highpass,
+				biquad_bandpass,
+				biquad_lowshelf,
+				biquad_highshelf,
+				biquad_peaking,
+				biquad_notch,
+				biquad_allpass
+			};
+
+			// PROP of 11-audio.js
+			enum node_prop
+			{
+				prop_type = 0,
+				prop_loop = 1,
+				prop_loop_start = 2,
+				prop_loop_end = 3,
+				prop_channel_count = 4,
+				prop_channel_count_mode = 5,
+				prop_channel_interpretation = 6,
+				prop_max_delay_time = 7,
+				prop_fft_size = 8,
+				prop_normalize = 9,
+				prop_distance_model = 11,
+				prop_ref_distance = 12,
+				prop_max_distance = 13,
+				prop_rolloff_factor = 14,
+				prop_cone_inner_angle = 15,
+				prop_cone_outer_angle = 16,
+				prop_cone_outer_gain = 17,
+				prop_buffer_size = 18,
+				prop_script_in = 19,
+				prop_script_out = 20
+			};
+
+			// each node's parameters, in the order of their indexes
 			const std::vector<param_def>& param_defs(node_type t, double rate)
 			{
 				static const std::vector<param_def> none;
 				static const std::vector<param_def> gain = {{1, -big, big, true}};
-				static const std::vector<param_def> osc = {{440, -big, big, true}, {0, -big, big, true}};
-				static const std::vector<param_def> source = {{1, -big, big, false}, {0, -big, big, false}};
+				static const std::vector<param_def> osc = {
+					{440, -big, big, true}, // frequency
+					{0, -big, big, true},   // detune
+				};
+				static const std::vector<param_def> source = {
+					{1, -big, big, false}, // playbackRate
+					{0, -big, big, false}, // detune
+				};
 				static const std::vector<param_def> biquad = {
-					{350, 0, big, true}, {0, -big, big, true}, {1, -big, big, true}, {0, -big, 1541, true}};
+					{350, 0, big, true},   // frequency
+					{0, -big, big, true},  // detune
+					{1, -big, big, true},  // Q
+					{0, -big, 1541, true}, // gain
+				};
 				static const std::vector<param_def> delay = {{0, 0, big, true}};
 				static const std::vector<param_def> stereo = {{0, -1, 1, true}};
+				// position x, y, z, then orientation x, y, z
 				static const std::vector<param_def> panner = {{0, -big, big, true}, {0, -big, big, true}, {0, -big, big, true},
 				                                              {1, -big, big, true}, {0, -big, big, true}, {0, -big, big, true}};
 				static const std::vector<param_def> compressor = {
-					{-24, -100, 0, false}, {30, 0, 40, false}, {12, 1, 20, false}, {0.003, 0, 1, false}, {0.25, 0, 1, false}};
+					{-24, -100, 0, false}, // threshold
+					{30, 0, 40, false},    // knee
+					{12, 1, 20, false},    // ratio
+					{0.003, 0, 1, false},  // attack
+					{0.25, 0, 1, false},   // release
+				};
 				static const std::vector<param_def> constant = {{1, -big, big, true}};
+				// x, y, z of the position, of the forward and of the up direction
 				static const std::vector<param_def> listener = {{0, -big, big, true}, {0, -big, big, true}, {0, -big, big, true},
 				                                                {0, -big, big, true}, {0, -big, big, true}, {-1, -big, big, true},
 				                                                {0, -big, big, true}, {1, -big, big, true}, {0, -big, big, true}};
@@ -708,10 +773,10 @@ namespace yurba::html::js
 
 						switch(n.wave)
 						{
-						case 0:
+						case wave_sine:
 							v = float(std::sin(2 * pi * p));
 							break;
-						case 1:
+						case wave_square:
 						{
 							double s = p < 0.5 ? 1 : -1;
 							s += blep(p, dt);
@@ -719,13 +784,13 @@ namespace yurba::html::js
 							v = float(s);
 							break;
 						}
-						case 2:
+						case wave_sawtooth:
 						{
 							double ps = std::fmod(p + 0.5, 1.0);
 							v = float(2 * ps - 1 - blep(ps, dt));
 							break;
 						}
-						case 3:
+						case wave_triangle:
 							v = float(p < 0.25 ? 4 * p : p < 0.75 ? 2 - 4 * p : 4 * p - 4);
 							break;
 						default:
@@ -847,7 +912,7 @@ namespace yurba::html::js
 
 					switch(type)
 					{
-					case 0:
+					case biquad_lowpass:
 						b0 = (1 - cw) / 2;
 						b1 = 1 - cw;
 						b2 = (1 - cw) / 2;
@@ -855,7 +920,7 @@ namespace yurba::html::js
 						a1 = -2 * cw;
 						a2 = 1 - aQdB;
 						break;
-					case 1:
+					case biquad_highpass:
 						b0 = (1 + cw) / 2;
 						b1 = -(1 + cw);
 						b2 = (1 + cw) / 2;
@@ -863,7 +928,7 @@ namespace yurba::html::js
 						a1 = -2 * cw;
 						a2 = 1 - aQdB;
 						break;
-					case 2:
+					case biquad_bandpass:
 						b0 = aQ;
 						b1 = 0;
 						b2 = -aQ;
@@ -871,7 +936,7 @@ namespace yurba::html::js
 						a1 = -2 * cw;
 						a2 = 1 - aQ;
 						break;
-					case 3:
+					case biquad_lowshelf:
 						b0 = A * ((A + 1) - (A - 1) * cw + 2 * std::sqrt(A) * aS);
 						b1 = 2 * A * ((A - 1) - (A + 1) * cw);
 						b2 = A * ((A + 1) - (A - 1) * cw - 2 * std::sqrt(A) * aS);
@@ -879,7 +944,7 @@ namespace yurba::html::js
 						a1 = -2 * ((A - 1) + (A + 1) * cw);
 						a2 = (A + 1) + (A - 1) * cw - 2 * std::sqrt(A) * aS;
 						break;
-					case 4:
+					case biquad_highshelf:
 						b0 = A * ((A + 1) + (A - 1) * cw + 2 * std::sqrt(A) * aS);
 						b1 = -2 * A * ((A - 1) + (A + 1) * cw);
 						b2 = A * ((A + 1) + (A - 1) * cw - 2 * std::sqrt(A) * aS);
@@ -887,7 +952,7 @@ namespace yurba::html::js
 						a1 = 2 * ((A - 1) - (A + 1) * cw);
 						a2 = (A + 1) - (A - 1) * cw - 2 * std::sqrt(A) * aS;
 						break;
-					case 5:
+					case biquad_peaking:
 						b0 = 1 + aQ * A;
 						b1 = -2 * cw;
 						b2 = 1 - aQ * A;
@@ -895,7 +960,7 @@ namespace yurba::html::js
 						a1 = -2 * cw;
 						a2 = 1 - aQ / A;
 						break;
-					case 6:
+					case biquad_notch:
 						b0 = 1;
 						b1 = -2 * cw;
 						b2 = 1;
@@ -903,7 +968,7 @@ namespace yurba::html::js
 						a1 = -2 * cw;
 						a2 = 1 - aQ;
 						break;
-					case 7:
+					case biquad_allpass:
 						b0 = 1 - aQ;
 						b1 = -2 * cw;
 						b2 = 1 + aQ;
@@ -1800,66 +1865,66 @@ namespace yurba::html::js
 
 					switch(prop)
 					{
-					case 0:
+					case prop_type:
 						n->wave = int(value);
 						break;
-					case 1:
+					case prop_loop:
 						n->loop = value != 0;
 						break;
-					case 2:
+					case prop_loop_start:
 						n->loop_start = value;
 						break;
-					case 3:
+					case prop_loop_end:
 						n->loop_end = value;
 						break;
-					case 4:
+					case prop_channel_count:
 						n->channel_count = std::clamp(int(value), 1, max_channels);
 						break;
-					case 5:
+					case prop_channel_count_mode:
 						n->count_mode = int(value);
 						break;
-					case 6:
+					case prop_channel_interpretation:
 						n->interp = int(value);
 						break;
-					case 7:
+					case prop_max_delay_time:
 						n->max_delay = std::max(0.0, value);
 						if(!n->params.empty()) n->params[0].max = n->max_delay;
 						break;
-					case 8:
+					case prop_fft_size:
 						n->fft_size = int(value);
 						break;
-					case 9:
+					case prop_normalize:
 						n->normalize = value != 0;
 						g.prepare_convolver(*n);
 						break;
-					case 11:
+					case prop_distance_model:
 						n->distance_model = int(value);
 						break;
-					case 12:
+					case prop_ref_distance:
 						n->ref_distance = value;
 						break;
-					case 13:
+					case prop_max_distance:
 						n->max_distance = value;
 						break;
-					case 14:
+					case prop_rolloff_factor:
 						n->rolloff = value;
 						break;
-					case 15:
+					case prop_cone_inner_angle:
 						n->cone_inner = value;
 						break;
-					case 16:
+					case prop_cone_outer_angle:
 						n->cone_outer = value;
 						break;
-					case 17:
+					case prop_cone_outer_gain:
 						n->cone_outer_gain = value;
 						break;
-					case 18:
+					case prop_buffer_size:
 						n->buffer_size = std::max(256, int(value));
 						break;
-					case 19:
+					case prop_script_in:
 						n->script_in = std::clamp(int(value), 1, max_channels);
 						break;
-					case 20:
+					case prop_script_out:
 						n->script_out = std::clamp(int(value), 1, max_channels);
 						break;
 					}

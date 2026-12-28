@@ -1,6 +1,20 @@
 'use strict';
 (function (global) {
   const lh = global.__yh;
+
+  // console_level in engine.h
+  lh.LOG = { log: 0, info: 1, warn: 2, error: 3, debug: 4 };
+  // watch_* in js_engine_impl.h: what the engine tells this script of
+  const WATCH = {
+    observers: 1, shadow: 2, ranges: 4, custom: 8, popovers: 16, attrNodes: 32, iterators: 64, names: 128, loaded: 256
+  };
+  lh.WATCH = WATCH;
+  // node_data::k_* in js_engine_impl.h
+  const HEARD = { self: 1, root: 2, foreign: 4, slotting: 8 };
+
+  // idb_call in js_codes.h
+  lh.IDB_CALL = { load: 0, write: 1, remove: 2, names: 3, generation: 4, loadPart: 5 };
+
   // IDL constants (UPPER_CASE numbers, FLOAT_MAT2x3 too) are non-configurable, as Chrome's, and a non-configurable
   // property can't be moved: until 29-order has put each object's names in Chrome's order, the ones defined while dom.js
   // runs stay configurable and wait in lh.heldLocks (29-order puts Object.defineProperty back)
@@ -527,6 +541,12 @@
     return (shapedKinds[kind] = ok);
   }
 
+  const eventState = (type, init) => ({
+    type, bubbles: !!init.bubbles, cancelable: !!init.cancelable, composed: !!init.composed,
+    defaultPrevented: false, target: null, currentTarget: null, eventPhase: 0, timeStamp: domTime(lh.now()),
+    _stop: false, _stopImmediate: false, _passive: false, _path: null, _targets: null, _flags: null, _dispatched: false,
+  });
+
   const uiState = (type, init) => ({
     type, bubbles: !!init.bubbles, cancelable: !!init.cancelable, composed: !!init.composed,
     defaultPrevented: false, target: null, currentTarget: null, eventPhase: 0, timeStamp: domTime(lh.now()),
@@ -571,7 +591,7 @@
     detail: init.detail ?? null,
   });
 
-  const kindStates = [null, uiState, pointerState, keyState, customState];
+  const kindStates = [eventState, uiState, pointerState, keyState, customState];
 
   // the same fields one by one, for an event Event's constructor didn't fill
   function setFields(ev, kind, names, init) {
@@ -883,11 +903,7 @@
       filledKind = 0;
       if (lh.eventShaped === true) {
         // same fields as below, written straight into the state behind the accessors
-        lh.freshState(this, {
-          type: String(type), bubbles: !!init.bubbles, cancelable: !!init.cancelable, composed: !!init.composed,
-          defaultPrevented: false, target: null, currentTarget: null, eventPhase: 0, timeStamp: domTime(lh.now()),
-          _stop: false, _stopImmediate: false, _passive: false, _path: null, _targets: null, _flags: null, _dispatched: false,
-        });
+        lh.freshState(this, eventState(String(type), init));
         return;
       }
 
@@ -1384,8 +1400,8 @@
   function newListenerMap(target) {
     listenerMaps++;
     if (lh.heard !== undefined) {
-      if (rootsMade && target instanceof ShadowRoot) lh.heard(target.host, 2);
-      else lh.heard(target, 1);
+      if (rootsMade && target instanceof ShadowRoot) lh.heard(target.host, HEARD.root);
+      else lh.heard(target, HEARD.self);
     }
 
     return target[listenersKey] = Object.create(null);
@@ -2192,7 +2208,7 @@
       }
     }
 
-    const log = () => lh.log(3, 'Uncaught ' + name + message + (stack ? '\n' + stack : ''));
+    const log = () => lh.log(lh.LOG.error, 'Uncaught ' + name + message + (stack ? '\n' + stack : ''));
     if (reportingError) {
       log();
       return;
@@ -2379,7 +2395,7 @@
     if (prefix === null && namespaceOf(el, lh.tagName(el)) === ns && (ns === HTML_NS || el.localName === local)) return;
 
     namesGiven = true;
-    lh.treeWatch(128, true);
+    lh.treeWatch(WATCH.names, true);
     el._names = { ns, prefix, local };
     classByNamespace(el, ns);
   }
@@ -2863,7 +2879,7 @@
     if (nodes === undefined) {
       attrNodes.set(el, nodes = new Map());
       attrNodesMade = true;
-      lh.treeWatch(32, true);
+      lh.treeWatch(WATCH.attrNodes, true);
     }
 
     return nodes;
@@ -7897,9 +7913,33 @@
 
   // form controls whose click() does nothing while they are disabled, by themselves or by their fieldset
 
-  // click()'s dictionary, marked as read already (lh.dict)
-  const clickInit = { bubbles: true, cancelable: true, composed: true, view: global, pointerId: -1 };
-  clickInit[copyKey] = true;
+  // the dictionaries of click()'s events, marked as read already (lh.dict)
+  const clickInit = { __proto__: null, bubbles: true, cancelable: true, composed: true, view: global, pointerId: -1 };
+  const inputInit = { __proto__: null, bubbles: true, composed: true };
+  const changeInit = { __proto__: null, bubbles: true };
+  for (const init of [clickInit, inputInit, changeInit])
+    init[copyKey] = true;
+
+  const shellOf = EventClass => {
+    const Shell = function () {};
+    Shell.prototype = EventClass.prototype;
+    return Shell;
+  };
+
+  const PlainShell = shellOf(Event);
+  const PointerShell = shellOf(PointerEvent);
+
+  // new Event(type, init) or new PointerEvent(type, init) for one of the dictionaries above: the four constructors with
+  // their checks cost more than the dispatch
+  function ownEvent(kind, type, init) {
+    if (lh.eventShaped !== true || (kind !== 0 && !kindShaped(kind)))
+      return kind === POINTER ? new PointerEvent(type, init) : new Event(type, init);
+
+    const ev = kind === POINTER ? new PointerShell() : new PlainShell();
+    if (!lh.defineGetter(ev, 'isTrusted', isTrustedProp.get)) defProp(ev, 'isTrusted', isTrustedProp);
+    lh.freshState(ev, kindStates[kind](type, init));
+    return ev;
+  }
 
   function adjacentPosition(value, method) {
     const pos = String(value).toLowerCase();
@@ -8174,7 +8214,7 @@
       }
 
       const root = new ShadowRoot(this, init && init.mode === 'closed' ? 'closed' : 'open', init);
-      if (shadowRoots++ === 0) lh.treeWatch(2, true);
+      if (shadowRoots++ === 0) lh.treeWatch(WATCH.shadow, true);
       defProp(this, '_shadow', { value: root, configurable: true });
       return root;
     }
@@ -8716,19 +8756,20 @@
       const at = lh.clickAt(this); // 1 disabled, 2 in a button with a command or a popover, 4 in a reset button
       if (at & 1) return;
 
-      if (tag === 'input' && (this.type === 'checkbox' || this.type === 'radio') && !this.disabled) {
+      const type = tag === 'input' ? this.type : '';
+      if ((type === 'checkbox' || type === 'radio') && !this.disabled) {
         const was = this.checked;
         const wasMixed = this._indeterminate;
         let wasRadio = null;
-        if (this.type === 'radio' && this.name) {
+        if (type === 'radio' && this.name) {
           const scope = this.form || document;
           for (const r of scope.querySelectorAll('input[type=radio]'))
             if (r !== this && r.name === this.name && r.checked) wasRadio = r;
         }
 
         if (wasMixed) this.indeterminate = false;
-        this.checked = this.type === 'radio' ? true : !was;
-        if (!dispatchEvent(this, new PointerEvent('click', clickInit))) {
+        this.checked = type === 'radio' ? true : !was;
+        if (!dispatchEvent(this, ownEvent(POINTER, 'click', clickInit))) {
           this.checked = was;
           if (wasMixed) this.indeterminate = true;
           if (wasRadio) wasRadio.checked = true;
@@ -8736,14 +8777,14 @@
         }
 
         if (this.checked !== was) {
-          dispatchEvent(this, new Event('input', { bubbles: true, composed: true }));
-          dispatchEvent(this, new Event('change', { bubbles: true }));
+          dispatchEvent(this, trust(ownEvent(0, 'input', inputInit)));
+          dispatchEvent(this, trust(ownEvent(0, 'change', changeInit)));
         }
 
         return;
       }
 
-      const canceled = !dispatchEvent(this, new PointerEvent('click', clickInit));
+      const canceled = !dispatchEvent(this, ownEvent(POINTER, 'click', clickInit));
       if (tag === 'input') this._clickCanceled = canceled; // for the file input's dialog
       if (canceled) return;
 
@@ -9063,7 +9104,7 @@
               (this[handlerKey] || (this[handlerKey] = Object.create(null)))[name] = fn;
               return fn;
             } catch (e) {
-              lh.log(3, 'Error in on' + name + ' handler: ' + e.message);
+              lh.log(lh.LOG.error, 'Error in on' + name + ' handler: ' + e.message);
             }
           }
         }
@@ -9544,7 +9585,7 @@
       try {
         fn = compileAttrHandler(body, name, code);
       } catch (e) {
-        lh.log(3, 'Error in on' + name + ' handler: ' + e.message);
+        lh.log(lh.LOG.error, 'Error in on' + name + ' handler: ' + e.message);
       }
     }
 
@@ -11474,7 +11515,7 @@
     el._popoverOpen = true;
     el._popoverOwner = owner;
     openPopovers.add(el);
-    lh.treeWatch(16, true);
+    lh.treeWatch(WATCH.popovers, true);
 
     if (source) {
       el._popoverSource = source;
@@ -11528,7 +11569,7 @@
 
       el._popoverOpen = false;
       openPopovers.delete(el);
-      if (openPopovers.size === 0) lh.treeWatch(16, false);
+      if (openPopovers.size === 0) lh.treeWatch(WATCH.popovers, false);
 
       if (el._popoverSource) {
         el._popoverSource._popoverInvokerOf = null;
@@ -13102,7 +13143,7 @@
 
         if (slot && p !== slot && !(n.nodeType === 1 && physicallyContains(n, slot))) {
           n._slotHost = this.host;
-          lh.heard(this.host, 8);
+          lh.heard(this.host, HEARD.slotting);
           this._inserting = true;
           distributing = true;
 
@@ -13566,7 +13607,7 @@
       const el = makeElement(tag, options);
       if (svgOnlyTags.has(lh.tagName(el))) {
         namesGiven = true;
-        lh.treeWatch(128, true);
+        lh.treeWatch(WATCH.names, true);
         el._names = { ns: HTML_NS, prefix: null, local: lh.tagName(el) };
       }
 
@@ -13594,7 +13635,7 @@
 
     createProcessingInstruction(target, data) {
       xmlMade = true;
-      lh.treeWatch(128, true);
+      lh.treeWatch(WATCH.names, true);
       return setKind(lh.createComment(String(data)), { type: 7, target: String(target) });
     },
 
@@ -14427,7 +14468,7 @@
     lh.ownLocation(d);
     detachedDocs.add(d);
     detachedRoots.set(root, d);
-    lh.heard(root, 4);
+    lh.heard(root, HEARD.foreign);
 
     return d;
   }
@@ -14494,7 +14535,7 @@
     createElementNS(ns, tag, options) {
       const el = docMethods.createElementNS.call(document, ns, tag, options);
       detachedRoots.set(el, this); // its document until it is put into another one
-      lh.heard(el, 4);
+      lh.heard(el, HEARD.foreign);
       return el;
     },
 
@@ -14630,11 +14671,11 @@
     lh.ownLocation(d);
 
     xmlMade = true;
-    lh.treeWatch(128, true);
+    lh.treeWatch(WATCH.names, true);
     xmlDocs.add(d);
     detachedDocs.add(d);
     detachedRoots.set(tree, d);
-    lh.heard(tree, 4);
+    lh.heard(tree, HEARD.foreign);
 
     return d;
   }
@@ -15205,7 +15246,6 @@
     }
   }
 
-
   class Range {
     constructor() {
       this.startContainer = document;
@@ -15422,7 +15462,7 @@
     if (!nodeIterators.size) {
       lh.rangeHooks = plainHooks;
       plainHooks = null;
-      lh.treeWatch(64, false);
+      lh.treeWatch(WATCH.iterators, false);
     }
   }
 
@@ -15431,7 +15471,7 @@
 
     if (plainHooks !== null) return;
 
-    lh.treeWatch(64, true);
+    lh.treeWatch(WATCH.iterators, true);
     const hooks = plainHooks = lh.rangeHooks;
 
     lh.rangeHooks = Object.assign({}, hooks, {
@@ -15735,7 +15775,7 @@
       if (!this._watching) {
         this._watching = true;
         mutationObservers++;
-        lh.treeWatch(1, true);
+        lh.treeWatch(WATCH.observers, true);
       }
     }
 
@@ -15743,7 +15783,7 @@
       if (this._watching) {
         this._watching = false;
         mutationObservers--;
-        lh.treeWatch(1, mutationObservers !== 0);
+        lh.treeWatch(WATCH.observers, mutationObservers !== 0);
       }
 
       for (const r of this._targets)
@@ -15852,7 +15892,7 @@
 
       dispatchEvent(global, ev);
 
-      if (!ev.defaultPrevented) lh.log(2, 'ResizeObserver loop completed with undelivered notifications.');
+      if (!ev.defaultPrevented) lh.log(lh.LOG.warn, 'ResizeObserver loop completed with undelivered notifications.');
 
       queueObserverChecks();
     }
@@ -16600,7 +16640,7 @@
       }
 
       customElementRegistry.set(name, ctor);
-      lh.treeWatch(8, true);
+      lh.treeWatch(WATCH.custom, true);
       customElementNames.set(ctor, name);
       if (options && options.extends) customElementExtends.set(name, String(options.extends).toLowerCase());
 
@@ -16964,7 +17004,7 @@
       try {
         lh.importMap(JSON.stringify(JSON.parse(lh.data(el)).imports || {}));
       } catch (e) {
-        lh.log(3, 'Invalid import map: ' + e.message);
+        lh.log(lh.LOG.error, 'Invalid import map: ' + e.message);
       }
 
       return;
@@ -17007,7 +17047,7 @@
     };
 
     const failed = (url, error) => {
-      lh.log(3, 'Failed to load script ' + url + ': ' + error);
+      lh.log(lh.LOG.error, 'Failed to load script ' + url + ': ' + error);
       dispatchEvent(el, trust(new Event('error')));
     };
 
@@ -17952,7 +17992,7 @@
           fireStylesheetLoad(l);
         }
 
-        lh.treeWatch(256, true);
+        lh.treeWatch(WATCH.loaded, true);
         scheduleObserverCheck();
         break;
       case 'load':

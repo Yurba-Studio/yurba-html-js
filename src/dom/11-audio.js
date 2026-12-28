@@ -16,11 +16,15 @@
     listener: 18, streamDestination: 20
   };
 
+  // wa_call in js_codes.h
   const OP = {
     create: 0, param: 1, automate: 2, cancel: 3, paramValue: 4, prop: 5, connect: 6, connectParam: 7, disconnect: 8, start: 9, stop: 10,
     release: 11, time: 12, running: 13, close: 14, buffer: 15, curve: 16, wave: 17, iir: 18, analyser: 19, reduction: 20, scriptOutput: 21,
     render: 22, makeBuffer: 23, dropBuffer: 24
   };
+
+  // wa_event in js_codes.h
+  const WA_EVENT = { sourceEnded: 1, scriptInput: 2, offlineDone: 3, decoded: 4, audibleChanged: 5 };
 
   const PROP = {
     type: 0, loop: 1, loopStart: 2, loopEnd: 3, channelCount: 4, channelCountMode: 5, channelInterpretation: 6, maxDelayTime: 7, fftSize: 8,
@@ -1298,7 +1302,7 @@
             l.reject(new DOMException('Unable to load a worklet\'s module.', 'AbortError'));
 
           this._loads.clear();
-          lh.log(3, 'AudioWorklet: ' + message);
+          lh.log(lh.LOG.error, 'AudioWorklet: ' + message);
         },
       });
 
@@ -1838,7 +1842,7 @@
         lh.queueTask(() => fire(this, 'statechange'));
       } else {
         lh.waCall(this._id, OP.running, 0);
-        lh.log(2, 'The AudioContext was not allowed to start. It must be resumed (or created) after a user gesture on the page. https://goo.gl/7K7WLu');
+        lh.log(lh.LOG.warn, 'The AudioContext was not allowed to start. It must be resumed (or created) after a user gesture on the page. https://goo.gl/7K7WLu');
       }
     }
 
@@ -2070,9 +2074,9 @@
     }
   }
 
-  // code: 1 source ended, 2 script processor buffer, 3 offline result, 4 decode (id is the job)
+  // code: of WA_EVENT; for a decoded file the id is the job
   lh.audioEvent = function (id, code, node, data) {
-    if (code === 4) {
+    if (code === WA_EVENT.decoded) {
       const job = decodes.get(id);
       if (!job) return;
 
@@ -2087,16 +2091,16 @@
     const ctx = contextOf(id);
     if (!ctx) return;
 
-    if (code === 1) {
+    if (code === WA_EVENT.sourceEnded) {
       const n = ctx._playing.get(node);
       if (!n) return;
 
       ctx._playing.delete(node);
       fire(n, 'ended');
-    } else if (code === 2) {
+    } else if (code === WA_EVENT.scriptInput) {
       const n = ctx._scripts.get(node);
       if (n) n._process(data);
-    } else if (code === 3) {
+    } else if (code === WA_EVENT.offlineDone) {
       const buffer = ctx._partDone(bufferFrom(data, ctx._rate));
       if (!buffer) return;
 

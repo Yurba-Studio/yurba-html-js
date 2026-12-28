@@ -104,7 +104,8 @@ namespace yurba::html::js::media
 				{
 					HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 					DWORD task = 0;
-					HANDLE mm = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task);
+					static const bool avrt = media_dll(L"avrt.dll");
+					HANDLE mm = avrt ? AvSetMmThreadCharacteristicsW(L"Pro Audio", &task) : nullptr;
 
 					auto s = std::make_unique<stream>();
 					bool ok = open(*s);
@@ -279,6 +280,13 @@ namespace yurba::html::js::media
 	bool audio_decode(const std::string& bytes, double& rate, std::vector<std::vector<float>>& channels, std::string& error)
 	{
 		channels.clear();
+
+		if(!mf_available())
+		{
+			error = "Unable to decode audio data";
+			return false;
+		}
+
 		HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
 		struct com_end

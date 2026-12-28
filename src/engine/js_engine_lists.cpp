@@ -134,7 +134,7 @@ namespace yurba::html::js
 		{
 			for(const auto& child : root->children())
 			{
-				if(!hidden(child) && node_type(child.get()) == 1) found.push_back(child);
+				if(!hidden(child) && node_type(child.get()) == node_element) found.push_back(child);
 			}
 			return;
 		}
@@ -148,6 +148,13 @@ namespace yurba::html::js
 			const html_tag* tag = root->as_html_tag();
 			if(tag && l->matches(tag, tag->tag())) found.push_back(root->shared_from_this());
 			if(l->of_tags() && !l->any_tag && l->ids.front() == _html_) return;
+		}
+
+		uint64_t bits = 0;
+		if(l->of_classes())
+		{
+			for(string_id name : l->ids)
+				bits |= element::class_bit(name);
 		}
 
 		auto walk = std::move(query_walk);
@@ -165,6 +172,8 @@ namespace yurba::html::js
 
 			const element::ptr& child = *top.second;
 			++top.second;
+			if((child->class_bits() & bits) != bits) continue;
+
 			const html_tag* el = child->as_html_tag();
 			if(!el) continue;
 
@@ -469,10 +478,10 @@ namespace yurba::html::js
 
 		if constexpr(Kind == list_kind::tag || Kind == list_kind::class_name)
 		{
-			if(type != 1 || c.info.Length() < 1 || !c.info[0]->IsString()) return false;
+			if(type != node_element || c.info.Length() < 1 || !c.info[0]->IsString()) return false;
 			key = c.cx().to_string(value(c.info[0]));
 		}
-		else if(Kind == list_kind::children && type != 1 && type != 11)
+		else if(Kind == list_kind::children && type != node_element && type != node_fragment)
 		{
 			return false;
 		}

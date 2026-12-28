@@ -1,6 +1,14 @@
 'use strict';
 (function (global) {
   const lh = global.__yh;
+  // media_call and mse_call in js_codes.h
+  const MEDIA_CALL = { play: 0, pause: 1, seek: 2, volume: 3, muted: 4, rate: 5, loop: 6, preload: 7 };
+  const MSE_CALL = {
+    removeBuffer: 0, abort: 1, timestampOffset: 2, appendWindow: 3, sequenceMode: 4, removeRange: 5, duration: 6, endOfStream: 7,
+    sourceState: 8
+  };
+  lh.MEDIA_CALL = MEDIA_CALL;
+
   // the element's own attribute methods, not a page's replacements: Chrome's property setters run no page code
   const attrSet = (el, n, v) => (lh.ownAttr ? lh.ownAttr.set : el.setAttribute).call(el, n, v);
   const attrRemove = (el, n) => (lh.ownAttr ? lh.ownAttr.remove : el.removeAttribute).call(el, n);
@@ -203,7 +211,7 @@
 
     s.playWhenLoaded = false;
     playing.add(el);
-    lh.mediaCall(s.id, 0);
+    lh.mediaCall(s.id, MEDIA_CALL.play);
     fresh(s);
   }
 
@@ -266,20 +274,20 @@
     s.quiet = { volumechange: 0, ratechange: 0 };
 
     if (s.volume !== 1) {
-      lh.mediaCall(s.id, 3, s.volume);
+      lh.mediaCall(s.id, MEDIA_CALL.volume, s.volume);
       s.quiet.volumechange++;
     }
     if (s.muted) {
-      lh.mediaCall(s.id, 4, 1);
+      lh.mediaCall(s.id, MEDIA_CALL.muted, 1);
       s.quiet.volumechange++;
     }
     if (s.rate !== 1) {
-      lh.mediaCall(s.id, 5, s.rate);
+      lh.mediaCall(s.id, MEDIA_CALL.rate, s.rate);
       s.quiet.ratechange++;
     }
 
-    lh.mediaCall(s.id, 6, lh.getAttr(el, 'loop') !== null ? 1 : 0);
-    lh.mediaCall(s.id, 7, preloadOf(el));
+    lh.mediaCall(s.id, MEDIA_CALL.loop, lh.getAttr(el, 'loop') !== null ? 1 : 0);
+    lh.mediaCall(s.id, MEDIA_CALL.preload, preloadOf(el));
   }
 
   lh.mediaSettings = (el) => {
@@ -571,7 +579,7 @@
     if (autoplayWhenVisible(el, s)) return;
 
     playing.add(el);
-    lh.mediaCall(s.id, 0);
+    lh.mediaCall(s.id, MEDIA_CALL.play);
     fresh(s);
   }
 
@@ -597,12 +605,12 @@
           if (e.isIntersecting && !on) {
             autoVisible.set(v, true);
             playing.add(v);
-            lh.mediaCall(st.id, 0);
+            lh.mediaCall(st.id, MEDIA_CALL.play);
             fresh(st);
           } else if (!e.isIntersecting && on) {
             autoVisible.set(v, false);
             playing.delete(v);
-            lh.mediaCall(st.id, 1);
+            lh.mediaCall(st.id, MEDIA_CALL.pause);
             fresh(st);
           }
         }
@@ -636,7 +644,7 @@
     if (s.rate === s.defaultRate) return;
 
     s.rate = s.defaultRate;
-    if (s.id) lh.mediaCall(s.id, 5, s.rate);
+    if (s.id) lh.mediaCall(s.id, MEDIA_CALL.rate, s.rate);
     else queueFire(el, 'ratechange');
   }
 
@@ -725,7 +733,7 @@
     }
 
     loading.add(this);
-    lh.mediaCall(s.id, 2, Math.max(0, v), 0);
+    lh.mediaCall(s.id, MEDIA_CALL.seek, Math.max(0, v), 0);
     fresh(s);
   });
 
@@ -747,7 +755,7 @@
     }
 
     loading.add(this);
-    lh.mediaCall(s.id, 2, Math.max(0, v), 1);
+    lh.mediaCall(s.id, MEDIA_CALL.seek, Math.max(0, v), 1);
     fresh(s);
   });
 
@@ -802,7 +810,7 @@
 
     s.volume = v;
 
-    if (s.id) lh.mediaCall(s.id, 3, v);
+    if (s.id) lh.mediaCall(s.id, MEDIA_CALL.volume, v);
     else queueFire(this, 'volumechange');
   });
 
@@ -812,7 +820,7 @@
     if (s.muted === v) return;
 
     s.muted = v;
-    if (s.id) lh.mediaCall(s.id, 4, v ? 1 : 0);
+    if (s.id) lh.mediaCall(s.id, MEDIA_CALL.muted, v ? 1 : 0);
     else queueFire(this, 'volumechange');
   });
 
@@ -843,7 +851,7 @@
     if (s.rate === v) return;
 
     s.rate = v;
-    if (s.id) lh.mediaCall(s.id, 5, v);
+    if (s.id) lh.mediaCall(s.id, MEDIA_CALL.rate, v);
     else queueFire(this, 'ratechange');
   });
 
@@ -954,6 +962,9 @@
 
   lh.mediaCanPlay = (type, mse) => {
     const k = chromeMediaKey(String(type));
+    // Windows N has no Media Foundation, and then nothing plays
+    if (!k || !nativeCanPlay('', false)) return '';
+
     const known = chromeMediaAnswers[k];
     if (known) return mse ? (known[1] ? 'probably' : '') : known[0];
 
@@ -988,7 +999,7 @@
     }
 
     if (!mayPlay(this, s)) {
-      lh.log(2, "play() failed because the user didn't interact with the document first. https://goo.gl/xX8pDD");
+      lh.log(lh.LOG.warn, "play() failed because the user didn't interact with the document first. https://goo.gl/xX8pDD");
       return Promise.reject(new DOMException(
         "play() failed because the user didn't interact with the document first. https://goo.gl/xX8pDD",
         'NotAllowedError'
@@ -1009,8 +1020,8 @@
 
     if (s.id && s.loaded) {
       const wasPlaying = st && !st[2] && !st[3];
-      if (st && st[3]) lh.mediaCall(s.id, 2, 0, 0);
-      lh.mediaCall(s.id, 0);
+      if (st && st[3]) lh.mediaCall(s.id, MEDIA_CALL.seek, 0, 0);
+      lh.mediaCall(s.id, MEDIA_CALL.play);
       fresh(s);
 
       // already playing with data, so no event will come
@@ -1032,7 +1043,7 @@
     s.playWhenLoaded = false;
 
     if (s.id && s.loaded) {
-      lh.mediaCall(s.id, 1);
+      lh.mediaCall(s.id, MEDIA_CALL.pause);
       fresh(s);
     }
 
@@ -1349,13 +1360,13 @@
         const st = status(el);
 
         if (s.startTime > 0) {
-          lh.mediaCall(id, 2, s.startTime, 0);
+          lh.mediaCall(id, MEDIA_CALL.seek, s.startTime, 0);
           s.startTime = 0;
         }
 
         if (s.playWhenLoaded) {
           s.playWhenLoaded = false;
-          lh.mediaCall(id, 0);
+          lh.mediaCall(id, MEDIA_CALL.play);
         }
 
         if (st && (st[8] !== s.width || st[9] !== s.height)) {
@@ -1499,8 +1510,8 @@
     if (name === 'src') {
       if (value !== null) resetRate(el, s);
       loadMedia(el, false);
-    } else if (name === 'loop' && s.id) lh.mediaCall(s.id, 6, value !== null ? 1 : 0);
-    else if (name === 'preload' && s.id) lh.mediaCall(s.id, 7, preloadOf(el));
+    } else if (name === 'loop' && s.id) lh.mediaCall(s.id, MEDIA_CALL.loop, value !== null ? 1 : 0);
+    else if (name === 'preload' && s.id) lh.mediaCall(s.id, MEDIA_CALL.preload, preloadOf(el));
     else if (name === 'preload' && s.deferred && preloadOf(el) > 0) loadMedia(el, false);
   };
 
@@ -1778,7 +1789,7 @@
 
       this._live('mode');
       this._mode = v;
-      lh.mseCall(this._ms._id, this._id, 4, v === 'sequence' ? 1 : 0);
+      lh.mseCall(this._ms._id, this._id, MSE_CALL.sequenceMode, v === 'sequence' ? 1 : 0);
     }
 
     get buffered() {
@@ -1796,7 +1807,7 @@
     set timestampOffset(v) {
       this._live('timestampOffset');
       this._offset = Number(v);
-      lh.mseCall(this._ms._id, this._id, 2, this._offset);
+      lh.mseCall(this._ms._id, this._id, MSE_CALL.timestampOffset, this._offset);
     }
 
     get appendWindowStart() { return this._aws; }
@@ -1813,7 +1824,7 @@
       }
 
       this._aws = v;
-      lh.mseCall(this._ms._id, this._id, 3, this._aws, this._awe);
+      lh.mseCall(this._ms._id, this._id, MSE_CALL.appendWindow, this._aws, this._awe);
     }
 
     get appendWindowEnd() { return this._awe; }
@@ -1830,7 +1841,7 @@
       }
 
       this._awe = v;
-      lh.mseCall(this._ms._id, this._id, 3, this._aws, this._awe);
+      lh.mseCall(this._ms._id, this._id, MSE_CALL.appendWindow, this._aws, this._awe);
     }
 
     _live(what) {
@@ -1991,7 +2002,7 @@
       this._begin();
       this._inPlayer = true;
 
-      if (!lh.mseCall(this._ms._id, this._id, 5, start, end)) {
+      if (!lh.mseCall(this._ms._id, this._id, MSE_CALL.removeRange, start, end)) {
         this._inPlayer = false;
         this._updating = false;
         throw invalidState("Failed to execute 'remove' on 'SourceBuffer'.");
@@ -2008,7 +2019,7 @@
 
       if (this._updating) {
         // bytes that waited for a key never reached the player
-        if (this._inPlayer) lh.mseCall(this._ms._id, this._id, 1);
+        if (this._inPlayer) lh.mseCall(this._ms._id, this._id, MSE_CALL.abort);
         if (!this._started) queueFire(this, 'updatestart');
 
         this._end();
@@ -2120,7 +2131,7 @@
       if (this._duration === v) return;
 
       this._duration = v;
-      lh.mseCall(this._id, -1, 6, v);
+      lh.mseCall(this._id, -1, MSE_CALL.duration, v);
     }
 
     addSourceBuffer(type) {
@@ -2169,13 +2180,13 @@
 
       if (sb._updating) {
         sb._end();
-        lh.mseCall(this._id, sb._id, 1);
+        lh.mseCall(this._id, sb._id, MSE_CALL.abort);
         queueFire(sb, 'abort');
         queueFire(sb, 'updateend');
       }
 
       emeWaiting.delete(sb);
-      lh.mseCall(this._id, sb._id, 0);
+      lh.mseCall(this._id, sb._id, MSE_CALL.removeBuffer);
 
       sb._ms = null;
       this._buffers.splice(i, 1);
@@ -2201,7 +2212,7 @@
       lh.mseCall(
         this._id,
         -1,
-        7,
+        MSE_CALL.endOfStream,
         error === 'network' ? 1
           : error === 'decode' ? 2
           : 0

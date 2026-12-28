@@ -546,6 +546,8 @@
     'actualBoundingBoxDescent', 'fontBoundingBoxAscent', 'fontBoundingBoxDescent', 'emHeightAscent', 'emHeightDescent',
     'hangingBaseline', 'alphabeticBaseline', 'ideographicBaseline'];
 
+  const MEASURED_TEXTS = 256; // kept by a context
+
   class TextMetrics {
     constructor(key, values) {
       if (key !== KEY) throw new TypeError('Illegal constructor');
@@ -1170,6 +1172,9 @@
       this.fontVariantCaps = s ? s.fontVariantCaps : 'normal';
       this.textRendering = s ? s.textRendering : 'auto';
       this.lang = s ? s.lang : 'inherit';
+      // the last setFont and setTextStyle
+      this.fontSent = s ? s.fontSent : '';
+      this.styleSent = s ? s.styleSent : '';
       this.shadowBlur = s ? s.shadowBlur : 0;
       this.shadowColor = s ? s.shadowColor : 'rgba(0, 0, 0, 0)';
       this.shadowOffsetX = s ? s.shadowOffsetX : 0;
@@ -1539,12 +1544,19 @@
     _sendFont() {
       const s = this._s;
       const f = s.fontParsed;
-      putAll(
-        this._id,
-        OP.setFont,
-        [f.size, f.weight, f.italic ? 1 : 0, STRETCH[s.fontStretch], CAPS[s.fontVariantCaps]],
-        f.family
-      );
+      const nums = [f.size, f.weight, f.italic ? 1 : 0, STRETCH[s.fontStretch], CAPS[s.fontVariantCaps]];
+      putAll(this._id, OP.setFont, nums, f.family);
+
+      s.fontSent = nums.join() + f.family;
+      this._textChanged();
+    }
+
+    // C++ makes a new font when these change, so a text measured before is measured again
+    _textChanged() {
+      const m = this._measured;
+      const s = this._s;
+      if (m && (m.font !== s.fontSent || m.style !== s.styleSent || m.align !== s.textAlign || m.baseline !== s.textBaseline))
+        this._measured = null;
     }
 
     _spacingPx(v) {
@@ -1563,22 +1575,22 @@
 
     _sendTextStyle() {
       const s = this._s;
-      putAll(
-        this._id,
-        OP.setTextStyle,
-        [
-          this._spacingPx(s.letterSpacingValue),
-          this._spacingPx(s.wordSpacingValue),
-          KERNING[s.fontKerning],
-          STRETCH[s.fontStretch],
-          CAPS[s.fontVariantCaps],
-          RENDERING[s.textRendering],
-          this._direction() === 'rtl' ? 1 : 0,
-        ],
-        s.lang === 'inherit'
-          ? (this._canvas && this._canvas.closest && (this._canvas.closest('[lang]') || {}).lang) || ''
-          : s.lang
-      );
+      const nums = [
+        this._spacingPx(s.letterSpacingValue),
+        this._spacingPx(s.wordSpacingValue),
+        KERNING[s.fontKerning],
+        STRETCH[s.fontStretch],
+        CAPS[s.fontVariantCaps],
+        RENDERING[s.textRendering],
+        this._direction() === 'rtl' ? 1 : 0,
+      ];
+      const lang = s.lang === 'inherit'
+        ? (this._canvas && this._canvas.closest && (this._canvas.closest('[lang]') || {}).lang) || ''
+        : s.lang;
+      putAll(this._id, OP.setTextStyle, nums, lang);
+
+      s.styleSent = nums.join() + lang;
+      this._textChanged();
     }
 
     get textAlign() { return this._s.textAlign; }
@@ -1589,6 +1601,7 @@
       if (has(TEXT_ALIGN, v)) {
         this._s.textAlign = v;
         putAll(this._id, OP.setTextAlign, [TEXT_ALIGN[v]], '');
+        this._textChanged();
       }
     }
 
@@ -1600,6 +1613,7 @@
       if (has(TEXT_BASELINE, v)) {
         this._s.textBaseline = v;
         putAll(this._id, OP.setTextBaseline, [TEXT_BASELINE[v]], '');
+        this._textChanged();
       }
     }
 
@@ -1700,12 +1714,14 @@
 
       this._s = this._stack.pop();
       putAll(this._id, OP.restore, [], '');
+      this._textChanged();
     }
 
     reset() {
       this._s = defaultState();
       this._stack = [];
       this._cur = this._start = null;
+      this._measured = null;
       putAll(this._id, OP.clear, [], '');
     }
 
@@ -1944,9 +1960,22 @@
 
     measureText(text) {
       const t = String(text).replace(/[\t\n\f\r]/g, ' ');
+      const known = this._measured && this._measured.texts[t];
+      if (known) return new TextMetrics(KEY, known);
+
       let r = lh.canvasQuery(this._id, Q.measureText, [], t);
 
-      if (!r || r.length < METRICS.length) {
+      if (r && r.length >= METRICS.length) {
+        const s = this._s;
+        if (!this._measured || this._measured.count >= MEASURED_TEXTS) {
+          this._measured = {
+            font: s.fontSent, style: s.styleSent, align: s.textAlign, baseline: s.textBaseline, count: 0, texts: Object.create(null)
+          };
+        }
+
+        this._measured.count++;
+        this._measured.texts[t] = r;
+      } else {
         const width = lh.canvasTextWidth(this._id, t);
         r = [width, 0, width, 0, 0, 0, 0, 0, 0, 0, 0, 0];
       }
@@ -2314,6 +2343,7 @@
     ctx._s = defaultState();
     ctx._stack = [];
     ctx._cur = ctx._start = null;
+    ctx._measured = null;
 
     ctx._attrs = {
       alpha: o.alpha === undefined ? true : !!o.alpha,

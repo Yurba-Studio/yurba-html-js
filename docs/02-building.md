@@ -10,7 +10,9 @@ YurbaHTML-JS is three static libraries, built with CMake and Ninja:
 `yurba-html-js` brings `crypto`, YurbaHTML's `zlib` (the embedded DOM files, `CompressionStream`), YurbaHTML and YurbaDisplay's `yurba-display-d2d` with it, and links
 `v8_monolith.lib` by name from `jsb_v8.cpp` (`#pragma comment(lib)`), together with `ntdll`, `userenv`, `bcrypt`,
 `synchronization`, `winmm`, `dbghelp` and `advapi32`; the media sources pull in the Media Foundation libraries, `sapi`,
-`avrt`, `dwmapi` and `strmiids` the same way.
+`avrt`, `dwmapi` and `strmiids` the same way. The target gives programs `/DELAYLOAD` for the Media Foundation DLLs and
+`avrt.dll`: Windows N comes without them. A program linked without CMake passes `/DELAYLOAD:mf.dll`,
+`/DELAYLOAD:mfplat.dll`, `/DELAYLOAD:mfreadwrite.dll` and `/DELAYLOAD:avrt.dll` with `delayimp.lib` itself.
 
 ## Requirements
 
@@ -101,6 +103,6 @@ after each link:
 | a DLL | an exported `extern "C" int yurba_write_snapshot(const wchar_t* file)` that returns `yurba::html::js::write_snapshot(file)`; `yurba-snapshot.exe` (`tools/snapshot`) loads the DLL and calls it |
 
 A program that sets its own V8 flags (`YURBA_HTML_JS_V8_FLAGS`) or turns the JIT off makes a snapshot of its own. The
-`x64-memcheck` and `x64-fuzzer` presets make no file.
+`x64-memcheck` and `x64-fuzzer` presets make no file. An error in the engine's scripts stops the build at this step.
 
 Next: [API](03-api.md).

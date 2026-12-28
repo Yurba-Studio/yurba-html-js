@@ -1,10 +1,13 @@
 #include "intl_icu.h"
+#include "engine/js_codes.h"
 #include <windows.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <yurba/html/codec.h>
 
@@ -468,6 +471,17 @@ namespace yurba::html::js
 			return icu().ok;
 		}
 
+		// Intl.DisplayNames types, as 04-intl.js numbers them
+		enum name_type
+		{
+			name_language,
+			name_region,
+			name_script,
+			name_currency,
+			name_calendar,
+			name_date_time_field
+		};
+
 		bool display_name(const std::string& locale, int type, const std::string& code, int style, bool dialect, std::string& out)
 		{
 			const api& a = icu();
@@ -475,7 +489,7 @@ namespace yurba::html::js
 
 			std::string loc = icu_id(locale);
 
-			if(type == 5)
+			if(type == name_date_time_field)
 			{
 				if(!a.dtpg_open || !a.dtpg_close || !a.dtpg_field_name) return false;
 
@@ -492,8 +506,14 @@ namespace yurba::html::js
 			}
 			if(!a.ldn_open || !a.ldn_close) return false;
 
-			// no substitution, so the scripts pick the fallback
-			const int contexts[] = {dialect ? 1 : 0, style == 0 ? 512 : 513, 769};
+			// UDisplayContext of ICU
+			constexpr int k_standard_names = 0;
+			constexpr int k_dialect_names = 1;
+			constexpr int k_length_full = 512;
+			constexpr int k_length_short = 513;
+			constexpr int k_no_substitute = 769; // the scripts pick the fallback
+			const int contexts[] = {dialect ? k_dialect_names : k_standard_names, style == 0 ? k_length_full : k_length_short,
+			                        k_no_substitute};
 
 			UErrorCode e = 0;
 			auto* ldn = a.ldn_open(loc.c_str(), contexts, 3, &e);
@@ -502,7 +522,7 @@ namespace yurba::html::js
 			bool ok = false;
 			switch(type)
 			{
-			case 0:
+			case name_language:
 				if(a.ldn_locale)
 				{
 					std::string id = icu_id(code);
@@ -511,20 +531,20 @@ namespace yurba::html::js
 							uchars([&](UChar* b, int32_t cap, UErrorCode* err) { return a.ldn_locale(ldn, id.c_str(), b, cap, err); }, out);
 				}
 				break;
-			case 1:
+			case name_region:
 				if(a.ldn_region)
 					ok = uchars([&](UChar* b, int32_t cap, UErrorCode* err) { return a.ldn_region(ldn, code.c_str(), b, cap, err); }, out);
 				break;
-			case 2:
+			case name_script:
 				if(a.ldn_script)
 					ok = uchars([&](UChar* b, int32_t cap, UErrorCode* err) { return a.ldn_script(ldn, code.c_str(), b, cap, err); }, out);
 				break;
-			case 3:
+			case name_currency:
 				if(a.ldn_key_value)
 					ok = uchars([&](UChar* b, int32_t cap, UErrorCode* err)
 					            { return a.ldn_key_value(ldn, "currency", code.c_str(), b, cap, err); }, out);
 				break;
-			case 4:
+			case name_calendar:
 				if(a.ldn_key_value)
 				{
 					std::string value = code;
@@ -565,12 +585,12 @@ namespace yurba::html::js
 			std::string loc = icu_id(tag);
 			UErrorCode e = 0;
 
-			switch(what)
+			switch(static_cast<icu_values>(what))
 			{
-			case 0:
+			case icu_values::calendars:
 				if(a.cal_keywords) out = drain(a.cal_keywords("calendar", loc.c_str(), tag.empty() ? 0 : 1, &e), "ca");
 				break;
-			case 1:
+			case icu_values::collations:
 				if(tag.empty())
 				{
 					if(a.col_all_keywords) out = drain(a.col_all_keywords("collation", &e), "co");
@@ -584,7 +604,7 @@ namespace yurba::html::js
 				std::erase_if(out, [](const std::string& s) { return s == "standard" || s == "search"; });
 				std::sort(out.begin(), out.end());
 				break;
-			case 2:
+			case icu_values::hour_cycle:
 				if(a.dtpg_open && a.dtpg_close && a.dtpg_hour_cycle)
 				{
 					auto* dtpg = a.dtpg_open(loc.c_str(), &e);
@@ -598,7 +618,7 @@ namespace yurba::html::js
 					if(dtpg) a.dtpg_close(dtpg);
 				}
 				break;
-			case 3:
+			case icu_values::numbering:
 				if(tag.empty())
 				{
 					if(a.numsys_all) out = drain(a.numsys_all(&e), nullptr);
@@ -615,7 +635,7 @@ namespace yurba::html::js
 					if(ns) a.numsys_close(ns);
 				}
 				break;
-			case 4:
+			case icu_values::zones:
 				if(a.cal_zones)
 				{
 					std::string region = tag.empty() ? std::string() : region_of(loc, false);
@@ -626,7 +646,7 @@ namespace yurba::html::js
 					std::sort(out.begin(), out.end());
 				}
 				break;
-			case 5:
+			case icu_values::currencies:
 				// UCURR_COMMON | UCURR_NON_DEPRECATED
 				if(a.currencies) out = drain(a.currencies(1 | 8, &e), nullptr);
 				std::sort(out.begin(), out.end());
@@ -860,6 +880,97 @@ namespace yurba::html::js
 					void* at(int id) const { return id >= 0 && id < (int) items.size() ? items[id] : nullptr; }
 			};
 
+			// Formatters a page keeps by number. A page starts on one thread and goes on on another, so the numbers and the
+			// ways to make a formatter are shared; the ICU objects are per thread, as they can't be used from two at once.
+			class recipes
+			{
+				public:
+					using maker = std::function<void*()>;
+
+					explicit recipes(size_t limit) : m_limit(limit) {}
+
+					// -1 if there are too many
+					int add(const std::string& key, maker make)
+					{
+						std::lock_guard lock(m_mutex);
+						auto it = m_keys.find(key);
+						if(it != m_keys.end()) return it->second;
+
+						if(m_makers.size() >= m_limit) return -1;
+
+						int id = (int) m_makers.size();
+						m_makers.push_back(std::make_shared<const maker>(std::move(make)));
+						m_keys.emplace(key, id);
+						return id;
+					}
+
+					void* make(int id)
+					{
+						std::shared_ptr<const maker> make;
+						{
+							std::lock_guard lock(m_mutex);
+							if(id < 0 || id >= (int) m_makers.size()) return nullptr;
+
+							make = m_makers[size_t(id)];
+						}
+						return (*make)();
+					}
+
+				private:
+					std::mutex m_mutex;
+					std::unordered_map<std::string, int> m_keys;
+					std::vector<std::shared_ptr<const maker>> m_makers;
+					size_t m_limit;
+			};
+
+			class numbered_table
+			{
+				public:
+					numbered_table(recipes& shared, void(__cdecl* close)(void*)) : m_shared(shared), m_close(close) {}
+
+					numbered_table(const numbered_table&) = delete;
+					numbered_table& operator=(const numbered_table&) = delete;
+
+					~numbered_table()
+					{
+						for(void* h : m_items)
+							if(h) m_close(h);
+					}
+
+					// make() may run later and on another thread, so it holds copies; -1 if it fails or there are too many
+					template<typename F>
+					int get(const std::string& key, F&& make)
+					{
+						auto it = m_keys.find(key);
+						if(it != m_keys.end()) return it->second;
+
+						int id = m_shared.add(key, std::forward<F>(make));
+						if(!at(id)) id = -1;
+						if(m_keys.size() < MAX_KEYS) m_keys.emplace(key, id);
+						return id;
+					}
+
+					void* at(int id)
+					{
+						if(id < 0) return nullptr;
+						if(id < (int) m_items.size() && m_items[size_t(id)]) return m_items[size_t(id)];
+
+						void* h = m_shared.make(id);
+						if(!h) return nullptr;
+
+						if(m_items.size() <= size_t(id)) m_items.resize(size_t(id) + 1);
+						m_items[size_t(id)] = h;
+						return h;
+					}
+
+				private:
+					static constexpr size_t MAX_KEYS = 8192;
+					recipes& m_shared;
+					void(__cdecl* m_close)(void*);
+					std::unordered_map<std::string, int> m_keys;
+					std::vector<void*> m_items;
+			};
+
 			std::string key_of(const std::string& locale, const std::u16string& s, int extra = 0)
 			{
 				std::string k = locale;
@@ -905,15 +1016,17 @@ namespace yurba::html::js
 				return true;
 			}
 
-			table& number_formatters()
+			numbered_table& number_formatters()
 			{
-				thread_local table t(reinterpret_cast<void(__cdecl*)(void*)>(icu().numf_close), 4096);
+				static recipes& shared = *new recipes(4096); // threads may outlive static objects
+				thread_local numbered_table t(shared, reinterpret_cast<void(__cdecl*)(void*)>(icu().numf_close));
 				return t;
 			}
 
-			table& range_formatters()
+			numbered_table& range_formatters()
 			{
-				thread_local table t(reinterpret_cast<void(__cdecl*)(void*)>(icu().numrf_close), 1024);
+				static recipes& shared = *new recipes(1024); // threads may outlive static objects
+				thread_local numbered_table t(shared, reinterpret_cast<void(__cdecl*)(void*)>(icu().numrf_close));
 				return t;
 			}
 
@@ -973,7 +1086,7 @@ namespace yurba::html::js
 				if(!a.numrf_open || !a.numrf_close || !a.numrf_result || !a.numrf_double || !a.numrf_as_value) return -1;
 
 				return range_formatters().get(key_of(locale, skeleton),
-				                              [&]() -> void*
+				                              [&a, locale, skeleton]() -> void*
 				                              {
 												  UErrorCode e = 0;
 												  // UNUM_RANGE_COLLAPSE_AUTO, UNUM_IDENTITY_FALLBACK_APPROXIMATELY
@@ -992,7 +1105,7 @@ namespace yurba::html::js
 			if(!a.numf_open || !a.numf_close || !a.numf_result || !a.numf_close_result || !a.numf_double || !a.numf_as_value) return -1;
 
 			return number_formatters().get(key_of(locale, skeleton),
-			                               [&]() -> void*
+			                               [&a, locale, skeleton]() -> void*
 			                               {
 											   UErrorCode e = 0;
 											   auto* f = a.numf_open(uc(skeleton), (int32_t) skeleton.size(), icu_id(locale).c_str(), &e);
@@ -1219,9 +1332,10 @@ namespace yurba::html::js
 
 		namespace
 		{
-			table& date_formatters()
+			numbered_table& date_formatters()
 			{
-				thread_local table t(reinterpret_cast<void(__cdecl*)(void*)>(icu().dat_close), 1024);
+				static recipes& shared = *new recipes(1024); // threads may outlive static objects
+				thread_local numbered_table t(shared, reinterpret_cast<void(__cdecl*)(void*)>(icu().dat_close));
 				return t;
 			}
 
@@ -1678,7 +1792,6 @@ namespace yurba::html::js
 			// date: one used once or twice stays with ICU.
 			struct fast_slot
 			{
-					std::u16string pattern;
 					int calls = 0;
 					std::unique_ptr<fast_date> fd;
 			};
@@ -1689,9 +1802,10 @@ namespace yurba::html::js
 				return v;
 			}
 
-			table& interval_formatters()
+			numbered_table& interval_formatters()
 			{
-				thread_local table t(reinterpret_cast<void(__cdecl*)(void*)>(icu().dtitv_close), 512);
+				static recipes& shared = *new recipes(512); // threads may outlive static objects
+				thread_local numbered_table t(shared, reinterpret_cast<void(__cdecl*)(void*)>(icu().dtitv_close));
 				return t;
 			}
 		} // namespace
@@ -1705,50 +1819,38 @@ namespace yurba::html::js
 			k += u'\x1f';
 			k += zone;
 
-			int id = date_formatters().get(key_of(locale, k),
-			                               [&]() -> void*
-			                               {
-											   UErrorCode e = 0;
-											   // UDAT_PATTERN
-											   auto* f = a.dat_open(-2, -2, icu_id(locale).c_str(), uc(zone), (int32_t) zone.size(),
-				                                                    uc(pattern), (int32_t) pattern.size(), &e);
-											   if(!f || failed(e))
-											   {
-												   if(f) a.dat_close(f);
-												   return nullptr;
-											   }
+			return date_formatters().get(key_of(locale, k),
+			                             [&a, locale, pattern, zone]() -> void*
+			                             {
+											 UErrorCode e = 0;
+											 // UDAT_PATTERN
+											 auto* f = a.dat_open(-2, -2, icu_id(locale).c_str(), uc(zone), (int32_t) zone.size(),
+				                                                  uc(pattern), (int32_t) pattern.size(), &e);
+											 if(!f || failed(e))
+											 {
+												 if(f) a.dat_close(f);
+												 return nullptr;
+											 }
 
-											   // ECMAScript dates are proleptic Gregorian: no Julian switch
-											   if(a.dat_get_calendar && a.cal_clone && a.cal_set_gregorian_change && a.dat_set_calendar &&
-				                                  a.cal_close)
-											   {
-												   if(const UCalendar* c = a.dat_get_calendar(f))
-												   {
-													   UErrorCode ce = 0;
-													   UCalendar* cal = a.cal_clone(c, &ce);
-													   if(cal && !failed(ce))
-													   {
-														   a.cal_set_gregorian_change(cal, -8.64e15, &ce);
-														   if(!failed(ce)) a.dat_set_calendar(f, cal);
-													   }
-													   if(cal) a.cal_close(cal);
-												   }
-											   }
+											 // ECMAScript dates are proleptic Gregorian: no Julian switch
+											 if(a.dat_get_calendar && a.cal_clone && a.cal_set_gregorian_change && a.dat_set_calendar &&
+				                                a.cal_close)
+											 {
+												 if(const UCalendar* c = a.dat_get_calendar(f))
+												 {
+													 UErrorCode ce = 0;
+													 UCalendar* cal = a.cal_clone(c, &ce);
+													 if(cal && !failed(ce))
+													 {
+														 a.cal_set_gregorian_change(cal, -8.64e15, &ce);
+														 if(!failed(ce)) a.dat_set_calendar(f, cal);
+													 }
+													 if(cal) a.cal_close(cal);
+												 }
+											 }
 
-											   return f;
-										   });
-
-			// YURBA_HTML_JS_ICU_DATES=1 leaves every date to ICU (to compare)
-			static const bool icu_only = GetEnvironmentVariableA("YURBA_HTML_JS_ICU_DATES", nullptr, 0) > 0;
-			auto& fast = fast_dates();
-			if(id >= 0 && fast.size() <= size_t(id))
-			{
-				fast.resize(size_t(id) + 1);
-				fast[size_t(id)].pattern = pattern;
-				if(icu_only) fast[size_t(id)].calls = -1;
-			}
-
-			return id;
+											 return f;
+										 });
 		}
 
 		bool format_date(int handle, double ms, std::u16string& out, parts* fields)
@@ -1757,15 +1859,18 @@ namespace yurba::html::js
 			void* f = date_formatters().at(handle);
 			if(!f) return false;
 
-			auto& fast = fast_dates();
-			if(size_t(handle) < fast.size())
+			// YURBA_HTML_JS_ICU_DATES=1 leaves every date to ICU (to compare)
+			static const bool icu_only = GetEnvironmentVariableA("YURBA_HTML_JS_ICU_DATES", nullptr, 0) > 0;
+			if(!icu_only && a.dat_to_pattern)
 			{
+				auto& fast = fast_dates();
+				if(fast.size() <= size_t(handle)) fast.resize(size_t(handle) + 1);
+
 				fast_slot& slot = fast[size_t(handle)];
-				if(slot.calls >= 0 && ++slot.calls == 3)
+				if(slot.calls < 3 && ++slot.calls == 3)
 				{
-					slot.fd = make_fast_date(f, slot.pattern);
-					slot.pattern.clear();
-					slot.pattern.shrink_to_fit();
+					slot.fd = make_fast_date(
+						f, u16chars([&](UChar* b, int32_t cap, UErrorCode* err) { return a.dat_to_pattern(f, 0, b, cap, err); }));
 				}
 
 				if(slot.fd && fast_format(*slot.fd, ms, out, fields)) return true;
@@ -1811,7 +1916,7 @@ namespace yurba::html::js
 			k += zone;
 
 			return interval_formatters().get(key_of(locale, k),
-			                                 [&]() -> void*
+			                                 [&a, locale, skeleton, zone]() -> void*
 			                                 {
 												 UErrorCode e = 0;
 												 auto* f = a.dtitv_open(icu_id(locale).c_str(), uc(skeleton), (int32_t) skeleton.size(),
@@ -1976,9 +2081,10 @@ namespace yurba::html::js
 
 		namespace
 		{
-			table& collators()
+			numbered_table& collators()
 			{
-				thread_local table t(reinterpret_cast<void(__cdecl*)(void*)>(icu().col_close), 1024);
+				static recipes& shared = *new recipes(1024); // threads may outlive static objects
+				thread_local numbered_table t(shared, reinterpret_cast<void(__cdecl*)(void*)>(icu().col_close));
 				return t;
 			}
 		} // namespace
@@ -1992,7 +2098,7 @@ namespace yurba::html::js
 				(strength + 1) | (case_level ? 8 : 0) | ((case_first + 1) << 4) | (numeric ? 64 : 0) | ((ignore_punctuation + 1) << 8);
 
 			return collators().get(key_of(locale, u"", options),
-			                       [&]() -> void*
+			                       [&a, locale, strength, case_level, case_first, numeric, ignore_punctuation]() -> void*
 			                       {
 									   UErrorCode e = 0;
 									   auto* c = a.col_open(icu_id(locale).c_str(), &e);

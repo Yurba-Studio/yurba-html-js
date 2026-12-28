@@ -26,7 +26,7 @@ namespace yurba::html::js::media
 
 			static std::once_flag started;
 			static bool ok = false;
-			std::call_once(started, [] { ok = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_FULL)); });
+			std::call_once(started, [] { ok = mf_available() && SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_FULL)); });
 
 			return ok;
 		}
@@ -459,6 +459,8 @@ namespace yurba::html::js::media
 
 	bool recorder_supports(const std::string& mime_type)
 	{
+		if(!mf_available()) return false;
+
 		std::string t = lower(mime_type);
 		if(t.empty()) return true;
 

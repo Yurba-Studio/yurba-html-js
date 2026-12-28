@@ -533,34 +533,34 @@
       const v = this.calendar;
       return v
         ? [v]
-        : hasIcu() ? lh.icuValues(0, this.baseName) : ['gregory'];
+        : hasIcu() ? lh.icuValues(lh.ICU_VALUES.calendars, this.baseName) : ['gregory'];
     }
 
     getCollations() {
       const v = this.collation;
       return v
         ? [v]
-        : hasIcu() ? lh.icuValues(1, this.baseName) : [];
+        : hasIcu() ? lh.icuValues(lh.ICU_VALUES.collations, this.baseName) : [];
     }
 
     getHourCycles() {
       const v = this.hourCycle;
       return v
         ? [v]
-        : hasIcu() ? lh.icuValues(2, this.baseName) : [];
+        : hasIcu() ? lh.icuValues(lh.ICU_VALUES.hourCycle, this.baseName) : [];
     }
 
     getNumberingSystems() {
       const v = this.numberingSystem;
       return v
         ? [v]
-        : hasIcu() ? lh.icuValues(3, this.baseName) : ['latn'];
+        : hasIcu() ? lh.icuValues(lh.ICU_VALUES.numbering, this.baseName) : ['latn'];
     }
 
     getTimeZones() {
       return this.region === undefined
         ? undefined
-        : hasIcu() ? lh.icuValues(4, this.baseName) : [];
+        : hasIcu() ? lh.icuValues(lh.ICU_VALUES.zones, this.baseName) : [];
     }
 
     getTextInfo() {
@@ -816,7 +816,7 @@
       const s = {
         locale,
         style,
-        numberingSystem: nu || (hasIcu() ? (lh.icuValues(3, locale)[0] || 'latn') : 'latn'),
+        numberingSystem: nu || (hasIcu() ? (lh.icuValues(lh.ICU_VALUES.numbering, locale)[0] || 'latn') : 'latn'),
         units: {}
       };
 
@@ -1244,7 +1244,13 @@
   defProp(Intl, 'supportedValuesOf', {
     value: function supportedValuesOf(key) {
       const k = String(key);
-      const what = { calendar: 0, collation: 1, numberingSystem: 3, timeZone: 4, currency: 5 };
+      const what = {
+        calendar: lh.ICU_VALUES.calendars,
+        collation: lh.ICU_VALUES.collations,
+        numberingSystem: lh.ICU_VALUES.numbering,
+        timeZone: lh.ICU_VALUES.zones,
+        currency: lh.ICU_VALUES.currencies
+      };
 
       if (k === 'unit') return unitValues.slice();
       if (!(k in what)) throw new RangeError(`Invalid key : ${k}`);

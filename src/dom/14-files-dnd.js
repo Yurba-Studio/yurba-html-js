@@ -161,7 +161,7 @@
     if (!isFileInput(el) || el.disabled || choosing.size) return false;
 
     if (!(lh.userActivation && lh.userActivation())) {
-      lh.log(2, 'File chooser dialog can only be shown with a user activation.');
+      lh.log(lh.LOG.warn, 'File chooser dialog can only be shown with a user activation.');
       return false;
     }
 
@@ -204,7 +204,7 @@
     if (el.disabled || colorField) return false;
 
     if (!(lh.userActivation && lh.userActivation())) {
-      lh.log(2, 'A user gesture is required to show the color picker.');
+      lh.log(lh.LOG.warn, 'A user gesture is required to show the color picker.');
       return false;
     }
 
@@ -226,7 +226,11 @@
     lh.dispatch(el, trust(new Event('change', { bubbles: true })));
   };
 
-  const hasDialog = (el) => isFileInput(el) || isInput(el, 'color');
+  const hasDialog = (el) => {
+    if (!el || el.localName !== 'input') return false;
+    const type = (attrGet(el, 'type') || '').toLowerCase();
+    return type === 'file' || type === 'color';
+  };
   const openDialog = (el) => isFileInput(el) ? chooseFor(el) : chooseColor(el);
 
   defProp(Input, 'showPicker', {

@@ -1,6 +1,13 @@
 'use strict';
 (function (global) {
   const lh = global.__yh;
+
+  // notify_call in js_codes.h
+  const NOTIFY_CALL = { show: 0, close: 1 };
+
+  // storage_call in js_codes.h
+  const STORAGE_CALL = { get: 0, set: 1, remove: 2, clear: 3, keys: 4 };
+
   const { setTimeout, clearTimeout, setInterval, clearInterval } = lh.ownTimers;
   const ownApply = Reflect.apply;
   const reportError = lh.reportError;
@@ -502,7 +509,6 @@
         ? '<' + v.localName + (v.id ? ' id="' + v.id + '"' : '') + (v.className ? ' class="' + v.className + '"' : '') + '>'
         : v.nodeName;
     }
-
 
     if (typeof v !== 'object') return String(v);
     if (depth > 2) return Array.isArray(v) ? 'Array(' + v.length + ')' : '[object]';
@@ -1543,11 +1549,11 @@
     }
 
     getItem(k) {
-      return lh.storage(0, this === sessionStore, String(k));
+      return lh.storage(STORAGE_CALL.get, this === sessionStore, String(k));
     }
 
     setItem(k, v) {
-      if (!lh.storage(1, this === sessionStore, String(k), String(v))) {
+      if (!lh.storage(STORAGE_CALL.set, this === sessionStore, String(k), String(v))) {
         throw new DOMException(
           "Failed to execute 'setItem' on 'Storage': Setting the value of '" + k + "' exceeded the quota.",
           'QuotaExceededError'
@@ -1556,22 +1562,22 @@
     }
 
     removeItem(k) {
-      lh.storage(2, this === sessionStore, String(k));
+      lh.storage(STORAGE_CALL.remove, this === sessionStore, String(k));
     }
 
     clear() {
-      lh.storage(3, this === sessionStore);
+      lh.storage(STORAGE_CALL.clear, this === sessionStore);
     }
 
     key(i) {
-      const keys = lh.storage(4, this === sessionStore);
+      const keys = lh.storage(STORAGE_CALL.keys, this === sessionStore);
       i = Number(i) >>> 0;
       return i < keys.length ? keys[i] : null;
     }
 
     get length() {
       if (!lh.isBrand(this, Storage.prototype, 'Storage')) throw new TypeError('Illegal invocation');
-      return lh.storage(4, this === sessionStore).length;
+      return lh.storage(STORAGE_CALL.keys, this === sessionStore).length;
     }
 
     get [Symbol.toStringTag]() { return 'Storage'; }
@@ -1585,7 +1591,7 @@
     const proxy = new Proxy(target, {
       get(t, k, r) {
         if (typeof k === 'string' && !(k in Storage.prototype)) {
-          const v = lh.storage(0, session, k);
+          const v = lh.storage(STORAGE_CALL.get, session, k);
           if (v !== null) return v;
         }
 
@@ -1600,15 +1606,15 @@
         return Reflect.set(t, k, v);
       },
       deleteProperty(t, k) {
-        if (typeof k === 'string') lh.storage(2, session, k);
+        if (typeof k === 'string') lh.storage(STORAGE_CALL.remove, session, k);
         return true;
       },
-      has(t, k) { return (typeof k === 'string' && lh.storage(0, session, k) !== null) || k in t; },
-      ownKeys() { return lh.storage(4, session); },
+      has(t, k) { return (typeof k === 'string' && lh.storage(STORAGE_CALL.get, session, k) !== null) || k in t; },
+      ownKeys() { return lh.storage(STORAGE_CALL.keys, session); },
       getOwnPropertyDescriptor(t, k) {
         if (typeof k !== 'string') return undefined;
 
-        const v = lh.storage(0, session, k);
+        const v = lh.storage(STORAGE_CALL.get, session, k);
         return v === null ? undefined : { value: v, writable: true, enumerable: true, configurable: true };
       },
     });
@@ -4074,7 +4080,7 @@
             if (error) {
               const e = new TypeError('Failed to fetch');
               e.cause = error;
-              lh.log(2, 'fetch ' + req.url + ': ' + error);
+              lh.log(lh.LOG.warn, 'fetch ' + req.url + ': ' + error);
 
               if (!response) reject(e);
               else if (controller) {
@@ -4181,11 +4187,11 @@
 
   function cacheEntries(name) {
     const db = cachePrefix + name;
-    const gen = lh.idb(4, db);
+    const gen = lh.idb(lh.IDB_CALL.generation, db);
     const memo = cacheMemo.get(name);
     if (memo && memo.gen === gen) return memo.entries;
 
-    const parts = gen ? lh.idb(0, db) || {} : {};
+    const parts = gen ? lh.idb(lh.IDB_CALL.load, db) || {} : {};
     const entries = [];
 
     for (const key of Object.keys(parts)) {
@@ -4202,11 +4208,11 @@
   }
 
   function cacheExists(name) {
-    return lh.idb(4, cachePrefix + name) > 0;
+    return lh.idb(lh.IDB_CALL.generation, cachePrefix + name) > 0;
   }
 
   function cacheNames() {
-    return lh.idb(3).filter(n => n.startsWith(cachePrefix)).map(n => n.slice(cachePrefix.length));
+    return lh.idb(lh.IDB_CALL.names).filter(n => n.startsWith(cachePrefix)).map(n => n.slice(cachePrefix.length));
   }
 
   function toRequest(r) {
@@ -4233,7 +4239,7 @@
 
     if (s.body) {
       try {
-        const part = lh.idb(5, e.db, e.key);
+        const part = lh.idb(lh.IDB_CALL.loadPart, e.db, e.key);
         const stored = part && cloneDecode(part);
         r._bytes = stored && stored.res.body ? stored.res.body : null;
       } catch (err) { }
@@ -4397,7 +4403,7 @@
 
         const removed = cacheEntries(this._name).filter(e => e.key !== key && cacheMatches(req, e, { ignoreVary: true })).map(e => e.key);
 
-        lh.idb(1, cachePrefix + this._name, { [key]: cloneEncode(entry) }, removed);
+        lh.idb(lh.IDB_CALL.write, cachePrefix + this._name, { [key]: cloneEncode(entry) }, removed);
         cacheMemo.delete(this._name);
       });
     }
@@ -4408,7 +4414,7 @@
         const doomed = cacheEntries(this._name).filter(e => cacheMatches(req, e, options)).map(e => e.key);
         if (!doomed.length) return Promise.resolve(false);
 
-        lh.idb(1, cachePrefix + this._name, {}, doomed);
+        lh.idb(lh.IDB_CALL.write, cachePrefix + this._name, {}, doomed);
         cacheMemo.delete(this._name);
 
         return Promise.resolve(true);
@@ -4437,7 +4443,7 @@
     open(name) {
       name = String(name);
       try {
-        if (!cacheExists(name)) lh.idb(1, cachePrefix + name, {}, []);
+        if (!cacheExists(name)) lh.idb(lh.IDB_CALL.write, cachePrefix + name, {}, []);
         return Promise.resolve(new Cache(name));
       } catch (e) {
         return Promise.reject(new DOMException(
@@ -4460,7 +4466,7 @@
       try {
         if (!cacheExists(name)) return Promise.resolve(false);
 
-        lh.idb(2, cachePrefix + name);
+        lh.idb(lh.IDB_CALL.remove, cachePrefix + name);
         cacheMemo.delete(name);
 
         return Promise.resolve(true);
@@ -4757,7 +4763,7 @@
         },
         end: error => {
           if (error) {
-            lh.log(2, this._method + ' ' + this._url + ' ' + error);
+            lh.log(lh.LOG.warn, this._method + ' ' + this._url + ' ' + error);
             fail(/timed? ?out/i.test(error) ? 'timeout' : 'error');
             return;
           }
@@ -5159,7 +5165,7 @@
           lh.ro(this, 'bufferedAmount').bufferedAmount = 0;
 
           if (error || (!clean && wasOpen)) {
-            if (error) lh.log(2, 'WebSocket ' + this.url + ': ' + error);
+            if (error) lh.log(lh.LOG.warn, 'WebSocket ' + this.url + ': ' + error);
             fire(new global.Event('error'));
           }
 
@@ -5663,7 +5669,7 @@
   const swDb = '\u0001sw';
 
   function swStored() {
-    const parts = lh.idb(0, swDb) || {};
+    const parts = lh.idb(lh.IDB_CALL.load, swDb) || {};
     const out = [];
 
     for (const k of Object.keys(parts)) {
@@ -5746,7 +5752,7 @@
 
     unregister() {
       try {
-        lh.idb(1, swDb, {}, [this.scope]);
+        lh.idb(lh.IDB_CALL.write, swDb, {}, [this.scope]);
       } catch (e) {
         return Promise.resolve(false);
       }
@@ -5810,7 +5816,7 @@
           if (r) this.receive(r.data, r.ports);
         },
         werror: (message, filename) => {
-          lh.log(3, 'service worker ' + filename + ': ' + message);
+          lh.log(lh.LOG.error, 'service worker ' + filename + ': ' + message);
           // before its first answer the worker can't run at all: the page's requests must not wait for it
           if (this.mode === 'install') this.fail(message);
           else if (!this.answered) this.stop();
@@ -5887,7 +5893,7 @@
           } else if (m.state === 'activated') {
             if (reg.active) reg.active._setState('activated');
             try {
-              lh.idb(1, swDb, { [reg.scope]: cloneEncode({ scope: reg.scope, scriptURL: this.scriptURL }) }, []);
+              lh.idb(lh.IDB_CALL.write, swDb, { [reg.scope]: cloneEncode({ scope: reg.scope, scriptURL: this.scriptURL }) }, []);
             } catch (e) { }
 
             if (this.onInstalled) {
@@ -7347,7 +7353,7 @@
   function navigateTop(url) {
     if (lh.userActivation() && lh.navigateTop(url)) return;
     lh.log(
-      3,
+      lh.LOG.error,
       "Unsafe attempt to initiate navigation for the top frame to '" + url +
         "': the frame attempting it is of another origin and has no user activation, or may not do so."
     );
@@ -7691,7 +7697,7 @@
     }
 
     if (!lh.userActivation || !lh.userActivation()) {
-      lh.log(2, "window.open: the pop-up of '" + href + "' was blocked (no click or key of the user)");
+      lh.log(lh.LOG.warn, "window.open: the pop-up of '" + href + "' was blocked (no click or key of the user)");
       return null;
     }
 
@@ -7702,7 +7708,7 @@
   };
 
   global.close = () => {
-    if (!lh.closeWindow || !lh.closeWindow()) lh.log(2, 'Scripts may close only the windows that were opened by them.');
+    if (!lh.closeWindow || !lh.closeWindow()) lh.log(lh.LOG.warn, 'Scripts may close only the windows that were opened by them.');
   };
 
   global.focus = () => {
@@ -9776,12 +9782,12 @@
 
         if (this.tag) for (const [id, n] of notifications)
           if (n.tag === this.tag) {
-            lh.notify(1, id);
+            lh.notify(NOTIFY_CALL.close, id);
             notifications.delete(id);
           }
 
         notifications.set(this._id, this);
-        lh.notify(0, this._id, this.title, this.body);
+        lh.notify(NOTIFY_CALL.show, this._id, this.title, this.body);
         lh.dispatch(this, new global.Event('show'));
       }, 0);
     }
@@ -9791,7 +9797,7 @@
       if (!notifications.has(this._id)) return;
 
       notifications.delete(this._id);
-      lh.notify(1, this._id);
+      lh.notify(NOTIFY_CALL.close, this._id);
       lh.dispatch(this, new global.Event('close'));
     }
 

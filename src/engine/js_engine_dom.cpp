@@ -60,10 +60,10 @@ namespace yurba::html::js
 
 	int engine::impl::node_type(const element* el)
 	{
-		if(el->is_comment()) return 8;
-		if(el->is_text()) return 3;
-		if(el->get_tagName()[0] == '#') return 11;
-		return 1;
+		if(el->is_comment()) return node_comment;
+		if(el->is_text()) return node_text;
+		if(el->get_tagName()[0] == '#') return node_fragment;
+		return node_element;
 	}
 
 	value engine::impl::n_node_type(const args& in)
@@ -214,7 +214,7 @@ namespace yurba::html::js
 
 		for(const auto& child : el->children())
 		{
-			if(hidden(child) || node_type(child.get()) != 1) continue;
+			if(hidden(child) || node_type(child.get()) != node_element) continue;
 
 			const string_id tag = child->tag();
 			if(body ? tag == _body_ || tag == _frameset_ : tag == _head_) return wrap_fast(in, child.get());
@@ -322,7 +322,7 @@ namespace yurba::html::js
 	bool engine::impl::fast_node_type(const fast_call& c, node_data* nd)
 	{
 		const int type = node_type(nd->el.get());
-		if(c.m()->data_kinds && (type == 3 || type == 8)) return false;
+		if(c.m()->data_kinds && (type == node_text || type == node_comment)) return false;
 
 		c.info.GetReturnValue().Set(static_cast<int32_t>(type));
 		return true;
@@ -353,7 +353,7 @@ namespace yurba::html::js
 		if(!light_plain(el, p)) return false;
 
 		// an XML document keeps its nodes in a fragment
-		if(p && node_type(p) == 11) return false;
+		if(p && node_type(p) == node_fragment) return false;
 
 		// the root element's parent is the document, a script object
 		if(!p && el == c.m()->doc->root().get())
@@ -377,7 +377,7 @@ namespace yurba::html::js
 		element* p = shown_parent(el);
 		if(!light_plain(el, p)) return false;
 
-		c.ret(p && node_type(p) == 1 ? p : nullptr);
+		c.ret(p && node_type(p) == node_element ? p : nullptr);
 		return true;
 	}
 
@@ -425,7 +425,7 @@ namespace yurba::html::js
 	{
 		char name[64];
 		bool lowered = false;
-		if(node_type(el) != 1 || !attr_name_arg(c, name, lowered)) return false;
+		if(node_type(el) != node_element || !attr_name_arg(c, name, lowered)) return false;
 
 		const auto* attr = attr_key::find_qualified(el->attributes(), name);
 		text = attr ? attr->second.c_str() : nullptr;
@@ -651,7 +651,7 @@ namespace yurba::html::js
 
 		const element::ptr node = child->el;
 		element* p = node->parent_ptr();
-		if(!p || hidden(p) || (!Self && p != nd->el.get()) || node_type(p) != 1 || !light_plain(node.get(), p)) return false;
+		if(!p || hidden(p) || (!Self && p != nd->el.get()) || node_type(p) != node_element || !light_plain(node.get(), p)) return false;
 		if(m->focus_inside(node.get()) || m->custom_inside(node)) return false;
 
 		// those stay in the host (freeSlotted)
@@ -668,10 +668,11 @@ namespace yurba::html::js
 	{
 		const element::ptr el = nd->el;
 		const int type = node_type(el.get());
-		if(type == 3) return fast_set_data(c, nd);
+		if(type == node_text) return fast_set_data(c, nd);
 
 		impl* m = c.m();
-		if(type != 1 || !m->tree_quiet() || el->shadow_scope() != 0 || el->tag() == _slot_ || el->tag() == _script_) return false;
+		if(type != node_element || !m->tree_quiet() || el->shadow_scope() != 0 || el->tag() == _slot_ || el->tag() == _script_)
+			return false;
 		if(m->focus_inside(el.get()) || m->custom_inside(el)) return false;
 		if(const int scope = (m->tree_watch & watch_shadow) ? el->tree_scope() : 0; scope != 0 && slotted_in(el.get(), scope, nullptr))
 			return false;
@@ -687,7 +688,7 @@ namespace yurba::html::js
 	{
 		impl* m = c.m();
 		std::string text;
-		if(node_type(nd->el.get()) != 3 || !m->tree_quiet() || !text_arg(c, text)) return false;
+		if(node_type(nd->el.get()) != node_text || !m->tree_quiet() || !text_arg(c, text)) return false;
 
 		m->set_data_now(nd, text);
 		return true;
@@ -708,7 +709,7 @@ namespace yurba::html::js
 		const element::ptr el = nd->el;
 		char name[64];
 		bool lowered = false;
-		if(node_type(el.get()) != 1 || (m->tree_watch & (watch_observers | watch_attr_nodes))) return false;
+		if(node_type(el.get()) != node_element || (m->tree_watch & (watch_observers | watch_attr_nodes))) return false;
 		if(!attr_name_arg(c, name, lowered) || lowered || scripted_attr(name)) return false;
 		if((m->tree_watch & watch_custom) && custom_candidate(el.get())) return false;
 
@@ -742,7 +743,8 @@ namespace yurba::html::js
 		const element::ptr el = nd->el;
 		char name[64];
 		bool lowered = false;
-		if(c.info.Length() < 2 || node_type(el.get()) != 1 || (m->tree_watch & (watch_observers | watch_attr_nodes))) return false;
+		if(c.info.Length() < 2 || node_type(el.get()) != node_element || (m->tree_watch & (watch_observers | watch_attr_nodes)))
+			return false;
 		if(!attr_name_arg(c, name, lowered) || lowered || scripted_attr(name)) return false;
 
 		// anything else runs script for its text
@@ -861,7 +863,7 @@ namespace yurba::html::js
 		if(!p) return true;
 
 		const int type = node_type(p);
-		if(type != 1 && (type != 11 || (tree_watch & watch_names))) return false;
+		if(type != node_element && (type != node_fragment || (tree_watch & watch_names))) return false;
 		if(hidden(p) || !node->in_document(doc) || !light_plain(node.get(), p) || focus_inside(node.get())) return false;
 		if((tree_watch & watch_shadow) && node->tree_scope() != 0) return false;
 
@@ -905,7 +907,7 @@ namespace yurba::html::js
 	                                const value& wrapper, bool custom, value& result)
 	{
 		const int type = node_type(node.get());
-		if(node_type(parent.get()) != 1 || (type != 1 && type != 3 && type != 11)) return false;
+		if(node_type(parent.get()) != node_element || (type != node_element && type != node_text && type != node_fragment)) return false;
 
 		const bool moves = node->parent_ptr() != nullptr;
 		if(moves && (custom || !plain_move(node))) return false;
@@ -914,11 +916,11 @@ namespace yurba::html::js
 		if(shadows && (parent->shadow_scope() != 0 || parent->tag() == _slot_)) return false;
 
 		std::vector<element*> styles;
-		if(type != 3 && connected(parent) && !plain_insert(parent.get(), node.get(), styles, custom)) return false;
+		if(type != node_text && connected(parent) && !plain_insert(parent.get(), node.get(), styles, custom)) return false;
 		if(moves && !styles.empty()) return false;
 
 		// it may have been in a shadow tree or a slot
-		if(shadows && type == 11)
+		if(shadows && type == node_fragment)
 		{
 			for(const auto& e : node->children())
 				e->set_scope_mark(0, false);
@@ -976,7 +978,7 @@ namespace yurba::html::js
 		const int count = c.info.Length();
 		const bool shadows = (m->tree_watch & watch_shadow) != 0;
 
-		if(node_type(parent.get()) != 1 || !m->tree_quiet() || !parent->in_document(m->doc)) return false;
+		if(node_type(parent.get()) != node_element || !m->tree_quiet() || !parent->in_document(m->doc)) return false;
 		if(parent->shadow_scope() != 0 || parent->tag() == _slot_ || parent->tag() == _script_) return false;
 
 		if(replace)
@@ -996,10 +998,10 @@ namespace yurba::html::js
 
 			const element::ptr& node = child->el;
 			const int type = node_type(node.get());
-			if((type != 1 && type != 3) || !node->in_document(m->doc) || !m->plain_move(node)) return false;
+			if((type != node_element && type != node_text) || !node->in_document(m->doc) || !m->plain_move(node)) return false;
 
 			std::vector<element*> styles;
-			if(type == 1 && in_page && (!m->plain_insert(parent.get(), node.get(), styles) || !styles.empty())) return false;
+			if(type == node_element && in_page && (!m->plain_insert(parent.get(), node.get(), styles) || !styles.empty())) return false;
 
 			// the JavaScript version throws
 			for(const element* p = node->children().empty() ? nullptr : parent.get(); p; p = p->parent_ptr())
@@ -1112,7 +1114,7 @@ namespace yurba::html::js
 	{
 		if(html_tag_name(el->get_tagName())) return true;
 
-		for(const element* e = el; e && node_type(e) == 1; e = shown_parent(e))
+		for(const element* e = el; e && node_type(e) == node_element; e = shown_parent(e))
 		{
 			const std::string_view tag = e->get_tagName();
 			if(tag == "svg" || tag == "math") return false;
@@ -1145,10 +1147,10 @@ namespace yurba::html::js
 	bool engine::impl::fast_data(const fast_call& c, node_data* nd)
 	{
 		const int type = node_type(nd->el.get());
-		if(type != 3 && type != 8) return false;
+		if(type != node_text && type != node_comment) return false;
 
 		std::string text;
-		if(type == 8)
+		if(type == node_comment)
 			nd->el->get_text(text);
 		else
 			text = c.m()->run_text(nd->el);
@@ -2782,14 +2784,11 @@ namespace yurba::html::js
 		// '.toggle' over and over: the elements found before are asked
 		class_list* keep = nullptr;
 		bool kept = false;
-		// the walk is of what is under it; null: nothing can match
-		element::ptr from = el;
 		const bool by_class = !indexed && last_class != empty_id && !doc->has_shadow_trees() && connected(el);
 		if(by_class)
 		{
 			keep = kept_classes(el, last_class);
 			kept = keep && keep->fresh;
-			if(!kept && keep && keep->homed) from = home_of(*keep, el.get());
 			if(kept)
 			{
 				timing.kept = true;
@@ -2834,7 +2833,8 @@ namespace yurba::html::js
 		walk.clear();
 
 		size_t looked = 0;
-		if(!indexed && !kept && from) walk.emplace_back(from.get(), from->children().begin());
+		const uint64_t bits = last_class != empty_id ? element::class_bit(last_class) : 0;
+		if(!indexed && !kept) walk.emplace_back(el.get(), el->children().begin());
 		while(!walk.empty())
 		{
 			auto& top = walk.back();
@@ -2847,6 +2847,7 @@ namespace yurba::html::js
 			const element::ptr& child = *top.second;
 			++top.second;
 			looked++;
+			if((child->class_bits() & bits) != bits) continue;
 
 			bool candidate = true;
 			if(last_class != empty_id || last_attr)
@@ -2895,9 +2896,6 @@ namespace yurba::html::js
 			keep->fresh = keep->found.size() <= 2048;
 			if(!keep->fresh) keep->stale();
 		}
-
-		const size_t long_walk = 256;
-		if(by_class && looked > long_walk) note_long_walk(el, last_class);
 
 		if(all && !found.empty()) first_match = found.front();
 
@@ -2956,7 +2954,7 @@ namespace yurba::html::js
 	bool engine::impl::fast_query_selector(const fast_call& c, node_data* nd)
 	{
 		const int type = node_type(nd->el.get());
-		if((type != 1 && type != 11) || c.info.Length() < 1 || !c.info[0]->IsString()) return false;
+		if((type != node_element && type != node_fragment) || c.info.Length() < 1 || !c.info[0]->IsString()) return false;
 
 		const element::ptr el = nd->el;
 		impl* m = c.m()->engine_of(el);
@@ -3750,16 +3748,17 @@ namespace yurba::html::js
 		NODE_ARG_COPY(node, 1);
 		impl* m = self(in.cx);
 		const int type = node_type(node.get());
-		if(!m->tree_quiet() || node->parent_ptr() || (type != 1 && type != 3 && type != 11)) return value::boolean(false);
+		if(!m->tree_quiet() || node->parent_ptr() || (type != node_element && type != node_text && type != node_fragment))
+			return value::boolean(false);
 
 		std::vector<element*> styles;
-		if(type != 3 && connected(host) && !m->plain_insert(host.get(), node.get(), styles)) return value::boolean(false);
+		if(type != node_text && connected(host) && !m->plain_insert(host.get(), node.get(), styles)) return value::boolean(false);
 
 		int32_t scope = 0;
 		if(in.argc > 2) in.cx.to_int32(scope, in[2]);
 
 		std::vector<element::ptr> added;
-		if(type == 11)
+		if(type == node_fragment)
 			added.assign(node->children().begin(), node->children().end());
 		else
 			added.push_back(node);
@@ -3770,7 +3769,7 @@ namespace yurba::html::js
 		const value r = m->insert_node(in.cx, host, node, nullptr, in[1], false);
 		if(r.is_exception()) return r;
 
-		if(type != 3)
+		if(type != node_text)
 		{
 			for(const auto& e : added)
 				activate_styles(e);

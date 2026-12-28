@@ -118,6 +118,7 @@ add_library(yurba-html-js STATIC
     src/webgl.cpp
     src/intl_icu.cpp
     src/device_input.cpp
+    src/media/media_dlls.cpp
     src/media/player.cpp
     src/media/video_codecs.cpp
     src/media/audio.cpp
@@ -140,6 +141,13 @@ target_compile_options(yurba-html-js PUBLIC $<$<COMPILE_LANGUAGE:CXX>:/Zc:__cplu
 target_link_libraries(yurba-html-js PUBLIC yurba-html zlib yurba-display-draw PRIVATE crypto ada)
 # jsb_v8.cpp links v8_monolith.lib by name (#pragma comment(lib)) from this folder
 target_link_directories(yurba-html-js PUBLIC ${YURBA_V8_OUT}/obj)
+
+# Windows N has no Media Foundation: every program with the engine loads it on demand (media_dll() in src/media). The linker
+# warns about a DLL the program doesn't use (LNK4199).
+set(_yurba_media_dlls mf.dll mfplat.dll mfreadwrite.dll avrt.dll)
+list(TRANSFORM _yurba_media_dlls PREPEND /DELAYLOAD:)
+target_link_options(yurba-html-js INTERFACE ${_yurba_media_dlls} /ignore:4199)
+target_link_libraries(yurba-html-js INTERFACE delayimp)
 
 # linked via #pragma comment(lib), so tell Ninja to relink when it changes
 set_property(TARGET yurba-html-js APPEND PROPERTY INTERFACE_LINK_DEPENDS ${_yurba_v8_lib})

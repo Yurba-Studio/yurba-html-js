@@ -367,7 +367,7 @@
 
   // gen: the generation read before this; parts written in between are only loaded once more
   function loadDatabase(name, gen) {
-    const parts = lh.idb(0, name);
+    const parts = lh.idb(lh.IDB_CALL.load, name);
     if (!parts || !parts.meta) return null;
 
     // a database that can't be decoded is treated as missing; the page recreates it
@@ -413,7 +413,7 @@
     return db;
   }
 
-  function databaseOf(name, gen = lh.idb(4, name)) {
+  function databaseOf(name, gen = lh.idb(lh.IDB_CALL.generation, name)) {
     let db = databases.get(name);
     if (db && db.gen === gen) return db;
 
@@ -513,19 +513,19 @@
       const gone = removed.filter(n => !parts['s:' + n]).map(n => 's:' + n);
 
       if (tx._schema) {
-        lh.idb(1, db.name, parts, gone);
-        db.gen = lh.idb(4, db.name);
+        lh.idb(lh.IDB_CALL.write, db.name, parts, gone);
+        db.gen = lh.idb(lh.IDB_CALL.generation, db.name);
         return;
       }
 
       // written only if nobody else has written since this copy was read
-      const gen = lh.idb(1, db.name, parts, gone, db.gen);
+      const gen = lh.idb(lh.IDB_CALL.write, db.name, parts, gone, db.gen);
       if (gen) {
         db.gen = gen;
         return;
       }
 
-      const now = lh.idb(4, db.name);
+      const now = lh.idb(lh.IDB_CALL.generation, db.name);
       const fresh = now ? loadDatabase(db.name, now) : null;
       if (!fresh) throw new Error('the database is gone');
 
@@ -1601,7 +1601,7 @@
 
   function opaqueCheck(what) {
     try {
-      lh.idb(4, '');
+      lh.idb(lh.IDB_CALL.generation, '');
     } catch (e) {
       throw new DOMException(
         'Failed to execute \'' + what + '\' on \'IDBFactory\': access to the Indexed Database API is denied in this context.',
@@ -1664,7 +1664,7 @@
           databases.delete(name);
         }
 
-        lh.idb(2, name);
+        lh.idb(lh.IDB_CALL.remove, name);
         lh.releaseLock(lock);
 
         req._done = true;
@@ -1678,7 +1678,7 @@
 
     databases() {
       try {
-        return Promise.resolve(lh.idb(3).filter(name => name[0] !== '\u0001').map(name => {
+        return Promise.resolve(lh.idb(lh.IDB_CALL.names).filter(name => name[0] !== '\u0001').map(name => {
           const db = databaseOf(name);
           return { name, version: db ? db.version : 0 };
         }));

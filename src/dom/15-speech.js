@@ -1,6 +1,10 @@
 'use strict';
 (function (global) {
   const lh = global.__yh;
+
+  // speech_call in js_codes.h
+  const SPEECH_CALL = { cancel: 0, pause: 1, resume: 2 };
+
   if (!lh.speechSpeak) return;
 
   const defProp = Object.defineProperty;
@@ -168,21 +172,21 @@
     }
 
     cancel() {
-      if (queue.size) lh.speechControl(0);
+      if (queue.size) lh.speechControl(SPEECH_CALL.cancel);
       synthPaused = false;
     }
 
     pause() {
       if (!synthPaused) {
         synthPaused = true;
-        lh.speechControl(1);
+        lh.speechControl(SPEECH_CALL.pause);
       }
     }
 
     resume() {
       if (synthPaused) {
         synthPaused = false;
-        lh.speechControl(2);
+        lh.speechControl(SPEECH_CALL.resume);
       }
     }
   }

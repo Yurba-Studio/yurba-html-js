@@ -79,7 +79,7 @@ namespace yurba::html::js::media
 
 			if(!g.started && !g.failed)
 			{
-				if(SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_FULL)))
+				if(mf_available() && SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_FULL)))
 					g.started = true;
 				else
 					g.failed = true;
@@ -2316,7 +2316,9 @@ namespace yurba::html::js::media
 
 	std::string can_play(const std::string& type, bool mse)
 	{
-		if(type.empty() || type.size() > 512 || !mf_start()) return "";
+		// 07-media.js asks with an empty type whether anything can play
+		if(type.empty()) return mf_available() ? "maybe" : "";
+		if(type.size() > 512 || !mf_start()) return "";
 
 		auto& g = media_globals::get();
 		std::lock_guard<std::mutex> guard(g.lock);

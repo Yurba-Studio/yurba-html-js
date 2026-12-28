@@ -248,7 +248,7 @@
 
   // while a range is there to move or a selection to read, the native insert (30-fast.js) leaves inserts to 01-core.js
   function noteLive() {
-    lh.treeWatch(4, live.size !== 0 || (selectionReady && (selection._dirty || (!selection._range && !selection._none))));
+    lh.treeWatch(lh.WATCH.ranges, live.size !== 0 || (selectionReady && (selection._dirty || (!selection._range && !selection._none))));
   }
 
   const START_TO_START = 0;

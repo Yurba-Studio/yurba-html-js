@@ -204,7 +204,7 @@ namespace yurba::html::js
 		{
 			class_generation = now;
 			for(auto& list : class_lists)
-				list.end();
+				list.stale();
 		}
 
 		for(auto& list : class_lists)
@@ -221,134 +221,48 @@ namespace yurba::html::js
 		return class_lists.emplace_back(class_list{.root = root, .name = name});
 	}
 
-	static bool is_under(const element* el, const element* root)
-	{
-		while(el && el != root)
-			el = el->parent_ptr();
-		return el != nullptr;
-	}
-
-	element::ptr engine::impl::home_of(const class_list& list, const element* root)
-	{
-		element::ptr home = list.home.lock();
-		for(const element* up = home.get(); up != root; up = up->parent_ptr())
-		{
-			if(!up || hidden(up)) return nullptr;
-		}
-		return home;
-	}
-
-	void engine::impl::widen_home(class_list& list, const element* added)
-	{
-		const element::ptr root = list.root.lock();
-		if(!root) return list.end();
-
-		if(is_under(root.get(), added))
-		{
-			list.home = root;
-			return;
-		}
-
-		const element* parent = added->parent_ptr();
-		if(!is_under(parent, root.get())) return;
-
-		// a home that left the root has no element of it; it is looked through when it comes back
-		const element::ptr home = list.home.lock();
-		const element* up = is_under(home.get(), root.get()) ? home.get() : parent;
-		while(!is_under(parent, up))
-			up = up->parent_ptr();
-		list.home = std::const_pointer_cast<element>(up->shared_from_this());
-	}
-
-	void engine::impl::note_long_walk(const element::ptr& root, string_id name)
-	{
-		class_list* list = kept_classes(root, name);
-		if(!list) list = &make_class_list(root, name);
-
-		// a home that turned out too wide is looked for again, each time after twice as many walks
-		if(++list->long_walks < 2 || !std::has_single_bit(list->long_walks)) return;
-
-		list->homed = true;
-		list->home.reset();
-
-		auto look = [&](const auto& again, const element* e) -> void
-		{
-			for(const auto& child : e->children())
-			{
-				const html_tag* tag = child->as_html_tag();
-				if(!tag) continue;
-
-				if(std::ranges::contains(tag->classes(), name))
-					widen_home(*list, tag); // with all that is under it
-				else
-					again(again, tag);
-			}
-		};
-		look(look, root.get());
-	}
-
 	void engine::impl::note_classes(const element::ptr& root)
 	{
-		if(class_lists.empty() || !root->as_html_tag()) return;
-
-		uint32_t open = 0; // the lists that a class in the subtree would change
-		for(size_t i = 0; i < class_lists.size(); i++)
+		uint64_t bits = 0; // of the lists that a class in the subtree would change
+		for(const class_list& list : class_lists)
 		{
-			const class_list& list = class_lists[i];
-			bool at_home = !list.homed;
-			if(!at_home)
-			{
-				const element::ptr home = list.home.lock();
-				at_home = home && is_under(root->parent_ptr(), home.get());
-			}
-			if(list.fresh || !at_home) open |= 1u << i;
+			if(list.fresh) bits |= element::class_bit(list.name);
 		}
-		if(open == 0) return;
 
 		auto look = [&](const auto& again, const element* e) -> void
 		{
+			if((e->class_bits() & bits) == 0) return;
+
 			const html_tag* tag = e->as_html_tag();
 			if(!tag) return;
 
 			for(string_id name : tag->classes())
 			{
-				for(size_t i = 0; i < class_lists.size(); i++)
+				for(class_list& list : class_lists)
 				{
-					class_list& list = class_lists[i];
-					if((open >> i & 1) == 0 || list.name != name) continue;
-
-					open &= ~(1u << i);
-					list.stale();
-					if(list.homed) widen_home(list, root.get());
+					if(list.name == name) list.stale();
 				}
 			}
 
 			for(const auto& child : e->children())
-			{
-				if(open == 0) return;
 				again(again, child.get());
-			}
 		};
-		look(look, root.get());
+		if(bits != 0) look(look, root.get());
 	}
 
 	void engine::impl::note_class_change(const element::ptr& el, const id_list& old)
 	{
 		for(auto& list : class_lists)
 		{
-			if(!list.fresh && !list.homed) continue;
+			if(!list.fresh) continue;
 
 			const bool has = std::ranges::contains(el->as_html_tag()->classes(), list.name);
 			if(has == std::ranges::contains(old, list.name)) continue;
 
-			if(!has)
-			{
+			if(has)
+				list.stale();
+			else
 				list.answer.Reset();
-				continue;
-			}
-
-			list.stale();
-			if(list.homed) widen_home(list, el.get());
 		}
 	}
 
@@ -358,11 +272,16 @@ namespace yurba::html::js
 		{
 			return !list.answer.IsEmpty();
 		};
-		int left = static_cast<int>(std::ranges::count_if(class_lists, answered));
-		if(left == 0) return;
+		uint64_t bits = 0;
+		for(const auto& list : class_lists)
+		{
+			if(answered(list)) bits |= element::class_bit(list.name);
+		}
 
 		auto look = [&](const auto& again, const element* e) -> void
 		{
+			if((e->class_bits() & bits) == 0) return;
+
 			const html_tag* tag = e->as_html_tag();
 			if(!tag) return;
 
@@ -370,19 +289,14 @@ namespace yurba::html::js
 			{
 				for(auto& list : class_lists)
 				{
-					if(list.name != name || !answered(list)) continue;
-					list.answer.Reset();
-					left--;
+					if(list.name == name) list.answer.Reset();
 				}
 			}
 
 			for(const auto& child : e->children())
-			{
-				if(left == 0) return;
 				again(again, child.get());
-			}
 		};
-		look(look, root.get());
+		if(bits != 0) look(look, root.get());
 	}
 
 	void engine::impl::forget_class_answers()
