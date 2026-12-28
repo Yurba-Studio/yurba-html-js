@@ -4,6 +4,6 @@ solutions = [
     "url": "https://chromium.googlesource.com/v8/v8.git",
     "deps_file": "DEPS",
     "custom_deps": {},
-    "custom_vars": {"checkout_google_benchmark": False},
+    "custom_vars": {"checkout_google_benchmark": False, "checkout_v8_builtins_pgo_profiles": True},
   },
 ]

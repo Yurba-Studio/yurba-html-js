@@ -1997,7 +1997,7 @@
   function formOwner(el) {
     const id = el.getAttribute('form');
     if (id !== null) {
-      const f = el.isConnected ? global.document.getElementById(id) : null;
+      const f = lh.connected(el) ? global.document.getElementById(id) : null;
       return f && f.localName === 'form' ? f : null;
     }
 
@@ -2056,7 +2056,7 @@
       const el = s.el;
       const list = [];
 
-      if (el.isConnected) {
+      if (lh.connected(el)) {
         for (const l of global.document.querySelectorAll('label')) {
           const f = l.getAttribute('for');
           if (f !== null ? f !== '' && f === el.id : l.contains(el) && l !== el) list.push(l);
@@ -2192,17 +2192,6 @@
       return internals;
     };
 
-    const elementsGet = Object.getOwnPropertyDescriptor(global.HTMLFormElement.prototype, 'elements').get;
-    defProp(global.HTMLFormElement.prototype, 'elements', {
-      configurable: true,
-      enumerable: true,
-      get() {
-        const names = lh.formAssociatedNames;
-        if (!names.size) return elementsGet.call(this);
-        return lh.formControls(this, [...names].join(','));
-      },
-    });
-
     lh.faceEntries = (el, list) => {
       if (!isFaceElement(el)) return false;
 
@@ -2274,7 +2263,7 @@
     lh.faceNotify = el => {
       if (!isFaceElement(el)) return;
 
-      const f = el.isConnected ? formOwner(el) : null;
+      const f = lh.connected(el) ? formOwner(el) : null;
       if ((owners.get(el) || null) === f) return;
 
       owners.set(el, f);

@@ -2383,6 +2383,7 @@ namespace yurba::html::js
 
 				v8::Local<v8::Value> done;
 				bool evaluated = mod->Evaluate(c.raw()).ToLocal(&done);
+				finish_late();
 				m->store_module_caches();
 				if(!evaluated) return false;
 
@@ -2537,6 +2538,7 @@ namespace yurba::html::js
 			auto t1 = std::chrono::steady_clock::now();
 			v8::Local<v8::Value> ret;
 			bool ok = unbound->BindToCurrentContext()->Run(c.raw()).ToLocal(&ret);
+			finish_late();
 
 			{
 				auto& t = code_cache::t_timing;

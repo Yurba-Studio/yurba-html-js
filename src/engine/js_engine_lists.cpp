@@ -66,13 +66,12 @@ namespace yurba::html::js
 				}
 			}
 
-			bool matches(const element* el) const
+			bool matches(const html_tag* el, string_id tag) const
 			{
-				if(any_tag) return el->as_html_tag() != nullptr;
-				if(of_tags()) return el->tag() == ids.front();
+				if(any_tag) return true;
+				if(of_tags()) return tag == ids.front();
 
-				const html_tag* tag = el->as_html_tag();
-				return tag && std::ranges::all_of(ids, [&](string_id id) { return std::ranges::contains(tag->classes(), id); });
+				return std::ranges::all_of(ids, [&](string_id id) { return std::ranges::contains(el->classes(), id); });
 			}
 	};
 
@@ -146,7 +145,8 @@ namespace yurba::html::js
 
 		if(l->of_document())
 		{
-			if(l->matches(root)) found.push_back(root->shared_from_this());
+			const html_tag* tag = root->as_html_tag();
+			if(tag && l->matches(tag, tag->tag())) found.push_back(root->shared_from_this());
 			if(l->of_tags() && !l->any_tag && l->ids.front() == _html_) return;
 		}
 
@@ -165,9 +165,13 @@ namespace yurba::html::js
 
 			const element::ptr& child = *top.second;
 			++top.second;
-			if(child->is_text() || child->is_comment() || hidden(child)) continue;
+			const html_tag* el = child->as_html_tag();
+			if(!el) continue;
 
-			if(l->matches(child.get()) && (!shadows || child->tree_scope() == scope)) found.push_back(child);
+			const string_id tag = el->tag();
+			if(el->html_tag::is_anonymous() || internal_tag(tag)) continue;
+
+			if(l->matches(el, tag) && (!shadows || child->tree_scope() == scope)) found.push_back(child);
 			if(!child->children().empty()) walk.emplace_back(child.get(), child->children().begin());
 		}
 
@@ -187,10 +191,14 @@ namespace yurba::html::js
 
 		v8::Local<v8::Value> r;
 		if(!fn.local().As<v8::Function>()->Call(c.raw(), v8::Undefined(iso), 4, args).ToLocal(&r)) return false;
-		if(!r->IsArray()) return true;
+		if(!r->IsObject()) return true;
 
-		const auto items = r.As<v8::Array>();
-		for(uint32_t i = 0; i < items->Length(); i++)
+		const auto items = r.As<v8::Object>();
+		v8::Local<v8::Value> length;
+		if(!items->Get(c.raw(), v8::String::NewFromUtf8Literal(iso, "length")).ToLocal(&length)) return false;
+
+		const uint32_t count = length->IsUint32() ? length.As<v8::Uint32>()->Value() : 0;
+		for(uint32_t i = 0; i < count; i++)
 		{
 			v8::Local<v8::Value> item;
 			if(!items->Get(c.raw(), i).ToLocal(&item)) return false;
@@ -218,6 +226,7 @@ namespace yurba::html::js
 		if(l->seen_by == m && l->seen == now && l->seen_watch == state) return &l->found;
 
 		std::vector<element::ptr> found;
+		found.reserve(l->found.size());
 		if(!by_script)
 			m->collect_list(l, root, (watch & watch_shadow) != 0, found);
 		else if(!ask_list(obj, l, found))
@@ -246,6 +255,8 @@ namespace yurba::html::js
 	template<class T, class F>
 	v8::Intercepted engine::impl::ask(const v8::PropertyCallbackInfo<T>& info, F&& answer)
 	{
+		jsb::finish_late();
+
 		v8::Isolate* iso = info.GetIsolate();
 		const v8::Local<v8::Object> obj = info.Holder();
 		list_data* l = list_of(iso, obj);
@@ -419,6 +430,8 @@ namespace yurba::html::js
 	template<class F>
 	void engine::impl::list_member(const v8::FunctionCallbackInfo<v8::Value>& info, F&& answer)
 	{
+		jsb::finish_late();
+
 		v8::Isolate* iso = info.GetIsolate();
 		v8::Local<v8::Value> obj = info.This();
 		if(!list_of(iso, obj)) obj = info.This()->GetPrototype();

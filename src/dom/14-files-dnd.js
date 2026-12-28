@@ -88,7 +88,8 @@
   global.FileList = FileList;
 
   const Input = global.HTMLInputElement.prototype;
-  const isFileInput = (el) => el && el.localName === 'input' && (attrGet(el, 'type') || '').toLowerCase() === 'file';
+  const isInput = (el, type) => el && el.localName === 'input' && (attrGet(el, 'type') || '').toLowerCase() === type;
+  const isFileInput = (el) => isInput(el, 'file');
 
   const origFiles = Object.getOwnPropertyDescriptor(Input, 'files');
   defProp(Input, 'files', {
@@ -197,10 +198,41 @@
     lh.dispatch(el, trust(new Event('change', { bubbles: true })));
   };
 
+  let colorField = null;
+
+  function chooseColor(el) {
+    if (el.disabled || colorField) return false;
+
+    if (!(lh.userActivation && lh.userActivation())) {
+      lh.log(2, 'A user gesture is required to show the color picker.');
+      return false;
+    }
+
+    colorField = el;
+    if (lh.chooseColor(0, origValue.get.call(el))) return true;
+
+    colorField = null;
+    return false;
+  }
+
+  // value: '' when the user closed the dialog without a choice
+  lh.colorChosen = function (id, value) {
+    const el = colorField;
+    colorField = null;
+    if (!el || !value || value === origValue.get.call(el)) return;
+
+    origValue.set.call(el, value);
+    lh.dispatch(el, trust(new Event('input', { bubbles: true, composed: true })));
+    lh.dispatch(el, trust(new Event('change', { bubbles: true })));
+  };
+
+  const hasDialog = (el) => isFileInput(el) || isInput(el, 'color');
+  const openDialog = (el) => isFileInput(el) ? chooseFor(el) : chooseColor(el);
+
   defProp(Input, 'showPicker', {
     value: function () {
-      if (isFileInput(this)) {
-        if (!chooseFor(this)) {
+      if (hasDialog(this)) {
+        if (!openDialog(this)) {
           throw new DOMException(
             "Failed to execute 'showPicker' on 'HTMLInputElement': HTMLInputElement::showPicker() requires a user gesture.",
             'NotAllowedError'
@@ -219,10 +251,10 @@
 
   lh.fileClick = function (target) {
     for (let n = target; n && n.nodeType === 1; n = n.parentNode) {
-      if (isFileInput(n)) return chooseFor(n);
+      if (hasDialog(n)) return openDialog(n);
       if (n.localName === 'label') {
         const c = labelControl(n);
-        return isFileInput(c) ? chooseFor(c) : false;
+        return hasDialog(c) ? openDialog(c) : false;
       }
     }
 
@@ -234,9 +266,9 @@
   const origClick = HTMLElement.prototype.click;
   defProp(HTMLElement.prototype, 'click', {
     value: function () {
-      if (!isFileInput(this)) return origClick.call(this);
+      if (!hasDialog(this)) return origClick.call(this);
       origClick.call(this);
-      if (!this._clickCanceled) chooseFor(this);
+      if (!this._clickCanceled) openDialog(this);
     },
     writable: true, configurable: true
   });

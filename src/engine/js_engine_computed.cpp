@@ -1372,6 +1372,140 @@ namespace yurba::html::js
 		return true;
 	}
 
+	static bool is_svg_block(const char* name)
+	{
+		return strcmp(name, "text") == 0 || _stricmp(name, "foreignObject") == 0;
+	}
+
+	// Values of the browser's own rules that the layout has no use for: they are given only to scripts. "" for the
+	// value the element has.
+	// a checkbox and a slider have colours and borders of the drawn look, and a closed list hides its options
+	std::string engine::impl::own_control_computed(const element::ptr& el, const std::string& prop)
+	{
+		const html_tag& tag = *el->as_html_tag();
+		const auto by_author = [&tag](string_id id)
+		{
+			const property_value& v = tag.cascaded_property(id);
+			return v.m_cascade >= 2 * cascade_origin_author * cascade_origin_span && !v.m_revert;
+		};
+
+		if(tag.tag() == _textarea_)
+		{
+			const bool off = prop == "overflow-wrap" && t_strcasecmp(tag.get_attr("wrap", ""), "off") == 0;
+			return off && !by_author(_overflow_wrap_) ? "normal" : "";
+		}
+
+		if(tag.tag() != _input_) return prop == "display" && !by_author(_display_) ? "block" : "";
+
+		const auto* control = dynamic_cast<const el_control*>(&tag);
+		if(!control || tag.css().get_appearance() == appearance_none) return "";
+
+		const bool dark = tag.css().is_dark_scheme();
+		const bool back = prop == "background-color" && !by_author(_background_color_);
+		const bool ink = prop == "color" && !by_author(_color_);
+		if(control->is_range())
+		{
+			if(ink && control->disabled()) return "rgb(197, 197, 197)";
+			if(!back) return "";
+			if(control->disabled()) return "rgba(0, 0, 0, 0)";
+			return dark ? "rgb(59, 59, 59)" : "rgb(255, 255, 255)";
+		}
+
+		if(control->type() == "file") return prop == "appearance" && !by_author(_appearance_) ? "none" : "";
+		if(control->type() == "color")
+		{
+			const bool edge = prop.starts_with("border-") && prop.ends_with("-color") && !by_author(_id(prop));
+			if(!control->disabled()) return !edge && !ink ? "" : dark ? "rgb(255, 255, 255)" : "rgb(0, 0, 0)";
+
+			if(ink) return dark ? "rgba(255, 255, 255, 0.3)" : "rgba(16, 16, 16, 0.3)";
+			if(back && dark) return "rgba(19, 1, 1, 0.3)";
+			return edge && dark ? "rgba(195, 195, 195, 0.3)" : "";
+		}
+
+		if(!control->is_checkable()) return "";
+		if(back) return "rgba(0, 0, 0, 0)";
+		if(prop == "vertical-align") return by_author(_vertical_align_) ? "" : "baseline";
+		if(!prop.starts_with("border-") || by_author(_id(prop))) return "";
+
+		for(const char* side : {"top", "right", "bottom", "left"})
+		{
+			const std::string name = std::string("border-") + side;
+			if(prop == name + "-width") return "0px";
+			if(prop == name + "-style") return "none";
+			if(prop == name + "-color") return color_string(tag.css().get_color());
+		}
+
+		return prop.ends_with("-radius") && control->type() == "checkbox" ? "0px" : "";
+	}
+
+	static std::string own_rule_computed(const element::ptr& el, const std::string& prop)
+	{
+		const html_tag* tag = el->as_html_tag();
+		if(!tag) return "";
+
+		const auto& css = el->css();
+		const string_id name = el->tag();
+
+		if(prop == "display" && tag->cascaded_property(_display_).is<invalid>())
+		{
+			// annotations are laid out as inline text, and the parentheses for that are shown
+			if(name == _ruby_) return "ruby";
+			if(name == _rt_ && el->parent_ptr() && el->parent_ptr()->tag() == _ruby_) return "ruby-text";
+			if(name == _rp_) return "none";
+			if(css.get_display() == display_inline && is_svg_block(el->get_tagName())) return "block";
+		}
+
+		if(prop == "white-space" && strcmp(el->get_tagName(), "text") == 0 && tag->cascaded_property(_white_space_collapse_).is<invalid>())
+			return "nowrap";
+
+		// hidden without a rule
+		if(name == _noscript_ && prop == "display") return "inline";
+
+		// an inert element isn't hit, but not by its style
+		if(prop == "pointer-events" && css.get_pointer_events() == pointer_events_none)
+		{
+			for(const element* at = el.get(); at; at = at->parent_ptr())
+			{
+				if(at->get_attr("inert")) return "auto";
+			}
+		}
+
+		if(prop == "unicode-bidi")
+		{
+			if(!tag->cascaded_property(_unicode_bidi_).is<invalid>()) return "";
+
+			const char* dir = el->get_attr("dir");
+			if(name == _bdo_) return "isolate-override";
+			if(dir && _stricmp(dir, "auto") == 0 && is_one_of(name, _pre_, _textarea_)) return "plaintext";
+			if(dir && !dynamic_cast<const el_svg*>(el.get())) return "isolate";
+
+			static const std::unordered_set<std::string_view> isolated = {
+				"address", "article", "aside", "bdi", "blockquote", "caption", "center",    "col",    "colgroup", "dd",
+				"dir",     "div",     "dl",    "dt",  "figcaption", "figure",  "footer",    "form",   "h1",       "h2",
+				"h3",      "h4",      "h5",    "h6",  "header",     "hgroup",  "hr",        "legend", "li",       "listing",
+				"main",    "menu",    "nav",   "ol",  "output",     "p",       "plaintext", "pre",    "search",   "section",
+				"summary", "table",   "tbody", "td",  "tfoot",      "th",      "thead",     "tr",     "ul",       "xmp"};
+			return isolated.contains(el->get_tagName()) ? "isolate" : "";
+		}
+
+		// an image is laid out as an inline block; so is a line break
+		if(prop == "display" && css.get_display() == display_inline_block && (el->is_replaced() || name == _br_))
+		{
+			const property_value& v = tag->cascaded_property(_display_);
+			const bool given = v.is<int>() && v.get<int>() == display_inline_block;
+			return name == _br_ || !given ? "inline" : "";
+		}
+
+		if((prop == "overflow" || prop == "overflow-x" || prop == "overflow-y") &&
+		   tag->cascaded_property(prop == "overflow-y" ? _overflow_y_ : _overflow_x_).is<invalid>())
+		{
+			if(is_one_of(name, _img_, _iframe_, _object_, _embed_, _canvas_, _video_, _select_)) return "clip";
+			if(name == _svg_ || _stricmp(el->get_tagName(), "foreignObject") == 0) return "hidden";
+		}
+
+		return "";
+	}
+
 	value engine::impl::n_computed_style(const args& in)
 	{
 		NODE_ARG(node, 0);
@@ -1430,6 +1564,11 @@ namespace yurba::html::js
 			else if(prop == "content")
 				return in.cx.str("none");
 		}
+		else if(pseudo == "file-selector-button")
+		{
+			const auto tag = node->as_html_tag();
+			if(const element::ptr button = tag ? tag->find_file_button() : nullptr) el = button;
+		}
 
 		if(prop.size() > 2 && prop[0] == '-' && prop[1] == '-')
 		{
@@ -1459,6 +1598,11 @@ namespace yurba::html::js
 			return std::string(s);
 		};
 
+		if(const std::string own = own_rule_computed(el, prop); !own.empty() && connected(el)) return in.cx.str(own);
+		if(is_one_of(el->tag(), _input_, _textarea_, _option_, _optgroup_))
+		{
+			if(const std::string own = own_control_computed(el, prop); !own.empty() && connected(el)) return in.cx.str(own);
+		}
 		if(compat2_computed(css, prop, ret)) return in.cx.str(ret);
 
 		static const char* const size_names[] = {"min-width", "min-height", "max-width", "max-height"};
@@ -1530,6 +1674,18 @@ namespace yurba::html::js
 				if(!ret.empty()) ret += ", ";
 				ret += color_string(sh.color) + " " + px_string((float) sh.x.val()) + " " + px_string((float) sh.y.val()) + " " +
 				       px_string((float) sh.blur.val());
+			}
+
+			if(ret.empty()) ret = "none";
+		}
+		else if(prop == "box-shadow")
+		{
+			for(const auto& sh : css.get_box_shadows())
+			{
+				if(!ret.empty()) ret += ", ";
+				ret += color_string(sh.color) + " " + px_string((float) sh.x.val()) + " " + px_string((float) sh.y.val()) + " " +
+				       px_string((float) sh.blur.val()) + " " + px_string((float) sh.spread.val());
+				if(sh.inset) ret += " inset";
 			}
 
 			if(ret.empty()) ret = "none";
@@ -1781,11 +1937,16 @@ namespace yurba::html::js
 			position pos = ri->get_placement();
 			float v = (float) (prop == "width" ? pos.width : pos.height);
 
+			// the scrollbars of a fieldset are in a box inside it
+			if(el->tag() == _fieldset_) v += (float) (prop == "width" ? ri->scrollbar_v() : ri->scrollbar_h());
+
 			if(css.get_box_sizing() == box_sizing_border_box)
 			{
 				v += prop == "width" ? (float) (ri->get_paddings().width() + ri->get_borders().width())
 				                     : (float) (ri->get_paddings().height() + ri->get_borders().height());
 			}
+			else if(prop == "height")
+				v += (float) ri->legend_room();
 
 			ret = px_string(v);
 		}

@@ -3285,6 +3285,7 @@
       v instanceof WeakMap ||
       v instanceof WeakSet ||
       v instanceof Promise ||
+      (lh.collectionProtos !== undefined && lh.collectionProtos.has(proto)) ||
       (typeof WeakRef === 'function' && v instanceof WeakRef)) {
       throw cloneError('#<' + (v.constructor && v.constructor.name || 'Object') + '>');
     } else if (Array.isArray(v)) {

@@ -27,3 +27,7 @@ v8_enable_sandbox = false
 # PartitionAlloc doesn't replace malloc: the DLL CRT's can't be replaced statically, and the embedder has its own
 use_allocator_shim = false
 use_partition_alloc_as_malloc = false
+# the built-in JavaScript functions are laid out by Google's profile of this V8 version, as in Chrome. The profile is
+# from a sandbox build: a built-in that differs without the sandbox is compiled the usual way.
+v8_enable_builtins_optimization = true
+v8_builtins_profiling_log_file = "//tools/builtins-pgo/profiles/x64-rl.profile"

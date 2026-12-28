@@ -4445,7 +4445,7 @@
   function cssCancel(a, transition) {
     if (a.playState === 'idle') return;
 
-    lh.cssAnimationEnd(a.effect.target, a._name, transition, false);
+    lh.cssAnimationEnd(a.effect.target, a._name, transition, false, a.effect.pseudoElement);
 
     a.playState = 'idle';
     a.startTime = null;
@@ -4469,7 +4469,7 @@
       throw new DOMException('Cannot finish an infinite animation', 'InvalidStateError');
     }
 
-    lh.cssAnimationEnd(a.effect.target, a._name, transition, true);
+    lh.cssAnimationEnd(a.effect.target, a._name, transition, true, a.effect.pseudoElement);
     cssFinished(a);
   }
 
@@ -4522,17 +4522,17 @@
 
   // The engine tells the end of an animation only with its event, sent when somebody listens: an element whose
   // animations a script holds listens until they end.
-  function cssWatch(el, cache, transition) {
+  function cssWatch(el, pseudo, cache, transition) {
     const type = transition ? 'transitionend' : 'animationend';
     const kind = transition ? 't:' : 'a:';
-    const flag = transition ? '_cssWatchT' : '_cssWatchA';
+    const flag = transition ? 'watchingT' : 'watchingA';
 
-    if (el[flag]) return;
+    if (cache[flag]) return;
 
-    el[flag] = true;
+    cache[flag] = true;
 
     const ended = (e) => {
-      if (e.target !== el || e.pseudoElement || !e.isTrusted) return;
+      if (e.target !== el || e.pseudoElement !== pseudo || !e.isTrusted) return;
 
       const a = cache.get(kind + (transition ? e.propertyName : e.animationName));
       if (a) cssFinished(a);
@@ -4541,7 +4541,7 @@
         if (k.startsWith(kind) && other._resolve) return;
 
       lh.unlisten(el, type, ended, true);
-      el[flag] = false;
+      cache[flag] = false;
     };
 
     // capturing: a listener of the page can't stop it
@@ -4557,13 +4557,13 @@
 
     play() {
       const el = this.effect.target;
-      if (el && el.style) el.style.animationPlayState = 'running';
+      if (el && el.style && !this.effect.pseudoElement) el.style.animationPlayState = 'running';
       this.playState = 'running';
     }
 
     pause() {
       const el = this.effect.target;
-      if (el && el.style) el.style.animationPlayState = 'paused';
+      if (el && el.style && !this.effect.pseudoElement) el.style.animationPlayState = 'paused';
       this.playState = 'paused';
     }
 
@@ -4638,12 +4638,16 @@
     a.finished.catch(() => { });
   }
 
-  function cssAnimationsOf(el) {
+  // pseudo: '' for the element's own
+  function cssAnimationsOf(el, pseudo) {
     if (!lh.cssAnimations) return [];
 
-    const raw = lh.cssAnimations(el);
+    const raw = lh.cssAnimations(el, pseudo);
     const now = raw[0];
-    const cache = el._cssAnimCache || (el._cssAnimCache = new Map());
+    const caches = el._cssAnimCache || (raw.length > 1 ? el._cssAnimCache = {} : null);
+    if (!caches || (raw.length === 1 && !caches[pseudo])) return [];
+
+    const cache = caches[pseudo] || (caches[pseudo] = new Map());
     const out = [];
     const seen = new Set();
 
@@ -4692,7 +4696,7 @@
 
         a.effect = {
           target: el,
-          pseudoElement: null,
+          pseudoElement: pseudo || null,
           _timing: timing,
           getTiming() { return Object.assign({}, timing); },
           getComputedTiming() {
@@ -4768,7 +4772,7 @@
       if (finished) cssFinished(a);
       // restarted after it finished or was cancelled: the settled promise can't report the new run
       else if (!a._resolve) newFinished(a);
-      if (!finished) cssWatch(el, cache, transition);
+      if (!finished) cssWatch(el, pseudo, cache, transition);
 
       if (!finished || t.fill === 'forwards' || t.fill === 'both') out.push(a);
     }
@@ -4780,21 +4784,28 @@
       }
     }
 
-    // transitions before animations, per composite order
-    return out.filter(a => a instanceof CSSTransition).concat(out.filter(a => a instanceof CSSAnimation));
+    return out;
   }
+
+  // composite order: all transitions, then all animations; for each element its own, then its ::before and ::after
+  function cssAnimationsIn(els, pseudos) {
+    const list = [];
+    for (const el of els)
+      for (const pseudo of pseudos)
+        list.push(...cssAnimationsOf(el, pseudo));
+
+    return list.filter(a => a instanceof CSSTransition).concat(list.filter(a => a instanceof CSSAnimation));
+  }
+
+  const withPseudos = ['', '::before', '::after'];
 
   const elementAnimations = Element.prototype.getAnimations;
 
   defValue(Element.prototype, 'getAnimations', function getAnimations(options) {
-    let list = cssAnimationsOf(this).concat(elementAnimations.call(this));
+    if (!options || !options.subtree) return cssAnimationsIn([this], ['']).concat(elementAnimations.call(this));
 
-    if (options && options.subtree) {
-      for (const d of this.querySelectorAll('*'))
-        list = list.concat(cssAnimationsOf(d), elementAnimations.call(d));
-    }
-
-    return list;
+    return cssAnimationsIn([this, ...this.querySelectorAll('*')], withPseudos)
+      .concat(elementAnimations.call(this, { subtree: true }));
   });
 
   const docProto = global.Document.prototype;
@@ -4804,15 +4815,12 @@
     const scripted = documentAnimations.call(this);
     if (!lh.cssAnimations) return scripted;
 
-    const els = lh.cssAnimations();
+    // an element that was removed keeps its animations while a script holds it
+    const els = [...new Set(lh.cssAnimations())].filter(el => lh.connected(el));
 
     if (els.length > 1) els.sort((a, b) => (a === b ? 0 : a.compareDocumentPosition(b) & 4 ? -1 : 1));
 
-    let list = [];
-    for (const el of els)
-      list = list.concat(cssAnimationsOf(el));
-
-    return list.concat(scripted);
+    return cssAnimationsIn(els, withPseudos).concat(scripted);
   });
 
   const ifaces = {

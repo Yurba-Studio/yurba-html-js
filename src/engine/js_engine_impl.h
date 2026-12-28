@@ -179,14 +179,23 @@ namespace yurba::html::js
 		{
 				bool enabled = getenv("YURBA_HTML_QUERYLOG") != nullptr;
 				std::mutex lock;
-				std::unordered_map<std::string, std::pair<double, unsigned>> by_selector; // ms, calls
 
-				void add(const std::string& sel, double ms)
+				struct entry
+				{
+						double ms = 0;
+						unsigned calls = 0;
+						unsigned kept = 0; // answered from class_lists
+				};
+
+				std::unordered_map<std::string, entry> by_selector;
+
+				void add(const std::string& sel, double ms, bool kept)
 				{
 					std::lock_guard<std::mutex> g(lock);
 					auto& e = by_selector[sel];
-					e.first += ms;
-					e.second++;
+					e.ms += ms;
+					e.calls++;
+					if(kept) e.kept++;
 				}
 
 				~query_log()
@@ -199,9 +208,9 @@ namespace yurba::html::js
 
 					for(const auto& kv : by_selector)
 					{
-						v.emplace_back(kv.second.first, kv.first);
-						total += kv.second.first;
-						calls += kv.second.second;
+						v.emplace_back(kv.second.ms, kv.first);
+						total += kv.second.ms;
+						calls += kv.second.calls;
 					}
 
 					std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
@@ -209,7 +218,8 @@ namespace yurba::html::js
 
 					for(size_t i = 0; i < v.size() && i < (getenv("YURBA_HTML_QUERYLOG_ALL") ? v.size() : 30); i++)
 					{
-						fprintf(stderr, "  %8.2f ms %7u  %.150s\n", v[i].first, by_selector[v[i].second].second, v[i].second.c_str());
+						const entry& e = by_selector[v[i].second];
+						fprintf(stderr, "  %8.2f ms %7u (%u kept)  %.150s\n", v[i].first, e.calls, e.kept, v[i].second.c_str());
 					}
 				}
 		};
@@ -240,6 +250,7 @@ namespace yurba::html::js
 				static constexpr uint8_t k_heard = 1;
 				static constexpr uint8_t k_root_heard = 2; // its shadow root has one
 				static constexpr uint8_t k_foreign = 4;    // the root of a document made by script, which only dom.js knows
+				static constexpr uint8_t k_slotting = 8;   // light children of it were put into slots
 
 				explicit node_data(element::ptr e) : el(std::move(e)) {}
 		};
@@ -1278,6 +1289,8 @@ namespace yurba::html::js
 			impl* root_frame = this;
 			// On root_frame: element bytes reported to its isolate as external memory (report_dom_memory)
 			int64_t dom_reported = 0;
+			int64_t dom_told = 0;        // the bytes made since the last full collection, as of the last report
+			bool dom_frame_left = false; // since then a frame went away: its elements are garbage
 			uint64_t dom_made_at_gc = 0; // cell_cache::made_bytes() as the last full collection began
 			bool dom_gc_hook = false;
 			std::weak_ptr<element> frame_element;
@@ -1382,6 +1395,7 @@ namespace yurba::html::js
 			global hook_fn;            // __yhHook(name, ...args)
 			global fast_fallbacks;     // __yhFastFallbacks: the functions the native members replaced (30-fast.js)
 			global list_parts;         // __yhLists: the lists' prototypes and dom.js's listNodes()
+			global custom_changed;     // __yhCustomChanged(el, name, old, value): calls an element's attributeChangedCallback
 			global document_obj;       // this window's document object: the root element's parentNode
 			string_cache attr_strings; // the native members' attribute texts
 			global frame_window_fn;    // __yhFrameWindow(iframe, indexed): its window, without the page's contentWindow getter
@@ -1447,8 +1461,8 @@ namespace yurba::html::js
 			std::vector<element::ptr> named_pending;
 			bool named_pending_overflow = false;
 
-			// data-* attributes that scripts keep asking for with [name="value"]: value -> elements. Kept with the named
-			// index; an entry may be stale, so the selector is still matched.
+			// data-* attributes that scripts keep asking for with [name="value"]: value -> elements. An entry may be stale, so
+			// the selector is still matched.
 			struct attr_index
 			{
 					std::string name;
@@ -1458,7 +1472,11 @@ namespace yurba::html::js
 			std::vector<attr_index> attr_indexes;
 			std::vector<std::pair<std::string, int>> attr_asked; // how often, before a name gets its index
 			int attr_added = 0;                                  // since the last full walk
+			bool attr_walk = false;                              // the next use walks the whole document
+			std::vector<std::weak_ptr<element>> attr_pending;    // came into the document since the last use
 			void index_attr(attr_index& index, const element::ptr& el, const std::string& text);
+			void index_attrs(const element::ptr& root);
+			void update_attr_indexes();
 			// false: this name has no index
 			bool attr_candidates(const std::string& name, const std::string& text, std::vector<element::ptr>& out);
 
@@ -1584,6 +1602,9 @@ namespace yurba::html::js
 
 			static bool hidden(const element* el);
 
+			// of an element the engine makes for itself
+			static bool internal_tag(string_id tag) { return tag >= __tag_before_ && tag <= __tag_backdrop_; }
+
 			element::ptr frame_at(uint32_t index);
 
 			element::ptr document_named(const std::string& key);
@@ -1604,16 +1625,23 @@ namespace yurba::html::js
 
 			// V8 sees only the small wrappers, not the elements behind them, so it collected dropped elements in batches of
 			// 200k-1M (100-700 MB of them between two collections), each going through fresh allocator pages. Here the
-			// elements made on this thread since the last full collection count: past a budget of max(64 MB, the elements
-			// kept through it), as V8 grows its own heap, they go to the root frame's isolate as external memory, and V8
-			// collects. The page thread's cell_cache keeps such a batch for the next one.
+			// elements made on this thread since the last full collection count: past a budget of max(a fixed part, the
+			// elements kept through it), as V8 grows its own heap, they go to the root frame's isolate as external memory, and
+			// V8 collects. The page thread's cell_cache keeps such a batch for the next one.
+			// The fixed part is smallest where marking holds nothing up (dom_point), and largest inside a script.
 			// Neither the live bytes (cppgc frees the dropped elements a sweep after the collection, so V8 took them for
 			// live memory and raised its limit after each collection: 52, 58, 78 ... 417 MB) nor every allocation (V8's
 			// limit for external memory that falls back to 0 is about 16 MB: a collection every 40k elements, 30 ms).
 			// gc_prologue takes the report back as a full collection begins.
 			static inline thread_local uint64_t t_dom_seen = 0;
 			static void dom_gc_prologue(v8::Isolate* iso, v8::GCType, v8::GCCallbackFlags, void* data);
-			void report_dom_memory();
+			enum class dom_point
+			{
+				script,
+				between, // two tasks
+				pause,   // no task is due soon
+			};
+			void report_dom_memory(dom_point at = dom_point::script);
 
 			value wrap(const element::ptr& el);
 
@@ -1726,6 +1754,60 @@ namespace yurba::html::js
 					bool all;
 					std::vector<element::ptr> found;
 			};
+
+			// What querySelectorAll('.x') found under an element, in tree order. It outlives tasks and changes: a found element
+			// may have left or lost the class since, but none came in while the list is fresh.
+			// The home outlives changes: all elements of the class that are under the root are under the home too, no home:
+			// there are none.
+			struct class_list
+			{
+					std::weak_ptr<element> root;
+					string_id name = empty_id;
+					bool fresh = false;
+					int wasted = 0; // times in a row it was made and not used
+					std::vector<std::weak_ptr<element>> found;
+					// what the script got, until an element leaves or loses the class, or the next task: it holds the elements
+					v8::Global<v8::Array> answer;
+					bool homed = false;
+					std::weak_ptr<element> home;
+					unsigned long_walks = 0; // walks past many elements
+
+					// a weak pointer keeps the memory of its element
+					void stale()
+					{
+						answer.Reset();
+						fresh = false;
+						found.clear();
+					}
+
+					void end()
+					{
+						stale();
+						homed = false;
+						home.reset();
+					}
+			};
+
+			std::vector<class_list> class_lists;
+			// child_generation without the changes that note_classes() was told of: another one ends all lists
+			uint32_t class_generation = 0;
+			uint32_t noted_children = 0;
+			class_list* kept_classes(const element::ptr& root, string_id name);
+			class_list& make_class_list(const element::ptr& root, string_id name);
+			// the home of a homed list, null when it isn't under the root or nothing under it can be found
+			static element::ptr home_of(const class_list& list, const element* root);
+			// added got the class, or came in with elements that have it
+			static void widen_home(class_list& list, const element* added);
+			// a query walked past many elements: finds the home when that happens again
+			void note_long_walk(const element::ptr& root, string_id name);
+			// a subtree came into the document
+			void note_classes(const element::ptr& root);
+			void note_class_change(const element::ptr& el, const id_list& old);
+			// a subtree left its parent
+			void note_classes_gone(const element::ptr& root);
+			void forget_class_answers();
+			// the list that answers querySelectorAll(q) of el: q is one class and nothing else
+			class_list* class_answer(const element::ptr& el, const query_text& q, int32_t scope);
 
 			std::vector<cached_query> query_cache;
 			std::vector<std::pair<const element*, child_list::const_iterator>> query_walk; // query()'s stack, kept for its memory
@@ -2484,8 +2566,10 @@ namespace yurba::html::js
 			static bool plain_subtree(const element* el, bool scripts, bool custom, int& budget, std::vector<element*>* styles = nullptr);
 			// plain_subtree() for a node on its way into the document, under parent; custom: custom elements may be in it
 			bool plain_insert(const element* parent, const element* node, std::vector<element*>& styles, bool custom = false) const;
-			// Inserts a node without a parent where dom.js has nothing to add (but the reactions of custom elements, with
-			// custom). False: nothing was done.
+			// a node without a parent, or one that dom.js has nothing to do for when it leaves its parent
+			bool plain_move(const element::ptr& node);
+			// Inserts a node where dom.js has nothing to add (but the reactions of custom elements, with custom). False:
+			// nothing was done.
 			bool insert_plain(const context& cx, const element::ptr& parent, const element::ptr& node, const element::ptr& ref,
 			                  const value& wrapper, bool custom, value& result);
 			static std::vector<element::ptr> custom_candidates(const element::ptr& el);
@@ -2501,6 +2585,27 @@ namespace yurba::html::js
 			template<bool WithRef>
 			static bool fast_insert(const fast_call& c, node_data* nd);
 			static bool fast_append(const fast_call& c, node_data* nd);
+			static bool fast_replace_children(const fast_call& c, node_data* nd);
+			// The arguments, all of them nodes, at the end of nd's element or (replace) in place of its children. False: nothing
+			// was done.
+			static bool put_nodes(const fast_call& c, node_data* nd, bool replace);
+			// a node of put_nodes() goes from where it is to the end of the fragment to; wrapper is the node's
+			void take_node(const context& cx, const element::ptr& to, const element::ptr& node, const value& wrapper);
+			void remove_children(const element::ptr& parent);
+			void write_markup(const element::ptr& parent, const std::string& html);
+
+			// Elements whose innerHTML was written, while no script could have looked at them since; of root_frame
+			struct late_markup
+			{
+					impl* home;
+					element::ptr parent;
+					v8::Global<v8::String> html; // it waits, and the element is empty; none: the element has its content
+			};
+
+			std::vector<late_markup> late_writes;
+			// false: the caller writes it now
+			bool put_off_markup(const context& cx, const element::ptr& parent, const value& html);
+			static void land_markup(void* root);
 			static bool fast_query_selector(const fast_call& c, node_data* nd);
 
 			template<bool Self>
@@ -2510,13 +2615,22 @@ namespace yurba::html::js
 			static bool fast_set_data(const fast_call& c, node_data* nd);
 
 			static bool fast_remove_attribute(const fast_call& c, node_data* nd);
+			static bool fast_set_attribute(const fast_call& c, node_data* nd);
+
+			// the observedAttributes of each custom element, by its name
+			std::unordered_map<string_id, std::vector<std::string>> custom_observed;
+			static value n_custom_observed(const args& in);
+			static bool shadow_only(const element* host);
 			static bool fast_checked(const fast_call& c, node_data* nd);
 			static bool fast_set_checked(const fast_call& c, node_data* nd);
 			static value n_change_class(const args& in);
 
-			template<fast_body F>
+			// Quiet: as jsb::native_trampoline's
+			template<fast_body F, bool Quiet = false>
 			static void fast_member(const v8::FunctionCallbackInfo<v8::Value>& info)
 			{
+				if constexpr(!Quiet) jsb::finish_late();
+
 				v8::Local<v8::Value> recv = info.This();
 				if(recv->IsObject())
 				{
@@ -2532,6 +2646,7 @@ namespace yurba::html::js
 			template<fast_body F>
 			static void fast_any(const v8::FunctionCallbackInfo<v8::Value>& info)
 			{
+				jsb::finish_late();
 				if(F(fast_call{info, info.GetIsolate(), {}}, nullptr)) return;
 				fast_fallback(info);
 			}
@@ -2816,6 +2931,7 @@ namespace yurba::html::js
 			static value n_activate_styles(const args& in);
 
 			static value n_tree_scope(const args& in);
+			static value n_slotted_in(const args& in);
 
 			static value n_shadow_mark(const args& in);
 
@@ -3090,6 +3206,7 @@ namespace yurba::html::js
 			value file_infos(const context& c, const std::vector<std::string>& paths, bool expand);
 
 			static value n_choose_files(const args& in);
+			static value n_choose_color(const args& in);
 
 			static value n_print(const args& in);
 
@@ -3316,6 +3433,7 @@ namespace yurba::html::js
 			static value n_scroll_element(const args& in);
 
 			static std::string color_string(const web_color& c);
+			static std::string own_control_computed(const element::ptr& el, const std::string& prop);
 
 			static std::string px_string(float v);
 

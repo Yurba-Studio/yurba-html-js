@@ -461,6 +461,9 @@
       const d = getOwn(o, k);
       if (!d || d.enumerable || !d.configurable) continue;
 
+      // the Array methods a list has for our own code; 27-conform lists the ones Chrome has
+      if (d.value !== undefined && d.value === Array.prototype[k]) continue;
+
       if (typeof d.value === 'function' || d.get || d.set || typeof d.value === 'number') {
         d.enumerable = true;
         Object.defineProperty(o, k, d);

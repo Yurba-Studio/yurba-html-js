@@ -1,4 +1,5 @@
 #include "js_engine_impl.h"
+#include <bit>
 #include <yurba/html/url.h>
 
 namespace yurba::html::js
@@ -160,6 +161,7 @@ namespace yurba::html::js
 			slot.str.Reset();
 			slot.query = {};
 		}
+		forget_class_answers();
 	}
 
 	bool engine::impl::has_image(const element::ptr& el)
@@ -196,11 +198,225 @@ namespace yurba::html::js
 		return (document_named_lengths & length_bit(length)) != 0;
 	}
 
+	auto engine::impl::kept_classes(const element::ptr& root, string_id name) -> class_list*
+	{
+		if(const uint32_t now = child_generation - noted_children; class_generation != now)
+		{
+			class_generation = now;
+			for(auto& list : class_lists)
+				list.end();
+		}
+
+		for(auto& list : class_lists)
+		{
+			if(list.name == name && list.root.lock() == root) return &list;
+		}
+		return nullptr;
+	}
+
+	auto engine::impl::make_class_list(const element::ptr& root, string_id name) -> class_list&
+	{
+		const size_t max_lists = 8;
+		if(class_lists.size() >= max_lists) class_lists.erase(class_lists.begin());
+		return class_lists.emplace_back(class_list{.root = root, .name = name});
+	}
+
+	static bool is_under(const element* el, const element* root)
+	{
+		while(el && el != root)
+			el = el->parent_ptr();
+		return el != nullptr;
+	}
+
+	element::ptr engine::impl::home_of(const class_list& list, const element* root)
+	{
+		element::ptr home = list.home.lock();
+		for(const element* up = home.get(); up != root; up = up->parent_ptr())
+		{
+			if(!up || hidden(up)) return nullptr;
+		}
+		return home;
+	}
+
+	void engine::impl::widen_home(class_list& list, const element* added)
+	{
+		const element::ptr root = list.root.lock();
+		if(!root) return list.end();
+
+		if(is_under(root.get(), added))
+		{
+			list.home = root;
+			return;
+		}
+
+		const element* parent = added->parent_ptr();
+		if(!is_under(parent, root.get())) return;
+
+		// a home that left the root has no element of it; it is looked through when it comes back
+		const element::ptr home = list.home.lock();
+		const element* up = is_under(home.get(), root.get()) ? home.get() : parent;
+		while(!is_under(parent, up))
+			up = up->parent_ptr();
+		list.home = std::const_pointer_cast<element>(up->shared_from_this());
+	}
+
+	void engine::impl::note_long_walk(const element::ptr& root, string_id name)
+	{
+		class_list* list = kept_classes(root, name);
+		if(!list) list = &make_class_list(root, name);
+
+		// a home that turned out too wide is looked for again, each time after twice as many walks
+		if(++list->long_walks < 2 || !std::has_single_bit(list->long_walks)) return;
+
+		list->homed = true;
+		list->home.reset();
+
+		auto look = [&](const auto& again, const element* e) -> void
+		{
+			for(const auto& child : e->children())
+			{
+				const html_tag* tag = child->as_html_tag();
+				if(!tag) continue;
+
+				if(std::ranges::contains(tag->classes(), name))
+					widen_home(*list, tag); // with all that is under it
+				else
+					again(again, tag);
+			}
+		};
+		look(look, root.get());
+	}
+
+	void engine::impl::note_classes(const element::ptr& root)
+	{
+		if(class_lists.empty() || !root->as_html_tag()) return;
+
+		uint32_t open = 0; // the lists that a class in the subtree would change
+		for(size_t i = 0; i < class_lists.size(); i++)
+		{
+			const class_list& list = class_lists[i];
+			bool at_home = !list.homed;
+			if(!at_home)
+			{
+				const element::ptr home = list.home.lock();
+				at_home = home && is_under(root->parent_ptr(), home.get());
+			}
+			if(list.fresh || !at_home) open |= 1u << i;
+		}
+		if(open == 0) return;
+
+		auto look = [&](const auto& again, const element* e) -> void
+		{
+			const html_tag* tag = e->as_html_tag();
+			if(!tag) return;
+
+			for(string_id name : tag->classes())
+			{
+				for(size_t i = 0; i < class_lists.size(); i++)
+				{
+					class_list& list = class_lists[i];
+					if((open >> i & 1) == 0 || list.name != name) continue;
+
+					open &= ~(1u << i);
+					list.stale();
+					if(list.homed) widen_home(list, root.get());
+				}
+			}
+
+			for(const auto& child : e->children())
+			{
+				if(open == 0) return;
+				again(again, child.get());
+			}
+		};
+		look(look, root.get());
+	}
+
+	void engine::impl::note_class_change(const element::ptr& el, const id_list& old)
+	{
+		for(auto& list : class_lists)
+		{
+			if(!list.fresh && !list.homed) continue;
+
+			const bool has = std::ranges::contains(el->as_html_tag()->classes(), list.name);
+			if(has == std::ranges::contains(old, list.name)) continue;
+
+			if(!has)
+			{
+				list.answer.Reset();
+				continue;
+			}
+
+			list.stale();
+			if(list.homed) widen_home(list, el.get());
+		}
+	}
+
+	void engine::impl::note_classes_gone(const element::ptr& root)
+	{
+		auto answered = [](const class_list& list)
+		{
+			return !list.answer.IsEmpty();
+		};
+		int left = static_cast<int>(std::ranges::count_if(class_lists, answered));
+		if(left == 0) return;
+
+		auto look = [&](const auto& again, const element* e) -> void
+		{
+			const html_tag* tag = e->as_html_tag();
+			if(!tag) return;
+
+			for(string_id name : tag->classes())
+			{
+				for(auto& list : class_lists)
+				{
+					if(list.name != name || !answered(list)) continue;
+					list.answer.Reset();
+					left--;
+				}
+			}
+
+			for(const auto& child : e->children())
+			{
+				if(left == 0) return;
+				again(again, child.get());
+			}
+		};
+		look(look, root.get());
+	}
+
+	void engine::impl::forget_class_answers()
+	{
+		for(auto& list : class_lists)
+			list.answer.Reset();
+	}
+
+	auto engine::impl::class_answer(const element::ptr& el, const query_text& q, int32_t scope) -> class_list*
+	{
+		if(class_lists.empty() || scope >= 0 || q.list->size() != 1 || q.list->front()->has_left() || doc->has_shadow_trees())
+			return nullptr;
+
+		const css_element_selector& only = q.list->front()->right();
+		if(only.m_tag != star_id || only.m_attrs.size() != 1 || only.m_attrs[0].type != select_class) return nullptr;
+
+		class_list* list = kept_classes(el, only.m_attrs[0].name);
+		return list && list->fresh && connected(el) ? list : nullptr;
+	}
+
 	void engine::impl::note_tree(const element::ptr& root)
 	{
+		const size_t max_pending = 512;
+		if(!attr_indexes.empty() && !attr_walk && root)
+		{
+			if(attr_pending.size() < max_pending)
+				attr_pending.push_back(root);
+			else
+				attr_walk = true;
+		}
+
 		if(named_generation == UINT32_MAX || named_pending_overflow || !root) return;
 
-		if(named_pending.size() >= 512)
+		if(named_pending.size() >= max_pending)
 		{
 			named_pending_overflow = true;
 			named_pending.clear();
@@ -308,7 +524,52 @@ namespace yurba::html::js
 		list.push_back(el);
 
 		// the entries of dropped elements hold their memory until the next full walk
-		if(++attr_added > 4096) named_pending_overflow = true;
+		if(++attr_added > 4096) attr_walk = true;
+	}
+
+	void engine::impl::index_attrs(const element::ptr& root)
+	{
+		// the tree doesn't change here: the pointers are to its own
+		std::vector<const element::ptr*> stack{&root};
+		while(!stack.empty())
+		{
+			const element::ptr& el = *stack.back();
+			stack.pop_back();
+
+			const html_tag* tag = el->as_html_tag();
+			if(tag && !tag->attrs().empty())
+			{
+				for(auto& index : attr_indexes)
+				{
+					if(const char* text = el->get_attr(index.name.c_str())) index_attr(index, el, text);
+				}
+			}
+
+			for(const auto& child : el->children())
+				stack.push_back(&child);
+		}
+	}
+
+	void engine::impl::update_attr_indexes()
+	{
+		if(!attr_walk)
+		{
+			std::vector<std::weak_ptr<element>> pending;
+			pending.swap(attr_pending);
+			for(const auto& w : pending)
+			{
+				if(const element::ptr root = w.lock(); root && connected(root)) index_attrs(root);
+			}
+			if(!attr_walk) return;
+		}
+
+		attr_pending.clear();
+		for(auto& index : attr_indexes)
+			index.by_value.clear();
+
+		index_attrs(doc->root());
+		attr_added = 0;
+		attr_walk = false;
 	}
 
 	bool engine::impl::attr_candidates(const std::string& name, const std::string& text, std::vector<element::ptr>& out)
@@ -317,7 +578,7 @@ namespace yurba::html::js
 		if(it == attr_indexes.end())
 		{
 			const size_t max_names = 4;
-			const int min_asked = 4;
+			const int min_asked = 2;
 			if(attr_indexes.size() >= max_names) return false;
 
 			auto asked = std::ranges::find(attr_asked, name, &std::pair<std::string, int>::first);
@@ -330,14 +591,11 @@ namespace yurba::html::js
 			if(++asked->second < min_asked) return false;
 
 			attr_indexes.push_back({name, {}});
-			update_named_index(true);
+			attr_walk = true;
 			it = std::prev(attr_indexes.end());
 		}
-		else
-		{
-			update_named_index();
-		}
 
+		update_attr_indexes();
 		if(auto found = it->by_value.find(text); found != it->by_value.end())
 		{
 			for(const auto& e : found->second)
@@ -362,11 +620,6 @@ namespace yurba::html::js
 			if(el->is_text() || el->is_comment()) continue;
 
 			const bool has_attrs = !el->attributes().empty();
-			for(auto& index : attr_indexes)
-			{
-				if(const char* text = el->get_attr(index.name.c_str())) index_attr(index, el, text);
-			}
-
 			if(has_attrs && !hidden(el))
 			{
 				if(el->id() != empty_id)
@@ -427,11 +680,8 @@ namespace yurba::html::js
 		named_pending_overflow = false;
 		named_generation = tree_generation;
 		doc_items_check = true;
-		for(auto& index : attr_indexes)
-			index.by_value.clear();
 
 		index_subtree(doc->root(), false);
-		attr_added = 0;
 		named_pending_overflow = false;
 	}
 
@@ -478,11 +728,7 @@ namespace yurba::html::js
 
 	bool engine::impl::hidden(const element* el)
 	{
-		string_id tag = el->tag();
-		return el->is_anonymous() || tag == __tag_before_ || tag == __tag_after_ || tag == __tag_placeholder_ || tag == __tag_field_text_ ||
-		       tag == __tag_select_arrow_ || tag == __tag_backdrop_ || tag == __tag_slider_track_ || tag == __tag_slider_gap_ ||
-		       tag == __tag_slider_thumb_ || tag == __tag_first_line_ || tag == __tag_meter_inner_ || tag == __tag_meter_bar_ ||
-		       tag == __tag_meter_value_ || tag == __tag_meter_native_bar_ || tag == __tag_meter_native_value_;
+		return el->is_anonymous() || internal_tag(el->tag());
 	}
 
 	element::ptr engine::impl::frame_at(uint32_t index)
@@ -651,12 +897,14 @@ namespace yurba::html::js
 		const int64_t reported = root->dom_reported;
 
 		root->dom_reported = 0;
+		root->dom_told = 0;
+		root->dom_frame_left = false;
 		root->dom_made_at_gc = html::cell_cache::made_bytes();
 
 		if(reported) iso->AdjustAmountOfExternalAllocatedMemory(-reported);
 	}
 
-	void engine::impl::report_dom_memory()
+	void engine::impl::report_dom_memory(dom_point at)
 	{
 		static const bool off = []
 		{
@@ -665,11 +913,13 @@ namespace yurba::html::js
 		}();
 
 		const uint64_t made = html::cell_cache::made_bytes();
-		if(made - t_dom_seen < (1u << 20) || off) return;
-
-		t_dom_seen = made;
+		if((at == dom_point::script && made - t_dom_seen < (1u << 20)) || off) return;
 
 		impl* root = root_frame ? root_frame : this;
+		if(at == dom_point::script)
+			t_dom_seen = made;
+		else if(!root->dom_gc_hook)
+			return;
 		if(!root->own_rt) return;
 
 		v8::Isolate* iso = root->own_rt->isolate();
@@ -685,20 +935,26 @@ namespace yurba::html::js
 		const int64_t since = (int64_t) (made - root->dom_made_at_gc);
 		const int64_t kept = std::max<int64_t>(0, html::cell_cache::live_bytes() - since);
 
-		static const int64_t base = []
+		// MB: in a script, between tasks, in a pause, after a frame left
+		static const std::array<int, 4> limits = []
 		{
-			const char* v = getenv("YURBA_HTML_JS_DOM_BUDGET_MB");
-			return (int64_t) (v ? atoi(v) : 64) << 20;
+			std::array<int, 4> mb{96, 64, 32, 16};
+			if(const char* v = getenv("YURBA_HTML_JS_DOM_BUDGET_MB")) sscanf_s(v, "%d,%d,%d,%d", &mb[0], &mb[1], &mb[2], &mb[3]);
+			return mb;
 		}();
 
-		const int64_t budget = std::max<int64_t>(base, kept);
+		int64_t budget = std::max<int64_t>((int64_t) limits[(size_t) at] << 20, kept);
+		if(at != dom_point::script && root->dom_frame_left) budget = std::min<int64_t>(budget, (int64_t) limits[3] << 20);
 
 		// once past the budget, and again for each further budget's worth if V8 hasn't collected yet
-		if(since < root->dom_reported + budget) return;
+		if(since < root->dom_told + budget) return;
+
+		// V8 starts marking for no less than this
+		const int64_t change = std::max<int64_t>(since - root->dom_told, (int64_t) v8::internal::Internals::kExternalAllocationSoftLimit);
 
 		// the count first: past V8's limit the call itself collects, and gc_prologue takes it back in there
-		const int64_t change = since - root->dom_reported;
-		root->dom_reported = since;
+		root->dom_told = since;
+		root->dom_reported += change;
 		iso->AdjustAmountOfExternalAllocatedMemory(change);
 	}
 
@@ -716,15 +972,12 @@ namespace yurba::html::js
 		v8::Local<v8::ObjectTemplate> tmpl = ctor_for(el);
 		if(tmpl.IsEmpty()) return value::exception();
 
-		auto* nd = new node_data(el);
-		value obj = nodes->create_from(c, tmpl, nd);
-		if(obj.is_exception())
-		{
-			delete nd;
-			return obj;
-		}
+		value obj;
+		auto* nd = nodes->create_with_data<node_data>(c, tmpl, obj, el);
+		if(!nd) return value::exception();
 
 		el->set_script_data(nd);
+		if(!jsb::wrapper_class::marking(nd)) return obj;
 
 		if(const element* parent = el->parent_ptr(); parent && parent->script_data())
 			jsb::wrapper_class::link(c, static_cast<node_data*>(parent->script_data()), nd);
@@ -745,7 +998,8 @@ namespace yurba::html::js
 	// call after removing the child: a wrapper freed here finalizes and drops existing links
 	void engine::impl::unlink(const element::ptr& parent, const element::ptr& child)
 	{
-		doc->nodes_removed();
+		doc->nodes_removed(child.get());
+		note_classes_gone(child);
 		if(parent->script_data() && child->script_data()) jsb::wrapper_class::unlink(cx(), data_of(parent), data_of(child));
 		if(!media.empty()) media_unlinked(child);
 		if(!child_frames.empty()) frames_unlinked(child);
@@ -818,8 +1072,6 @@ namespace yurba::html::js
 			// nd takes the one that has waited longest
 			std::swap(nd->el, t_dropped.items[t_dropped.at++ % t_dropped.items.size()]);
 		}
-
-		delete nd;
 	}
 
 	void engine::impl::node_links(jsb::wrapper_base* d, void (*fn)(jsb::wrapper_base* other, void* arg), void* arg)
@@ -1117,6 +1369,7 @@ namespace yurba::html::js
 			if(!first) hold_styles();
 
 			query_cache.clear();
+			forget_class_answers();
 
 			if(first || root_frame != this)
 			{
@@ -1173,10 +1426,12 @@ namespace yurba::html::js
 
 	void engine::impl::end_task()
 	{
+		jsb::finish_late();
 		if(--depth > 0) return;
 
 		report_dom_memory();
 		run_jobs();
+		jsb::finish_late();
 
 		if(!detached_images.empty()) load_detached_images();
 		if(!media_removed.empty()) pause_removed_media();
@@ -1282,7 +1537,7 @@ namespace yurba::html::js
 
 	auto engine::impl::engine_of(const element::ptr& el) -> impl*
 	{
-		if(root_frame == this && child_frames.empty()) return this;
+		if((root_frame == this && child_frames.empty()) || el->in_document(doc)) return this;
 
 		const auto d = el->get_document();
 		if(!d || d == doc || !root_frame) return this;

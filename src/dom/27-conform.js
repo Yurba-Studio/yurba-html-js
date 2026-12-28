@@ -659,8 +659,7 @@
     // the listing functions, each still V8's own underneath (its frame and errors stay)
     const hiddenOf = (o) => (o !== null && (typeof o === 'object' || typeof o === 'function') ? o[hiddenKey] : undefined);
 
-    // a NodeList, HTMLCollection or StyleSheetList of ours that is an Array keeps its length to itself: Chrome's
-    // collections have it on the prototype (lh.collectionProtos)
+    // a list that isn't live has a length of its own (01-core staticList); Chrome's have it on the prototype
     const strip = (o, keys) => {
       const h = hiddenOf(o);
       const coll = lh.collectionProtos !== undefined && o !== null && typeof o === 'object' && lh.collectionProtos.has(protoOf(o));

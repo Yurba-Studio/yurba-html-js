@@ -204,6 +204,9 @@
           if (!m) handlerValues.set(this, (m = {}));
 
           m[k] = typeof v === 'function' || (v !== null && typeof v === 'object') ? v : null;
+
+          // a dispatch asks only the nodes with a slot for their handler
+          lh.handlerSlot(this, k.slice(2), m[k] !== null);
         }
       }, k).set : undefined;
 

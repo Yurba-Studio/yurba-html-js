@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <emmintrin.h>
 #include <memory>
 #include <optional>
 #include <string>
@@ -24,6 +25,23 @@ namespace yurba::html::js
 	{
 		class context;
 		class runtime;
+
+		// work put off until something may look at what it does: a native that isn't quiet, C++ after a script
+		struct late_work
+		{
+				void (*run)(void* arg) = nullptr;
+				void* arg = nullptr;
+		};
+
+		inline constinit thread_local late_work t_late;
+
+		__forceinline void finish_late()
+		{
+			if(!t_late.run) return;
+
+			const late_work work = std::exchange(t_late, {});
+			work.run(work.arg);
+		}
 
 		// slot 0 belongs to the debugger
 		constexpr int k_context_opaque_slot = 1;
@@ -253,6 +271,96 @@ namespace yurba::html::js
 					return result->IsNull() ? 0 : 1;
 				}
 
+				// Latin-1 to UTF-8 in place, from the end: a byte above 0x7f becomes two
+				static void widen_latin1(std::string& text)
+				{
+					size_t from = text.size();
+					size_t more = 0;
+					for(const char ch : text)
+						more += static_cast<unsigned char>(ch) >> 7;
+
+					text.resize(from + more);
+
+					for(size_t to = text.size(); from != to;)
+					{
+						const auto ch = static_cast<unsigned char>(text[--from]);
+						if(ch < 0x80)
+						{
+							text[--to] = static_cast<char>(ch);
+							continue;
+						}
+
+						text[--to] = static_cast<char>(0x80 | (ch & 0x3f));
+						text[--to] = static_cast<char>(0xc0 | (ch >> 6));
+					}
+				}
+
+				// room for from[0, n) in UTF-8: exact but for surrogate pairs, which take two bytes less
+				static size_t utf8_room(const uint16_t* from, size_t n)
+				{
+					size_t more = 0;
+					for(size_t i = 0; i < n; i++)
+						more += static_cast<size_t>(from[i] >= 0x80) + static_cast<size_t>(from[i] >= 0x800);
+
+					return n + more;
+				}
+
+				// a surrogate without its pair becomes U+FFFD; returns the length written
+				static size_t write_utf8(const uint16_t* from, size_t n, char* to)
+				{
+					char* const start = to;
+					const __m128i above_ascii = _mm_set1_epi16(static_cast<short>(0xFF80));
+
+					for(size_t i = 0; i < n;)
+					{
+						if(from[i] < 0x80 && n - i >= 8)
+						{
+							const __m128i eight = _mm_loadu_si128(reinterpret_cast<const __m128i*>(from + i));
+							if(_mm_movemask_epi8(_mm_cmpeq_epi16(_mm_and_si128(eight, above_ascii), _mm_setzero_si128())) == 0xFFFF)
+							{
+								_mm_storel_epi64(reinterpret_cast<__m128i*>(to), _mm_packus_epi16(eight, eight));
+								to += 8;
+								i += 8;
+								continue;
+							}
+						}
+
+						uint32_t c = from[i++];
+						if(c < 0x80)
+						{
+							*to++ = static_cast<char>(c);
+							continue;
+						}
+
+						if(c < 0x800)
+						{
+							*to++ = static_cast<char>(0xC0 | (c >> 6));
+							*to++ = static_cast<char>(0x80 | (c & 0x3F));
+							continue;
+						}
+
+						if(c >= 0xD800 && c < 0xE000)
+						{
+							if(c < 0xDC00 && i < n && from[i] >= 0xDC00 && from[i] < 0xE000)
+							{
+								c = 0x10000 + ((c - 0xD800) << 10) + (from[i++] - 0xDC00);
+								*to++ = static_cast<char>(0xF0 | (c >> 18));
+								*to++ = static_cast<char>(0x80 | ((c >> 12) & 0x3F));
+								*to++ = static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+								*to++ = static_cast<char>(0x80 | (c & 0x3F));
+								continue;
+							}
+							c = 0xFFFD;
+						}
+
+						*to++ = static_cast<char>(0xE0 | (c >> 12));
+						*to++ = static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+						*to++ = static_cast<char>(0x80 | (c & 0x3F));
+					}
+
+					return static_cast<size_t>(to - start);
+				}
+
 				// Conversions leave exceptions pending.
 				std::string to_string(const value& x) const
 				{
@@ -263,34 +371,40 @@ namespace yurba::html::js
 					else if(!val->ToString(m_ctx).ToLocal(&s))
 						return {};
 
-					// short one-byte text (attribute names and values, tags, selectors): one copy, no pass to measure its
-					// UTF-8 length first; Latin-1 above 0x7f is two bytes in UTF-8 and takes the general path
+					// one-byte text (names, selectors, markup): one copy, no pass to measure its UTF-8 length first
 					if(s->IsOneByte())
 					{
-						const uint32_t len = static_cast<uint32_t>(s->Length());
-						if(len <= 256)
-						{
-							std::string ret(len, '\0');
-							if(len) s->WriteOneByte(m_iso, 0, len, reinterpret_cast<uint8_t*>(ret.data()));
+						std::string ret;
+						ret.resize_and_overwrite(static_cast<size_t>(s->Length()),
+						                         [&](char* to, size_t len)
+						                         {
+													 if(len)
+														 s->WriteOneByte(m_iso, 0, static_cast<uint32_t>(len),
+								                                         reinterpret_cast<uint8_t*>(to));
+													 return len;
+												 });
 
-							bool ascii = true;
-							for(char ch : ret)
-							{
-								if(static_cast<unsigned char>(ch) >= 0x80)
-								{
-									ascii = false;
-									break;
-								}
-							}
+						unsigned char all = 0;
+						for(const char ch : ret)
+							all |= static_cast<unsigned char>(ch);
 
-							if(ascii) return ret;
-						}
+						if(all >= 0x80) widen_latin1(ret);
+						return ret;
 					}
 
-					size_t n = s->Utf8Length(m_iso);
-					std::string ret(n, '\0');
-					if(n) s->WriteUtf8(m_iso, ret.data(), n, v8::String::WriteFlags::kReplaceInvalidUtf8);
+					std::string ret;
+					const v8::String::ValueView chars(m_iso, s);
+					// flat, it may turn out to be a one-byte string
+					if(chars.is_one_byte())
+					{
+						ret.assign(reinterpret_cast<const char*>(chars.data8()), chars.length());
+						widen_latin1(ret);
+						return ret;
+					}
 
+					const uint16_t* const from = chars.data16();
+					const size_t n = chars.length();
+					ret.resize_and_overwrite(utf8_room(from, n), [&](char* to, size_t) { return write_utf8(from, n, to); });
 					return ret;
 				}
 
@@ -525,7 +639,9 @@ namespace yurba::html::js
 					for(int i = 0; i < argc; i++)
 						raw[i] = v(argv[i]);
 
-					return value(f.As<v8::Function>()->Call(m_ctx, v(this_val), argc, raw));
+					value ret(f.As<v8::Function>()->Call(m_ctx, v(this_val), argc, raw));
+					finish_late();
+					return ret;
 				}
 
 				value throw_type_error(const char* fmt, ...) const
@@ -693,9 +809,12 @@ namespace yurba::html::js
 
 		using native_fn = value (*)(const args&);
 
-		template<native_fn F>
+		// Quiet: it neither shows a script what is in an element nor depends on it
+		template<native_fn F, bool Quiet = false>
 		void native_trampoline(const v8::FunctionCallbackInfo<v8::Value>& info)
 		{
+			if constexpr(!Quiet) finish_late();
+
 			v8::Isolate* iso = info.GetIsolate();
 			args a{context(iso, iso->GetCurrentContext()), info.Length(), &info};
 
@@ -703,11 +822,11 @@ namespace yurba::html::js
 			if(!r.is_exception() && !r.local().IsEmpty()) info.GetReturnValue().Set(r.local());
 		}
 
-		template<native_fn F>
+		template<native_fn F, bool Quiet = false>
 		value new_function(const context& cx, const char* name, int length)
 		{
 			v8::Local<v8::Function> fn;
-			if(!v8::Function::New(cx.raw(), native_trampoline<F>, v8::Local<v8::Value>(), length, v8::ConstructorBehavior::kThrow)
+			if(!v8::Function::New(cx.raw(), native_trampoline<F, Quiet>, v8::Local<v8::Value>(), length, v8::ConstructorBehavior::kThrow)
 			        .ToLocal(&fn))
 				return value::exception();
 
@@ -784,12 +903,12 @@ namespace yurba::html::js
 
 		struct wrapper_hooks
 		{
-				// the embedder frees the data
+				// the embedder frees the data, unless it was made by create_with_data()
 				void (*finalize)(wrapper_base* data) = nullptr;
 				void (*for_each_link)(wrapper_base* data, void (*fn)(wrapper_base* other, void* arg), void* arg) = nullptr;
 		};
 
-		class wrapper_shim final : public v8::Object::Wrappable
+		class wrapper_shim : public v8::Object::Wrappable
 		{
 			public:
 				wrapper_base* data;
@@ -798,13 +917,15 @@ namespace yurba::html::js
 
 				explicit wrapper_shim(wrapper_base* d) : data(d) {}
 
-				~wrapper_shim()
+				~wrapper_shim() { finalize(); }
+
+				void finalize()
 				{
-					if(data)
-					{
-						data->shim = nullptr;
-						if(s_hooks.finalize) s_hooks.finalize(data);
-					}
+					wrapper_base* d = std::exchange(data, nullptr);
+					if(!d) return;
+
+					d->shim = nullptr;
+					if(s_hooks.finalize) s_hooks.finalize(d);
 				}
 
 				const char* GetHumanReadableName() const override { return "Node"; }
@@ -824,6 +945,22 @@ namespace yurba::html::js
 							jv);
 					}
 				}
+		};
+
+		// with the data in it: one block instead of two
+		template<class T>
+		class wrapper_with_data final : public wrapper_shim
+		{
+			public:
+				T held;
+
+				template<class... A>
+				explicit wrapper_with_data(A&&... args) : wrapper_shim(nullptr), held(std::forward<A>(args)...)
+				{
+					data = &held;
+				}
+
+				~wrapper_with_data() { finalize(); }
 		};
 
 		class wrapper_class
@@ -902,6 +1039,24 @@ namespace yurba::html::js
 					return value(obj);
 				}
 
+				// null: an exception is pending
+				template<class T, class... A>
+				T* create_with_data(const context& cx, v8::Local<v8::ObjectTemplate> tmpl, value& ret, A&&... args) const
+				{
+					v8::Local<v8::Object> obj;
+					if(!tmpl->NewInstance(cx.raw()).ToLocal(&obj)) return nullptr;
+
+					auto* made = cppgc::MakeGarbageCollected<wrapper_with_data<T>>(m_iso->GetCppHeap()->GetAllocationHandle(),
+					                                                               std::forward<A>(args)...);
+					wrapper_shim* shim = made;
+					shim->self.Reset(m_iso, obj);
+					made->held.shim = shim;
+					v8::Object::Wrap<k_wrapper_tag>(m_iso, obj, shim);
+
+					ret = value(obj);
+					return &made->held;
+				}
+
 				value create_with(const context& cx, const value& ctor, wrapper_base* data) const
 				{
 					v8::Local<v8::Object> obj;
@@ -940,6 +1095,14 @@ namespace yurba::html::js
 				static value object(const context& cx, const wrapper_base* d)
 				{
 					return value(static_cast<wrapper_shim*>(d->shim)->self.Get(cx.isolate()));
+				}
+
+				// whether link() has anything to do
+				static bool marking(const wrapper_base* d)
+				{
+					cppgc::subtle::HeapConsistency::WriteBarrierParams params;
+					return d->shim && cppgc::subtle::HeapConsistency::GetWriteBarrierType(d->shim, params) ==
+					                      cppgc::subtle::HeapConsistency::WriteBarrierType::kMarking;
 				}
 
 				// tracing finds the links; this only covers links made during marking

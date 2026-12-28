@@ -853,14 +853,7 @@
     }
   }
 
-  function domStringList(names) {
-    const list = names.slice().sort();
-
-    defProp(list, 'contains', { value: n => list.includes(String(n)) });
-    defProp(list, 'item', { value: i => list[i] === undefined ? null : list[i] });
-
-    return list;
-  }
+  const domStringList = names => lh.domStringList(names.slice().sort());
 
   function recordsIn(records, range, reverse) {
     let start = 0;

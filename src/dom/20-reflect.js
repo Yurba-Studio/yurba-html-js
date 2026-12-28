@@ -13,7 +13,7 @@
   const defGetter = (obj, name, get, set) => defProp(obj, name, { get, set, configurable: true, enumerable: true });
   const defMethod = (obj, name, fn) => defProp(obj, name, { value: fn, writable: true, configurable: true, enumerable: true });
 
-  const { defineHandlers, handlerTypes, handlerSlot, resolveUrl, makeNodeList, serializeHTML: serialize, serializeShadow } = lh;
+  const { defineHandlers, handlerTypes, handlerSlot, resolveUrl, serializeHTML: serialize, serializeShadow } = lh;
   const inWorker = !!global.__yhWorker;
 
   const document = global.document;
@@ -895,7 +895,7 @@
     const map = P('HTMLMapElement');
     str(map, 'name');
 
-    defGetter(map, 'areas', function () { return makeNodeList([...this.querySelectorAll('area')]); });
+    defGetter(map, 'areas', function () { return lh.ownList(this, 'areas', () => [...this.querySelectorAll('area')]); });
 
     const tpl = P('HTMLTemplateElement');
     enumAttr(tpl, 'shadowRootMode', 'shadowrootmode', ['open', 'closed'], '', '');
@@ -1220,10 +1220,9 @@
     });
   }
 
-  let applets = null;
   let xmlStandalone = false;
 
-  defGetter(docProto, 'applets', function () { return applets || (applets = Object.freeze(makeNodeList([]))); });
+  defGetter(docProto, 'applets', function () { return lh.ownList(document, 'applets', () => []); });
   defGetter(docProto, 'xmlVersion', function () { return null; }, function () { });
   defGetter(docProto, 'xmlEncoding', function () { return null; });
   defGetter(docProto, 'xmlStandalone', function () { return xmlStandalone; }, function (v) { xmlStandalone = !!v; });
@@ -1250,6 +1249,8 @@
 
   // the engine's root can't be replaced, so only the current element and doctype are accepted
   defMethod(docProto, 'replaceChildren', function replaceChildren(...nodes) {
+    if (lh.xmlReplaceChildren(this, nodes)) return;
+
     const fail = (msg, name) => new DOMException(
       "Failed to execute 'replaceChildren' on 'Document': " + msg,
       name || 'HierarchyRequestError'

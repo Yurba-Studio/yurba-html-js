@@ -213,6 +213,12 @@ namespace yurba::html::js
 		return arr;
 	}
 
+	value engine::impl::n_choose_color(const args& in)
+	{
+		impl* m = self(in.cx);
+		return value::boolean(in.argc > 1 && m->h->choose_color(uint64_t(int_arg(in, 0)), in.cx.to_string(in[1])));
+	}
+
 	value engine::impl::n_choose_files(const args& in)
 	{
 		impl* m = self(in.cx);
@@ -1557,6 +1563,11 @@ namespace yurba::html::js
 		{
 			if(ri->get_scroll_view())
 			{
+				// to whole device pixels
+				const double dpr = el->device_pixel_ratio();
+				x = std::round(x * dpr) / dpr;
+				y = std::round(y * dpr) / dpr;
+
 				ri->h_scroll(pixel_t((float) x) - ri->get_scroll_left());
 				ri->v_scroll(pixel_t((float) y) - ri->get_scroll_top());
 

@@ -11,6 +11,7 @@ namespace yurba::html::js
 
 	void engine::impl::ensure_layout(bool read, bool boxes_only)
 	{
+		jsb::finish_late();
 		if(depth == 0) hold_styles();
 
 		doc->flush_paint_styles();
@@ -798,10 +799,18 @@ namespace yurba::html::js
 
 			if(const auto& sv = ri->get_scroll_view())
 			{
-				v[0] = (float) sv->get_left();
-				v[1] = (float) sv->get_top();
+				const float dpr = (float) el->device_pixel_ratio();
+				v[0] = std::round((float) sv->get_left() * dpr) / dpr;
+				v[1] = std::round((float) sv->get_top() * dpr) / dpr;
 				v[2] = v[4] + (float) (sv->get_max_h_scroll() - sv->get_min_h_scroll());
-				v[3] = v[5] + (float) sv->get_max_v_scroll();
+				v[3] += (float) sv->get_max_v_scroll();
+			}
+
+			// what scrolls in a fieldset is a box inside it: the client size has the scrollbars and the room of the legend
+			if(el->tag() == _fieldset_)
+			{
+				v[4] += (float) ri->scrollbar_v();
+				v[5] += (float) (ri->scrollbar_h() + ri->legend_room());
 			}
 		}
 

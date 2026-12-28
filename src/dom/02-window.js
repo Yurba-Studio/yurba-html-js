@@ -642,8 +642,8 @@
     }, f).set;
 
     const members = {
-      // a DOMStringList (an Array) of the origins of the frames above, nearest first
-      get ancestorOrigins() { return Reflect.construct(Array, (lh.ancestorOrigins && lh.ancestorOrigins()) || [], global.DOMStringList); },
+      // the origins of the frames above, nearest first
+      get ancestorOrigins() { return lh.domStringList((lh.ancestorOrigins && lh.ancestorOrigins()) || []); },
       get href() { return currentUrl; },
       set href(v) { navigateTo(String(v)); },
     };
@@ -6831,10 +6831,11 @@
       throw lh.bindingError(TypeError, "Failed to execute 'getComputedStyle' on 'Window': ", "parameter 1 is not of type 'Element'.");
     }
 
-    const m = pseudo == null ? null : /^::?(before|after)$/i.exec(String(pseudo).trim());
+    const m = pseudo == null ? null
+      : /^(?:::?(before|after)|::(?:file-selector-button|-webkit-file-upload-button))$/i.exec(String(pseudo).trim());
     if (!m) return computedOf(el, '_computed');
 
-    const name = m[1].toLowerCase();
+    const name = m[1] ? m[1].toLowerCase() : 'file-selector-button';
     return computedOf(el, '_computed_' + name, name);
   };
 

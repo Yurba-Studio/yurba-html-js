@@ -1066,9 +1066,10 @@ namespace yurba::html::js
 	// eventRoute(target, flags): an event's path through shadow trees, with the nodes on it that may have a listener.
 	// flags: 1 composed, 2 the arrays even when no element may have one, 4 not to the window (load).
 	// null: not a node, or one dom.js walks itself. Without a listener on any element 1 or 0 (whether the path gets to the
-	// document), or [that, event.target afterwards] when it left a shadow tree. Else [path, targets, heard]: a null in
-	// the path is the shadow root of the host after it, targets is null when all are the target, heard has the indexes
-	// to visit, the document and the window always among them.
+	// document), or [that, event.target afterwards] when it left a shadow tree. Else [path, targets, heard, handlers]: a
+	// null in the path is the shadow root of the host after it, targets is null when all are the target, heard has the
+	// indexes to visit, the document and the window always among them, handlers tells whether an element can have an on*
+	// handler no script set.
 	value engine::impl::n_event_route(const args& in)
 	{
 		impl* m = self(in.cx);
@@ -1097,16 +1098,17 @@ namespace yurba::html::js
 			return static_cast<node_data*>(e->script_data());
 		};
 
+		bool handlers = false;
 		auto may_hear = [&](element* e)
 		{
-			node_data* d = data_of(e);
-			if(d && (d->heard & node_data::k_heard)) return true;
-
-			// their on* properties are the window's or their own kind
+			// the on* properties of these tags are the window's or their own kind
 			const auto tag = e->tag();
-			if(tag == _body_ || tag == _frameset_ || tag == _video_ || tag == _audio_) return true;
+			const bool handler = tag == _body_ || tag == _frameset_ || tag == _video_ || tag == _audio_ ||
+			                     std::ranges::any_of(e->attributes(), [](const auto& a) { return a.first[0] == 'o' && a.first[1] == 'n'; });
+			handlers = handlers || handler;
 
-			return std::ranges::any_of(e->attributes(), [](const auto& a) { return a.first[0] == 'o' && a.first[1] == 'n'; });
+			node_data* d = data_of(e);
+			return handler || (d && (d->heard & node_data::k_heard));
 		};
 
 		const int flags = in.cx.to_int32(in[1]);
@@ -1203,8 +1205,8 @@ namespace yurba::html::js
 		v8::Local<v8::Value> r[] = {v8::Array::New(iso, path.data(), path.size()),
 		                            retargeted ? v8::Array::New(iso, targets.data(), targets.size()).As<v8::Value>()
 		                                       : v8::Null(iso).As<v8::Value>(),
-		                            v8::Array::New(iso, heard.data(), heard.size())};
-		return value(v8::Array::New(iso, r, 3));
+		                            v8::Array::New(iso, heard.data(), heard.size()), v8::Boolean::New(iso, handlers)};
+		return value(v8::Array::New(iso, r, 4));
 	}
 
 	// the nearest <button> or <input>, el itself among them

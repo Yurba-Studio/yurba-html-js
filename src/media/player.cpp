@@ -56,7 +56,9 @@ namespace yurba::html::js::media
 
 				static media_globals& get()
 				{
-					static media_globals g;
+					// never freed: at exit the driver would wait for its threads while Media Foundation unloads a decoder on
+					// another one, and neither ends
+					static media_globals& g = *new media_globals;
 					return g;
 				}
 		};
@@ -372,10 +374,32 @@ namespace yurba::html::js::media
 				std::mutex lock;
 				std::deque<std::string> data;
 
-				void done()
+				bool aborted = false;
+				std::string kept; // an aborted append may still read its data: kept until the next update ends
+
+				// an aborted append can end once more, during the next update: that end belongs to no update of ours
+				bool updating()
 				{
 					std::lock_guard<std::mutex> guard(lock);
-					if(!data.empty()) data.pop_front();
+					return !data.empty();
+				}
+
+				bool done()
+				{
+					std::lock_guard<std::mutex> guard(lock);
+					if(data.empty()) return false;
+
+					std::string().swap(kept);
+					if(aborted) kept = std::move(data.front());
+					aborted = false;
+					data.pop_front();
+					return true;
+				}
+
+				void abort()
+				{
+					std::lock_guard<std::mutex> guard(lock);
+					aborted = !data.empty();
 				}
 		};
 
@@ -400,12 +424,14 @@ namespace yurba::html::js::media
 					m_sink->send(html::media_ev_update_error, m_id, double(static_cast<uint32_t>(hr)));
 				}
 
-				void STDMETHODCALLTYPE OnUpdate() override { m_sink->send(html::media_ev_update, m_id, 0); }
+				void STDMETHODCALLTYPE OnUpdate() override
+				{
+					if(m_state->updating()) m_sink->send(html::media_ev_update, m_id, 0);
+				}
 
 				void STDMETHODCALLTYPE OnUpdateEnd() override
 				{
-					m_state->done();
-					m_sink->send(html::media_ev_update_end, m_id, 0);
+					if(m_state->done()) m_sink->send(html::media_ev_update_end, m_id, 0);
 				}
 		};
 
@@ -2201,7 +2227,10 @@ namespace yurba::html::js::media
 				void abort(int sb) override
 				{
 					auto it = m_buffers.find(sb);
-					if(it != m_buffers.end()) it->second.sb->Abort();
+					if(it == m_buffers.end()) return;
+
+					it->second.state->abort();
+					it->second.sb->Abort();
 				}
 
 				void set_timestamp_offset(int sb, double offset) override

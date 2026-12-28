@@ -1191,7 +1191,7 @@
 
   function baseFontSize(canvas) {
     try {
-      if (canvas && canvas.isConnected && global.getComputedStyle) {
+      if (canvas && canvas.isConnected && canvas.ownerDocument === global.document && global.getComputedStyle) {
         const v = parseFloat(global.getComputedStyle(canvas).fontSize);
         if (v > 0) return v;
       }

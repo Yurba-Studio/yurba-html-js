@@ -186,6 +186,21 @@ namespace yurba::html::js
 		return true;
 	}
 
+	namespace
+	{
+		struct canvas_batch_scope
+		{
+				document_container* container;
+
+				explicit canvas_batch_scope(document_container* c) : container(c) { container->canvas_batch(true); }
+
+				~canvas_batch_scope() { container->canvas_batch(false); }
+
+				canvas_batch_scope(const canvas_batch_scope&) = delete;
+				canvas_batch_scope& operator=(const canvas_batch_scope&) = delete;
+		};
+	} // namespace
+
 	// The calls dom/03-canvas.js wrote into its buffer: [next free index], then for each its canvas, operation, count of
 	// numbers, index of its text (-1: none) and the numbers.
 	void engine::impl::run_canvas_batch()
@@ -212,6 +227,7 @@ namespace yurba::html::js
 		// out of memory: the rest is not drawn, and there is no script to tell
 		try
 		{
+			const canvas_batch_scope batch(doc->container());
 			for(size_t at = 1; at + k_head <= end;)
 			{
 				const double* n = data + at;

@@ -232,6 +232,9 @@ namespace yurba::html::js
 			virtual bool display_request(uint64_t /*id*/, bool /*audio*/, const std::string& /*surface*/) { return false; }
 
 			// answer via engine::files_chosen; false = no dialog
+			// value: #rrggbb; answered by engine::color_chosen. False: there is no dialog
+			virtual bool choose_color(uint64_t /*id*/, const std::string& /*value*/) { return false; }
+
 			virtual bool choose_files(uint64_t /*id*/, bool /*multiple*/, const std::string& /*accept*/, bool /*directory*/)
 			{
 				return false;
@@ -532,6 +535,9 @@ namespace yurba::html::js
 			// Virtual time; waits for the network in real time up to network_wait_ms. Returns the tasks run.
 			int run_until_idle(double max_ms, int max_tasks = 10000, double network_wait_ms = 20000);
 
+			// The keys and buttons held during this thread's mouse events from now on. modifiers as in DevTools' Input domain
+			// (1 Alt, 2 Ctrl, 4 Meta, 8 Shift), buttons as in MouseEvent.buttons; -1: what the presses and releases say.
+			static void set_input_state(int modifiers, int buttons = -1);
 			// CSS px: x, y in the document, client_x, client_y in the window; true = preventDefault()
 			bool click(const html::element::ptr& el, double x, double y, double client_x, double client_y);
 			bool mouse_event(const char* type, double x, double y, double client_x, double client_y, int button);
@@ -545,6 +551,8 @@ namespace yurba::html::js
 			// blocking: elements with non-passive listeners; whole: one is on window or document
 			bool wheel_listeners(std::vector<html::element::ptr>* blocking, bool* whole);
 			void control_event(const html::element::ptr& el, const char* type);
+			// value: #rrggbb, empty if canceled
+			void color_chosen(uint64_t id, const std::string& value);
 			// beforeinput (and textInput for typed text) before the user edits a field; true cancels the edit
 			bool before_input(const html::element::ptr& el, const char* input_type, const std::string* data);
 			// the user starts a text selection at node: true when a listener canceled selectstart
