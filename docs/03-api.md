@@ -57,8 +57,8 @@ flowchart LR
 | `prepare_runtime()` | When a navigation starts: makes the next page's script runtime on another thread while its document downloads; `trim_prepared_runtime()` drops one no page took within 30 s, `finish_prepared_runtime()` waits for the thread before the program ends. |
 
 Input and lifecycle events come in through `click`, `mouse_event`, `key_event`, `wheel_event`, `text_input`,
-`focus_changed`, `scroll_event`, `resize_event`, `visibility_event`, `animation_events`, `image_loaded`,
-`files_chosen`, `os_drag` and `print_event`:
+`focus_changed`, `scroll_event`, `resize_event`, `titlebar_area_event`, `visibility_event`, `animation_events`,
+`image_loaded`, `files_chosen`, `os_drag` and `print_event`:
 
 ```cpp
 js.click(el, x, y, client_x, client_y);                  // CSS px; true = preventDefault()

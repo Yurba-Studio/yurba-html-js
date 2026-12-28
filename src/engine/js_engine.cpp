@@ -2683,6 +2683,19 @@ namespace yurba::html::js
 		m->hook("mediafeatures");
 	}
 
+	void engine::titlebar_area_event(const position* area, bool initial)
+	{
+		ENGINE_SCOPE;
+		if(!m->alive()) return;
+
+		const position r = area ? *area : position();
+
+		context c = m->cx();
+		value args[] = {c.boolean(area != nullptr), c.num((float) r.x),      c.num((float) r.y),
+		                c.num((float) r.width),     c.num((float) r.height), c.boolean(initial)};
+		m->hook("titlebararea", (int) std::size(args), args);
+	}
+
 	void engine::animation_events(const std::vector<html::animation_event>& events)
 	{
 		ENGINE_SCOPE;

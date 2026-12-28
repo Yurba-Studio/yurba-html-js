@@ -3342,6 +3342,44 @@
     global.Bluetooth = Bluetooth;
   }
 
+  // the window's own buttons over the page (engine::titlebar_area_event); in a browser tab there are none
+  let titlebarArea = null;
+
+  class WindowControlsOverlay extends global.EventTarget {
+    constructor(t) {
+      if (t !== token) throw illegal('WindowControlsOverlay');
+      super();
+    }
+
+    get visible() { return titlebarArea !== null; }
+
+    getTitlebarAreaRect() {
+      return new DOMRect(...(titlebarArea || []));
+    }
+  }
+
+  class WindowControlsOverlayGeometryChangeEvent extends global.Event {
+    constructor(type, init) {
+      const name = 'WindowControlsOverlayGeometryChangeEvent';
+      if (arguments.length < 2) throw argsError('construct', name, 2, arguments.length);
+
+      init = lh.evDict(init, new.target);
+      if (!init || !(init.titlebarAreaRect instanceof DOMRect)) {
+        throw lh.bindingError(
+          TypeError,
+          `Failed to construct '${name}': `,
+          `Failed to read the 'titlebarAreaRect' property from '${name}Init': Required member is undefined.`
+        );
+      }
+
+      super(type, init);
+      this[token] = { rect: init.titlebarAreaRect, visible: !!init.visible };
+    }
+
+    get titlebarAreaRect() { return this[token].rect; }
+    get visible() { return this[token].visible; }
+  }
+
   class CredentialsContainer {
     constructor(t) {
       if (t !== token) throw illegal('CredentialsContainer');
@@ -3409,10 +3447,26 @@
     const userActivation = new UserActivation(token);
     const keyboard = new Keyboard(token);
     const credentials = new CredentialsContainer(token);
+    const controlsOverlay = new WindowControlsOverlay(token);
 
     navGetter('userActivation', () => userActivation);
     navGetter('keyboard', () => keyboard);
     navGetter('credentials', () => credentials);
+    navGetter('windowControlsOverlay', () => controlsOverlay);
+
+    handlers(WindowControlsOverlay.prototype, ['geometrychange']);
+    expose('WindowControlsOverlay', WindowControlsOverlay);
+    expose('WindowControlsOverlayGeometryChangeEvent', WindowControlsOverlayGeometryChangeEvent);
+
+    lh.titlebarArea = (visible, x, y, width, height, initial) => {
+      titlebarArea = visible ? [x, y, width, height] : null;
+      if (initial) return;
+
+      fire(controlsOverlay, new WindowControlsOverlayGeometryChangeEvent('geometrychange', {
+        titlebarAreaRect: controlsOverlay.getTitlebarAreaRect(),
+        visible,
+      }));
+    };
 
     expose('UserActivation', UserActivation);
     expose('Keyboard', Keyboard);

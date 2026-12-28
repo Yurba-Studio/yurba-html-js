@@ -18201,6 +18201,9 @@
         for (const m of [...mediaQueryLists])
           m._check();
         break;
+      case 'titlebararea':
+        lh.titlebarArea(...args);
+        break;
       case 'framemessage': {
         // (data, sender origin, its iframe if it's below this window, else how many levels above it is)
         const source = typeof args[2] === 'number' ? lh.ancestorWindow(args[2]) : args[2] ? iframeWindow(args[2]) : null;
