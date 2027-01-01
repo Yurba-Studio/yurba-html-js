@@ -48,6 +48,9 @@ namespace yurba::html::js
 
 	std::shared_ptr<render_item> engine::impl::render_of(impl* m, const element::ptr& el)
 	{
+		// one in no document has no box, and asking for it styles nothing (a transition would start from that style)
+		if(!connected(el)) return nullptr;
+
 		m = m->engine_of(el);
 		m->ensure_layout();
 		if(!m->doc->drawn()) note_box_read(el);
@@ -224,6 +227,9 @@ namespace yurba::html::js
 	// getBoundingClientRect's box (with transformed) in layout coordinates, the scrolling not taken off
 	void engine::impl::element_rect(impl* m, const element::ptr& el, bool transformed, double r[4])
 	{
+		std::fill_n(r, 4, 0.0);
+		if(!connected(el)) return;
+
 		m = m->engine_of(el);
 		m->ensure_layout(true, true);
 		if(!m->doc->drawn()) note_box_read(el);
@@ -636,6 +642,8 @@ namespace yurba::html::js
 	value engine::impl::n_has_box(const args& in)
 	{
 		NODE_ARG(el, 0);
+		if(!connected(el)) return in.cx.boolean(false);
+
 		self(in.cx)->engine_of(el)->ensure_layout();
 		if(el->css().get_display() == display_none) return in.cx.boolean(false);
 
@@ -651,9 +659,10 @@ namespace yurba::html::js
 	value engine::impl::n_client_rects(const args& in)
 	{
 		NODE_ARG(el, 0);
-		self(in.cx)->engine_of(el)->ensure_layout();
-
 		value arr = in.cx.array();
+		if(!connected(el)) return arr;
+
+		self(in.cx)->engine_of(el)->ensure_layout();
 		uint32_t n = 0;
 
 		if(el->is_text() || el->css().get_display() != display_inline) return arr;

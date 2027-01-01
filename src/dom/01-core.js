@@ -2424,6 +2424,53 @@
   Object.defineProperty(htmlCollectionProto, 'constructor', { value: HTMLCollection, writable: true, configurable: true });
   HTMLCollection.prototype = htmlCollectionProto;
 
+  // an interface that extends one of the two above
+  function listInterface(name, parent, members) {
+    const cls = { [name]() { throw new TypeError('Illegal constructor'); } }[name];
+    cls.prototype = Object.create(parent.prototype, Object.getOwnPropertyDescriptors(members));
+    Object.defineProperty(cls.prototype, 'constructor', { value: cls, writable: true, configurable: true });
+    Object.setPrototypeOf(cls, parent);
+    return cls;
+  }
+
+  // the form or the select a list belongs to
+  const listOwners = new WeakMap();
+
+  const RadioNodeList = listInterface('RadioNodeList', NodeList, {
+    get value() {
+      for (const e of this)
+        if (e.type === 'radio' && e.checked) return e.value;
+      return '';
+    },
+
+    set value(v) {
+      v = String(v);
+
+      for (const e of this) {
+        if (e.type === 'radio' && e.value === v) {
+          e.checked = true;
+          return;
+        }
+      }
+    },
+  });
+
+  const HTMLFormControlsCollection = listInterface('HTMLFormControlsCollection', HTMLCollection, {
+    namedItem(name) {
+      name = String(name);
+      return name && namedControl(listOwners.get(this), this, name) || null;
+    },
+  });
+
+  const HTMLOptionsCollection = listInterface('HTMLOptionsCollection', HTMLCollection, {
+    get length() { return optionsNow(listOwners.get(this)).length; },
+    set length(n) { setOptionCount(listOwners.get(this), n); },
+    get selectedIndex() { return listOwners.get(this).selectedIndex; },
+    set selectedIndex(i) { listOwners.get(this).selectedIndex = i; },
+    add(option, before) { listOwners.get(this).add(option, before); },
+    remove(i) { listOwners.get(this).remove(Number(i) | 0); },
+  });
+
   // the prototypes of lists with a length of their own (staticList): 27-conform leaves it out of the listings
   lh.collectionProtos = new Set([nodeListProto, htmlCollectionProto]);
 
@@ -2593,7 +2640,7 @@
     return key === '*' ? [root, ...found] : found;
   }
 
-  global.__yhLists = { nodes: nodeListProto, collection: htmlCollectionProto, find: listNodes };
+  global.__yhLists = { nodes: nodeListProto, collection: htmlCollectionProto, find: listNodes, instruction: madeInstruction };
 
   const voidTags = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
   const rawTextTags = new Set(['script', 'style', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext', 'noscript']);
@@ -2797,6 +2844,17 @@
     node._kind = kind;
     Object.setPrototypeOf(node, lh.dataClasses[kind.type].prototype);
     return node;
+  }
+
+  function dirWord(attr) {
+    const word = attr ? attr.toLowerCase() : '';
+    return word === 'ltr' || word === 'rtl' || word === 'auto' ? word : '';
+  }
+
+  function madeInstruction(node, target) {
+    xmlMade = true;
+    lh.treeWatch(WATCH.names, true);
+    setKind(node, { type: 7, target });
   }
 
   const CDATA = { type: 4, target: null };
@@ -3045,6 +3103,10 @@
     }
     if (t === 8) {
       out.push('<!--' + node.data + '-->');
+      return;
+    }
+    if (t === 7) {
+      out.push('<?' + node.target + ' ' + node.data + '?>');
       return;
     }
     if (t === 11 || t === 9) {
@@ -7487,7 +7549,9 @@
       if (this instanceof Attr) return new Attr(this._key, this.value, null);
 
       const t = lh.nodeType(this);
-      if (xmlMade && this._kind) return setKind(t === 3 ? lh.createText(lh.data(this)) : lh.createComment(lh.data(this)), this._kind);
+      if (xmlMade && this._kind) {
+        return t === 3 ? setKind(lh.createText(lh.data(this)), this._kind) : lh.createComment(lh.data(this), this._kind.target);
+      }
       if (t === 3) return document.createTextNode(lh.data(this));
       if (t === 8) return document.createComment(lh.data(this));
 
@@ -8760,13 +8824,15 @@
 
     getBoundingClientRect() {
       const r = lh.rect(this, true);
+      if (!r[2] && !r[3] && !lh.connected(this)) return new DOMRect();
+
       const vp = lh.viewport(true, this);
       return new DOMRect(r[0] - vp[2], r[1] - vp[3], r[2], r[3]);
     }
 
     getClientRects() {
       const f = lh.clientRects(this);
-      const vp = lh.viewport(true, this);
+      const vp = f.length ? lh.viewport(true, this) : null;
       const list = [];
 
       for (let i = 0; i + 3 < f.length; i += 4)
@@ -9287,7 +9353,7 @@
     set title(v) { attrSet(this, 'title', v); }
     get lang() { return lh.getAttr(this, 'lang') || ''; }
     set lang(v) { attrSet(this, 'lang', v); }
-    get dir() { return lh.getAttr(this, 'dir') || ''; }
+    get dir() { return dirWord(lh.getAttr(this, 'dir')); }
     set dir(v) { attrSet(this, 'dir', v); }
     get hidden() { return attrHas(this, 'hidden'); }
 
@@ -9965,12 +10031,18 @@
     return own.concat(outside).sort((a, b) => a.compareDocumentPosition(b) & 4 ? -1 : 1);
   }
 
+  // the form-associated custom elements (22-platform)
+  function customControls() {
+    const names = lh.formAssociatedNames;
+    return names !== undefined && names.size !== 0 ? [...names].join(',') : '';
+  }
+
+  const groupLists = lh.privateSymbol('groups');
+
   class HTMLFormElement extends HTMLElement {
     get elements() {
-      // with the form-associated custom elements (22-platform)
-      const names = lh.formAssociatedNames;
-      const more = names !== undefined && names.size !== 0 ? [...names].join(',') : '';
-      return ownList(this, 'elements ' + more, () => formControls(this, more), withGroups);
+      const more = customControls();
+      return ownList(this, 'elements ' + more, () => formControls(this, more), list => withGroups(list, this));
     }
 
     get length() { return this.elements.length; }
@@ -10535,26 +10607,26 @@
   // select.options: live, and a script also writes to it (options.length = 0, options[i] = new Option(...),
   // options.add(), options.remove()); pages fill their dependent lists this way
   function optionsOf(select) {
-    return new Proxy(queryList(() => lh.queryAll(select, 'option', false), true), {
+    const list = Object.setPrototypeOf(queryList(() => lh.queryAll(select, 'option', false), true), HTMLOptionsCollection.prototype);
+
+    const options = new Proxy(list, {
       getOwnPropertyDescriptor: listedName,
 
       get(t, k) {
-        if (k === 'selectedIndex') return select.selectedIndex;
-        if (k === 'add') return (option, before) => select.add(option, before);
-        if (k === 'remove') return i => select.remove(Number(i) | 0);
-
         return Reflect.get(t, k, t);
       },
 
       set(t, k, v) {
-        if (k === 'length') setOptionCount(select, v);
-        else if (k === 'selectedIndex') select.selectedIndex = v;
-        else if (isIndexKey(k)) setOptionAt(select, +k, v);
-        else return Reflect.set(t, k, v, t);
+        if (!isIndexKey(k)) return Reflect.set(t, k, v, t);
 
+        setOptionAt(select, +k, v);
         return true;
       },
     });
+
+    listOwners.set(list, select);
+    listOwners.set(options, select);
+    return options;
   }
 
   class HTMLSelectElement extends HTMLElement {
@@ -10634,27 +10706,40 @@
 
   numAttr(HTMLSelectElement.prototype, 'size', 'size', 0);
 
-  // The items of a list that have this name or id: one, several (the radio buttons of a group) or none.
-  function namedItemOf(items, name) {
-    const found = [];
-    for (const e of items)
-      if (lh.getAttr(e, 'name') === name || lh.getAttr(e, 'id') === name) found.push(e);
+  const isNamed = (e, name) => lh.getAttr(e, 'name') === name || lh.getAttr(e, 'id') === name;
 
-    if (found.length < 2) return found[0];
-    const group = makeNodeList(found);
-    Object.defineProperty(group, 'value', {
-      get() {
-        const on = found.find(e => e.checked);
-        return on ? on.value : '';
-      },
-      set(v) {
-        for (const e of found)
-          if (e.value === String(v)) e.checked = true;
-      },
-      configurable: true,
-    });
+  // The form's controls with this name or id: one, a live list of several (the radio buttons of a group) or none.
+  // items: where to look
+  function namedControl(form, items, name) {
+    let first;
 
-    return group;
+    for (const e of items) {
+      if (!isNamed(e, name)) continue;
+
+      if (first !== undefined) {
+        const lists = cacheOwner(form)[groupLists] || (cacheOwner(form)[groupLists] = new Map());
+        let group = lists.get(name);
+
+        if (group === undefined) {
+          group = queryList(() => formControls(form, customControls()).filter(e => isNamed(e, name)), false);
+          Object.setPrototypeOf(group, RadioNodeList.prototype);
+          lists.set(name, group);
+        }
+
+        return group;
+      }
+
+      first = e;
+    }
+
+    return first;
+  }
+
+  // form.name: an image only when no control has the name
+  function namedInForm(form, name) {
+    const items = formControls(form, 'img');
+    const control = namedControl(form, items.filter(e => lh.tagName(e) !== 'img'), name);
+    return control !== undefined ? control : items.find(e => isNamed(e, name));
   }
 
   // form.elements: a name several controls have gives all of them
@@ -10665,19 +10750,25 @@
     return d;
   }
 
-  function withGroups(list) {
-    return lh.shareState(new Proxy(list, {
+  function withGroups(list, form) {
+    Object.setPrototypeOf(list, HTMLFormControlsCollection.prototype);
+    listOwners.set(list, form);
+
+    const elements = lh.shareState(new Proxy(list, {
       getOwnPropertyDescriptor: listedName,
 
       get(t, k) {
         if (typeof k === 'string' && !isIndexKey(k) && !(k in htmlCollectionProto)) {
-          const v = namedItemOf(t, k);
+          const v = namedControl(form, t, k);
           if (v !== undefined) return v;
         }
 
         return Reflect.get(t, k, t);
       },
     }), list);
+
+    listOwners.set(elements, form);
+    return elements;
   }
 
   // select[1], form[0], form.fieldName. The proxy stands between the class and HTMLElement, so what the element has
@@ -10708,7 +10799,7 @@
 
   // asked of every node on the way up; a form has no shadow root, and must not look for a control of that name
   defProp(HTMLFormElement.prototype, '_shadow', { value: undefined, writable: true, configurable: true });
-  legacyAccess(HTMLFormElement, (el, k) => isIndexKey(k) ? el.elements[+k] : namedItemOf(formControls(el, 'img'), k));
+  legacyAccess(HTMLFormElement, (el, k) => isIndexKey(k) ? el.elements[+k] : namedInForm(el, k));
 
   class HTMLOptionElement extends HTMLElement {
     get value() {
@@ -13682,7 +13773,7 @@
 
     get designMode() { return 'off'; },
     set designMode(v) { },
-    get dir() { return lh.getAttr(lh.root(), 'dir') || ''; },
+    get dir() { return dirWord(lh.getAttr(lh.root(), 'dir')); },
     set dir(v) { lh.root().setAttribute('dir', v); },
     get timeline() { return defaultTimeline; },
 
@@ -13776,9 +13867,7 @@
     },
 
     createProcessingInstruction(target, data) {
-      xmlMade = true;
-      lh.treeWatch(WATCH.names, true);
-      return setKind(lh.createComment(String(data)), { type: 7, target: String(target) });
+      return lh.createComment(String(data), String(target));
     },
 
     createDocumentFragment() { return lh.createElement('#fragment'); },
@@ -14137,6 +14226,14 @@
   // the page's own document: 1 after document.open(), 2 after the first write(), 0 after close()
   let stream = 0;
 
+  const headTags = new Set(['base', 'link', 'meta', 'noscript', 'script', 'style', 'template', 'title']);
+
+  // The first of the nodes that ends <head> and starts <body>, as the parser has it; -1: none.
+  const headEnd = (nodes) => nodes.findIndex(n => {
+    const type = lh.nodeType(n);
+    return type === 1 ? !headTags.has(lh.tagName(n)) : type === 3 && /[^\t\n\f\r ]/.test(lh.getData(n));
+  });
+
   // the parser has finished by the time scripts run
   function docWrite(html) {
     if (!html) return;
@@ -14154,9 +14251,24 @@
     const nodes = lh.parseHTML(target, html);
     const ref = currentScript && target === currentScript.parentNode ? currentScript.nextSibling : null;
 
+    const { head, body } = document;
+    const start = body && body.firstChild;
+    const end = body && target === head ? headEnd(nodes) : -1;
+    if (end >= 0) {
+      // the rest of <head> comes after what is written
+      for (let n = ref; n;) {
+        const next = n.nextSibling;
+        lh.insertBefore(body, n, start);
+        n = next;
+      }
+    }
+
+    const bodyRef = end >= 0 ? ref || start : null;
+
     // each node is styled as an insert: restyling the target restyled all of <body> per write
-    for (const n of nodes) {
-      lh.insertBefore(target, n, ref);
+    for (const [i, n] of nodes.entries()) {
+      if (end >= 0 && i >= end) lh.insertBefore(body, n, bodyRef);
+      else lh.insertBefore(target, n, end >= 0 ? null : ref);
 
       if (lh.nodeType(n) === 1) {
         for (const s of collectScripts(n))
@@ -14594,7 +14706,7 @@
     elementFromPoint() { return null; },
     elementsFromPoint() { return []; },
 
-    get dir() { return this._root && lh.getAttr(this._root, 'dir') || ''; },
+    get dir() { return dirWord(this._root && lh.getAttr(this._root, 'dir')); },
     set dir(v) { if (this._root) this._root.setAttribute('dir', v); },
 
     contains(n) { return n === this || this._root.contains(n); },
@@ -14995,7 +15107,7 @@
         if (!m) return fail('ParsePI: PI never end ...');
         if (m[1].toLowerCase() === 'xml') return fail('XML declaration allowed only at the start of the document');
 
-        add(setKind(lh.createComment(m[2] || ''), { type: 7, target: m[1] }));
+        add(lh.createComment(m[2] || '', m[1]));
       } else if (text.startsWith('<!', at)) {
         const m = doc !== null && !rootSeen && !doc._doctype ? match(xmlDoctype) : null;
         if (!m) return fail('StartTag: invalid element name');
@@ -18512,9 +18624,9 @@
 
   global.HTMLCollection = HTMLCollection;
   global.NodeList = NodeList;
-  global.RadioNodeList = NodeList;
-  global.HTMLOptionsCollection = HTMLCollection;
-  global.HTMLFormControlsCollection = HTMLCollection;
+  global.RadioNodeList = RadioNodeList;
+  global.HTMLOptionsCollection = HTMLOptionsCollection;
+  global.HTMLFormControlsCollection = HTMLFormControlsCollection;
   global.DOMStringList = DOMStringList;
   global.StyleSheetList = StyleSheetList;
   global.CSSRuleList = Array;

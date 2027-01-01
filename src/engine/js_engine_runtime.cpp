@@ -891,6 +891,7 @@ namespace yurba::html::js
 		if(!nd) return value::exception();
 
 		el->set_script_data(nd);
+		if(el->is_comment() && !static_cast<const el_comment&>(*el).target().empty()) note_instruction(c, obj, *el);
 		if(!jsb::wrapper_class::marking(nd)) return obj;
 
 		if(const element* parent = el->parent_ptr(); parent && parent->script_data())
@@ -902,6 +903,17 @@ namespace yurba::html::js
 		}
 
 		return obj;
+	}
+
+	// a processing instruction: dom.js gives it its class
+	void engine::impl::note_instruction(const context& c, const value& obj, const element& el)
+	{
+		value fn = c.get(list_parts.get(c), "instruction");
+		if(!c.is_function(fn)) return;
+
+		v8::Isolate* iso = c.isolate();
+		v8::Local<v8::Value> args[2] = {obj.local(), c.str(static_cast<const el_comment&>(el).target()).local()};
+		(void) fn.local().As<v8::Function>()->Call(c.raw(), v8::Undefined(iso), 2, args);
 	}
 
 	void engine::impl::link(const element::ptr& parent, const element::ptr& child)

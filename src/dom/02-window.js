@@ -6838,10 +6838,11 @@
     }
 
     const m = pseudo == null ? null
-      : /^(?:::?(before|after)|::(?:file-selector-button|-webkit-file-upload-button))$/i.exec(String(pseudo).trim());
+      : /^(?:::?(before|after)|:{0,2}(first-line|first-letter)|::(marker|selection|placeholder|backdrop)|::(?:file-selector-button|-webkit-file-upload-button))$/i
+        .exec(String(pseudo).trim());
     if (!m) return computedOf(el, '_computed');
 
-    const name = m[1] ? m[1].toLowerCase() : 'file-selector-button';
+    const name = (m[1] || m[2] || m[3] || 'file-selector-button').toLowerCase();
     return computedOf(el, '_computed_' + name, name);
   };
 

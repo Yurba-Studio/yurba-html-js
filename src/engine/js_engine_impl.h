@@ -1639,6 +1639,7 @@ namespace yurba::html::js
 			value proto_for(const element::ptr& el);
 
 			v8::Local<v8::ObjectTemplate> ctor_for(const element::ptr& el);
+			void note_instruction(const context& c, const value& obj, const element& el);
 
 			// V8 sees only the small wrappers, not the elements behind them, so it collected dropped elements in batches of
 			// 200k-1M (100-700 MB of them between two collections), each going through fresh allocator pages. Here the
@@ -2913,7 +2914,9 @@ namespace yurba::html::js
 
 			static value n_css_animations(const args& in);
 
-			static value n_css_animation_end(const args& in);
+			static value n_css_animation_control(const args& in);
+
+			static value n_css_transition_ends(const args& in);
 
 			static value n_wa_set(const args& in);
 

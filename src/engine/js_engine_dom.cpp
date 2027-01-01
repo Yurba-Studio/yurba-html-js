@@ -1383,9 +1383,8 @@ namespace yurba::html::js
 			{
 				std::string text;
 				c->get_text(text);
-				out += "<!--";
-				out += text;
-				out += "-->";
+				const std::string& target = static_cast<const el_comment&>(*c).target();
+				out += target.empty() ? "<!--" + text + "-->" : "<?" + target + " " + text + "?>";
 				continue;
 			}
 
@@ -1930,6 +1929,7 @@ namespace yurba::html::js
 				c->get_text(text);
 				auto copy = make_element<el_comment>(doc);
 				copy->set_data(text.c_str());
+				copy->set_target(static_cast<const el_comment&>(*c).target());
 				el->appendChild(copy);
 			}
 			else if(auto copy = clone_element(c, true, st))
@@ -2064,6 +2064,7 @@ namespace yurba::html::js
 
 		auto el = make_element<el_comment>(m->doc);
 		el->set_data(text.c_str());
+		if(in.argc > 1) el->set_target(in.cx.to_string(in[1]));
 		return m->wrap(el);
 	}
 
@@ -3519,19 +3520,40 @@ namespace yurba::html::js
 		return arr;
 	}
 
-	value engine::impl::n_css_animation_end(const args& in)
+	// (element, name, is a transition, element_animations::script_action, value, pseudo-element)
+	value engine::impl::n_css_animation_control(const args& in)
 	{
 		NODE_ARG(el, 0);
 		impl* m = self(in.cx);
-		auto tag = std::dynamic_pointer_cast<html_tag>(animated_part(in, 4, el));
-		if(!tag || !tag->animations() || in.argc < 4) return value();
+		auto tag = std::dynamic_pointer_cast<html_tag>(animated_part(in, 5, el));
+		if(!tag || !tag->animations() || in.argc < 5) return value();
 
-		tag->scripted_animations()->script_end(in.cx.to_string(in[1]), in.cx.to_bool(in[2]), in.cx.to_bool(in[3]),
-		                                       m->doc->animation_time());
+		double number = 0;
+		in.cx.to_number(number, in[4]);
+		tag->scripted_animations()->script_control(in.cx.to_string(in[1]), in.cx.to_bool(in[2]),
+		                                           static_cast<element_animations::script_action>(int_arg(in, 3)), number,
+		                                           m->doc->animation_time());
 		m->doc->add_animated(tag);
 		m->script_animated = true;
 		if(m->h) m->h->animation_frames_requested();
 		return value();
+	}
+
+	// the element, the property and the pseudo-element: [from, to]
+	value engine::impl::n_css_transition_ends(const args& in)
+	{
+		NODE_ARG(el, 0);
+		const element::ptr part = animated_part(in, 2, el);
+		auto tag = part ? part->as_html_tag() : nullptr;
+
+		std::string from;
+		std::string to;
+		if(!tag || !tag->animations() || !tag->animations()->transition_ends(in.cx.to_string(in[1]), from, to)) return in.cx.null();
+
+		value arr = in.cx.array();
+		in.cx.set_index(arr, 0, in.cx.str(from));
+		in.cx.set_index(arr, 1, in.cx.str(to));
+		return arr;
 	}
 
 	// Element.animate(); keyframes come as an @keyframes body, progress NaN = not in effect
@@ -3791,6 +3813,7 @@ namespace yurba::html::js
 
 		flush_script_animations();
 		if(!doc->ensure_style(el)) ensure_layout(false, outside);
+		doc->apply_animated_vars();
 		doc->ensure_hidden_style(el);
 	}
 } // namespace yurba::html::js

@@ -1054,7 +1054,32 @@ namespace yurba::html::js
 		return "";
 	}
 
-	// strings get their escapes decoded and are re-quoted; the rest stays
+	// attr(name) as the string it stands for
+	static std::string with_attr_values(const std::string& content, const element::ptr& el)
+	{
+		std::string out;
+		size_t from = 0;
+		for(;;)
+		{
+			const size_t at = content.find("attr(", from);
+			const size_t end = at == std::string::npos ? at : content.find(')', at);
+			if(end == std::string::npos) return out + content.substr(from);
+
+			std::string name = content.substr(at + 5, end - at - 5);
+			lcase(trim(name));
+
+			out += content.substr(from, at - from) + '"';
+			for(const char* c = el->get_attr(name.c_str(), ""); *c; c++)
+			{
+				if(is_one_of(*c, '"', '\\')) out += '\\';
+				out += *c;
+			}
+			out += '"';
+			from = end + 1;
+		}
+	}
+
+	// strings get their escapes decoded and are re-quoted, those next to each other become one; the rest stays
 	std::string engine::impl::serialize_content(const std::string& src)
 	{
 		auto put_utf8 = [](std::string& s, uint32_t cp)
@@ -1064,6 +1089,7 @@ namespace yurba::html::js
 		};
 
 		std::string out;
+		size_t string_end = 0;
 		size_t i = 0;
 		while(i < src.size())
 		{
@@ -1109,7 +1135,13 @@ namespace yurba::html::js
 			}
 
 			if(i < src.size()) i++; // the closing quote
-			out += '"';
+
+			const size_t end = out.find_last_not_of(' ');
+			if(string_end > 0 && end + 1 == string_end)
+				out.resize(end);
+			else
+				out += '"';
+
 			for(unsigned char c : text)
 			{
 				if(c == '"' || c == '\\')
@@ -1127,6 +1159,7 @@ namespace yurba::html::js
 					out += (char) c;
 			}
 			out += '"';
+			string_end = out.size();
 		}
 
 		return out;
@@ -1563,11 +1596,26 @@ namespace yurba::html::js
 				el = found;
 			else if(prop == "content")
 				return in.cx.str("none");
+			else if(auto owner = node->as_html_tag())
+			{
+				el = owner->pseudo_style(_id(pseudo), false);
+				if(is_one_of(prop, "width", "height") && el->css().get_width().is_predefined()) return in.cx.str("auto");
+			}
 		}
 		else if(pseudo == "file-selector-button")
 		{
 			const auto tag = node->as_html_tag();
 			if(const element::ptr button = tag ? tag->find_file_button() : nullptr) el = button;
+		}
+		else if(auto tag = pseudo.empty() ? nullptr : node->as_html_tag())
+		{
+			if(prop == "display" && is_one_of(pseudo, "marker", "backdrop"))
+				return in.cx.str(pseudo == "marker" ? "inline-block" : "block");
+			if(pseudo == "backdrop" && prop == "position") return in.cx.str("absolute");
+			if(prop == "width" || prop == "height") return in.cx.str("auto");
+
+			const element::ptr shown = pseudo == "placeholder" ? tag->find_placeholder() : nullptr;
+			el = shown ? shown : tag->pseudo_style(_id(pseudo), false);
 		}
 
 		if(prop.size() > 2 && prop[0] == '-' && prop[1] == '-')
@@ -1584,9 +1632,9 @@ namespace yurba::html::js
 			if(el == node) return in.cx.str("normal");
 
 			const auto& content = tag ? tag->get_declared_property(_content_) : property_value();
-			if(content.is<std::string>()) return in.cx.str(serialize_content(content.get<std::string>()).c_str());
+			if(content.is<std::string>()) return in.cx.str(serialize_content(with_attr_values(content.get<std::string>(), node)).c_str());
 			if(content.is<css_token_vector>()) return in.cx.str(trim(get_repr(content.get<css_token_vector>())).c_str());
-			return in.cx.str("none");
+			return in.cx.str(is_one_of(el->tag(), __tag_before_, __tag_after_) && pseudo != "marker" ? "none" : "normal");
 		}
 
 		if(prop == "counter-increment" || prop == "counter-reset") return in.cx.str(counter_computed(el, prop));

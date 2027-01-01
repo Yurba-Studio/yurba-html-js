@@ -4442,14 +4442,59 @@
   const DIRECTIONS = ['normal', 'reverse', 'alternate', 'alternate-reverse'];
   const FILLS = ['none', 'forwards', 'backwards', 'both'];
 
+  // element_animations::script_action
+  const CANCEL = 0;
+  const FINISH = 1;
+  const SEEK = 2;
+  const PAUSE = 3;
+  const PLAY = 4;
+
+  const isTransition = (a) => a instanceof CSSTransition;
+
+  function cssControl(a, action, value) {
+    lh.cssAnimationControl(a.effect.target, a._name, isTransition(a), action, value || 0, a.effect.pseudoElement);
+  }
+
+  function cssPlay(a) {
+    if (a.playState === 'running' || a.playState === 'idle') return;
+    if (a.playState === 'finished') cssControl(a, SEEK, 0);
+    cssControl(a, PLAY);
+    a.playState = 'running';
+  }
+
+  function cssPause(a) {
+    if (a.playState === 'paused' || a.playState === 'idle') return;
+    a._time = a.currentTime;
+    cssControl(a, PAUSE);
+    a.startTime = null;
+    a.playState = 'paused';
+  }
+
+  function cssSeek(a, value) {
+    if (value === null) return;
+    a._time = Number(value);
+    cssControl(a, SEEK, a._time);
+
+    // known again with the next frame
+    if (a.playState !== 'running') return;
+    a._sought = a.timeline ? a.timeline.currentTime : null;
+    a.startTime = null;
+  }
+
+  // that of a running one is asked for each time
+  function cssTime(a) {
+    if (a.playState === 'running') cssAnimationsOf(a.effect.target, a.effect.pseudoElement || '');
+    return a._time;
+  }
+
   function cssCancel(a, transition) {
     if (a.playState === 'idle') return;
 
-    lh.cssAnimationEnd(a.effect.target, a._name, transition, false, a.effect.pseudoElement);
+    cssControl(a, CANCEL);
 
     a.playState = 'idle';
     a.startTime = null;
-    lh.ro(a, 'currentTime').currentTime = null;
+    a._time = null;
 
     if (a._reject) {
       a._reject(new DOMException('The animation was cancelled', 'AbortError'));
@@ -4469,8 +4514,10 @@
       throw new DOMException('Cannot finish an infinite animation', 'InvalidStateError');
     }
 
-    lh.cssAnimationEnd(a.effect.target, a._name, transition, true, a.effect.pseudoElement);
+    cssControl(a, FINISH);
     cssFinished(a);
+    a._sought = undefined;
+    if (a.timeline) a.startTime = a.timeline.currentTime - a._time;
   }
 
   const cssEndTime = (a) => {
@@ -4481,7 +4528,7 @@
   // it ended: the promise and the event, once per run
   function cssFinished(a) {
     a.playState = 'finished';
-    lh.ro(a, 'currentTime').currentTime = cssEndTime(a);
+    a._time = cssEndTime(a);
 
     if (!a._resolve) return;
 
@@ -4489,7 +4536,7 @@
     a._resolve = a._reject = null;
 
     const event = new global.AnimationPlaybackEvent('finish', {
-      currentTime: a.currentTime,
+      currentTime: a._time,
       timelineTime: a.timeline ? a.timeline.currentTime : null
     });
 
@@ -4507,7 +4554,7 @@
 
     a.playState = 'idle';
     a.startTime = null;
-    lh.ro(a, 'currentTime').currentTime = null;
+    a._time = null;
 
     a._reject(new DOMException('The animation was cancelled', 'AbortError'));
     a._resolve = a._reject = null;
@@ -4556,15 +4603,11 @@
     get animationName() { return this._name; }
 
     play() {
-      const el = this.effect.target;
-      if (el && el.style && !this.effect.pseudoElement) el.style.animationPlayState = 'running';
-      this.playState = 'running';
+      cssPlay(this);
     }
 
     pause() {
-      const el = this.effect.target;
-      if (el && el.style && !this.effect.pseudoElement) el.style.animationPlayState = 'paused';
-      this.playState = 'paused';
+      cssPause(this);
     }
 
     cancel() {
@@ -4585,8 +4628,14 @@
     }
 
     get transitionProperty() { return this._name; }
-    play() { }
-    pause() { }
+
+    play() {
+      cssPlay(this);
+    }
+
+    pause() {
+      cssPause(this);
+    }
 
     cancel() {
       cssCancel(this, true);
@@ -4598,6 +4647,25 @@
 
     reverse() { }
     commitStyles() { }
+  }
+
+  function transitionFrames(el, name, pseudo) {
+    const ends = lh.cssTransitionEnds(el, name, pseudo || null);
+    if (!ends) return [];
+
+    const style = global.getComputedStyle(el, pseudo || null);
+    const names = style.transitionProperty.split(', ');
+    const easings = style.transitionTimingFunction.split(/, (?![^(]*\))/);
+    const at = Math.max(0, names.lastIndexOf(name), names.lastIndexOf('all'));
+    const key = name.startsWith('--') ? name : lh.cssom.camel(name);
+
+    return ends.map((value, i) => ({
+      offset: i,
+      easing: easings[at % easings.length],
+      composite: 'auto',
+      [key]: value,
+      computedOffset: i
+    }));
   }
 
   function keyframesOf(name) {
@@ -4674,10 +4742,17 @@
           'ready',
           'effect',
           'startTime',
-          'currentTime',
           'playState'
         ])
           Object.defineProperty(a, k, { writable: true, configurable: true, enumerable: true, value: undefined });
+
+        const made = a;
+        Object.defineProperty(a, 'currentTime', {
+          get() { return cssTime(made); },
+          set(value) { cssSeek(made, value); },
+          configurable: true,
+          enumerable: true
+        });
 
         a._name = name;
         a.id = '';
@@ -4701,7 +4776,7 @@
           getTiming() { return Object.assign({}, timing); },
           getComputedTiming() {
             const active = timing.duration * (timing.iterations === Infinity ? 1 : timing.iterations);
-            const local = a.currentTime;
+            const local = made.currentTime;
 
             let progress = null;
             let iteration = null;
@@ -4723,7 +4798,7 @@
             });
           },
           getKeyframes() {
-            if (transition) return [];
+            if (transition) return transitionFrames(el, name, pseudo);
 
             const rule = keyframesOf(name);
             if (!rule) return [];
@@ -4765,8 +4840,9 @@
       const finished = raw[i + 9];
 
       // NaN: not started yet; negative after finish() on a young page
-      a.startTime = Number.isNaN(start) ? null : start;
-      lh.ro(a, 'currentTime').currentTime = Number.isNaN(start) ? 0 : now - start;
+      if (a._sought !== undefined && a._sought !== (a.timeline ? a.timeline.currentTime : null)) a._sought = undefined;
+      a.startTime = Number.isNaN(start) || paused || a._sought !== undefined ? null : start;
+      a._time = Number.isNaN(start) ? 0 : now - start;
       a.playState = finished ? 'finished' : paused ? 'paused' : 'running';
 
       if (finished) cssFinished(a);
